@@ -1,0 +1,15 @@
+.build/
+.build-manual*/
+dist/
+.swiftpm/
+*.swiftmodule
+*.dylib
+*.log
+.env
+.env.*
+docs/internal-security-review-2026-07.md
+docs/internal-security-review-remediation-2026-07.md
+__pycache__/
+*.py[cod]
+xcuserdata/
+.DS_Store

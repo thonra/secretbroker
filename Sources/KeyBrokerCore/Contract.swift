@@ -1,0 +1,118 @@
+import Foundation
+
+public enum Contract {
+  public static let version = "0.1"
+  public static let serverName = "keybrokerd/0.1"
+
+  /// `~/Library/Application Support/KeyBroker`
+  public static var supportDir: String {
+    if let override = ProcessInfo.processInfo.environment["KEYBROKER_HOME"] {
+      return override
+    }
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    return "\(home)/Library/Application Support/KeyBroker"
+  }
+
+  public static var socketPath: String {
+    if let s = ProcessInfo.processInfo.environment["KEYBROKER_SOCK"], !s.isEmpty {
+      return s
+    }
+    return "\(supportDir)/keybrokerd.sock"
+  }
+
+  public static var vaultPath: String { "\(supportDir)/vault.enc" }
+  public static var auditPath: String { "\(supportDir)/audit.log" }
+  public static var policyPath: String { "\(supportDir)/policies.json" }
+  public static var materialDir: String { "\(supportDir)/material" }
+
+  /// Dev-only escape hatch: bypass the biometric approval prompt so the
+  /// daemon is testable from an unsigned `swift run` build. Never ship enabled.
+  public static var devApprove: Bool {
+    #if DEBUG
+      ProcessInfo.processInfo.environment["KEYBROKER_DEV_APPROVE"] == "1"
+    #else
+      false
+    #endif
+  }
+
+  /// Debug-only escape hatch for isolated integration tests that use unsigned
+  /// SwiftPM binaries. Release builds always return false.
+  public static var devAllowUnsigned: Bool {
+    #if DEBUG
+      ProcessInfo.processInfo.environment["KEYBROKER_DEV_ALLOW_UNSIGNED"] == "1"
+    #else
+      false
+    #endif
+  }
+
+  /// How long the daemon waits for an approval decision (contract §4.2).
+  public static var approvalTimeoutSecs: Int {
+    if let s = ProcessInfo.processInfo.environment["KEYBROKER_APPROVAL_TIMEOUT"],
+      let n = Int(s), n > 0
+    {
+      return n
+    }
+    return 60
+  }
+
+  /// Client socket timeout, with enough margin for the approval exchange.
+  public static var requestTimeoutSecs: Int {
+    let approval = approvalTimeoutSecs
+    return approval > Int.max - 15 ? approval : approval + 15
+  }
+
+  /// How often the daemon sweeps expired grants and shreds their material.
+  public static var reapIntervalSecs: Int {
+    if let s = ProcessInfo.processInfo.environment["KEYBROKER_REAP_INTERVAL"],
+      let n = Int(s), n > 0
+    {
+      return n
+    }
+    return 30
+  }
+
+  /// Audit log rotates to `audit.log.1` once it exceeds this many bytes.
+  public static var auditMaxBytes: Int {
+    if let s = ProcessInfo.processInfo.environment["KEYBROKER_AUDIT_MAX_BYTES"],
+      let n = Int(s), n > 0
+    {
+      return n
+    }
+    return 2_000_000
+  }
+}
+
+/// Shared JSON coders so the daemon and CLI serialize identically.
+public enum WireJSON {
+  public static let encoder: JSONEncoder = {
+    let e = JSONEncoder()
+    e.dateEncodingStrategy = .iso8601
+    return e
+  }()
+  public static let decoder: JSONDecoder = {
+    let d = JSONDecoder()
+    d.dateDecodingStrategy = .iso8601
+    return d
+  }()
+}
+
+/// Parse contract duration strings: "5m", "30s", "2h", or bare seconds "90".
+public func parseDuration(_ s: String) -> Int? {
+  let t = s.trimmingCharacters(in: .whitespaces)
+  guard let last = t.last else { return nil }
+  let valueText = last.isNumber ? t[...] : t.dropLast()
+  guard let value = Int(valueText), value > 0 else { return nil }
+
+  let multiplier: Int
+  switch last {
+  case "s": multiplier = 1
+  case "m": multiplier = 60
+  case "h": multiplier = 3_600
+  default:
+    guard last.isNumber else { return nil }
+    multiplier = 1
+  }
+
+  let (seconds, overflow) = value.multipliedReportingOverflow(by: multiplier)
+  return overflow ? nil : seconds
+}

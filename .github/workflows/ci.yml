@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show toolchain
+        run: swift --version
+      - name: Build
+        run: swift build
+      - name: Run standard tests
+        run: swift test
+      - name: Run portable core checks
+        run: swift run keybroker-check
+      - name: Run integration tests
+        run: |
+          ./smoke.sh
+          ./test-approver.sh
+          ./test-mcp.sh
+          ./test-proxy.sh
+          ./test-hardening.sh
+          ./test-request-scope.sh
+          ./test-protocol.sh
+      - name: Check English-only source and documentation
+        run: |
+          if rg --pcre2 '\p{sc=Han}' Sources Tests docs README.md CONTRIBUTING.md SECURITY.md; then
+            echo "Found non-English text in public source or documentation."
+            exit 1
+          fi
+      - name: Check Swift formatting
+        run: xcrun swift-format lint --recursive --strict Sources Package.swift
