@@ -1,0 +1,165 @@
+import Foundation
+
+/// Decodes just the `op` tag so the server can branch before full decode.
+public struct OpPeek: Codable, Sendable {
+  public var op: String
+}
+
+/// Socket handshake (first line each way). See interface-contract.md §2.
+/// `op` is "hello" for request clients, "hello_approver" for the menu-bar app.
+public struct Hello: Codable, Sendable {
+  public var op: String = "hello"
+  public var contract: String
+  public var clientLabel: String?
+  public init(op: String = "hello", contract: String = Contract.version, clientLabel: String?) {
+    self.op = op
+    self.contract = contract
+    self.clientLabel = clientLabel
+  }
+}
+
+/// Daemon → app push: a pending approval the user must decide (contract §4.2).
+public struct ApprovalRequest: Codable, Sendable {
+  public var op: String = "approval_request"
+  public var id: String
+  public var scope: String
+  /// Caller-provided label for display only; never an authorization identity.
+  public var clientLabel: String?
+  /// Daemon-verified code identity shown separately from `clientLabel`.
+  public var clientIdentity: String?
+  public var mode: String  // GrantMode of the underlying request
+  public var sensitive: Bool
+  public var credentialName: String
+  public var allowedGrants: [String]  // subset of ["once","window","session"]
+  public var defaultWindowSecs: Int
+  public var kind: String  // "release" (default) or "import"
+  public var summary: String?  // human-readable detail (e.g. cookie names being imported)
+  public init(
+    id: String, scope: String, clientLabel: String?, mode: String,
+    sensitive: Bool, credentialName: String,
+    allowedGrants: [String], defaultWindowSecs: Int,
+    kind: String = "release", summary: String? = nil, clientIdentity: String? = nil
+  ) {
+    self.id = id
+    self.scope = scope
+    self.clientLabel = clientLabel
+    self.clientIdentity = clientIdentity
+    self.mode = mode
+    self.sensitive = sensitive
+    self.credentialName = credentialName
+    self.allowedGrants = allowedGrants
+    self.defaultWindowSecs = defaultWindowSecs
+    self.kind = kind
+    self.summary = summary
+  }
+}
+
+/// App → daemon reply. `grantScope` ∈ once | window | session.
+public struct ApprovalDecision: Codable, Sendable {
+  public var op: String = "approval_decision"
+  public var id: String
+  public var approved: Bool
+  public var grantScope: String
+  public var windowSecs: Int?
+  public init(id: String, approved: Bool, grantScope: String = "once", windowSecs: Int? = nil) {
+    self.id = id
+    self.approved = approved
+    self.grantScope = grantScope
+    self.windowSecs = windowSecs
+  }
+}
+
+public struct HelloOK: Codable, Sendable {
+  public var op: String = "hello_ok"
+  public var contract: String
+  public var server: String
+  public var vaultState: String
+  public init(
+    contract: String = Contract.version, server: String = Contract.serverName,
+    vaultState: String
+  ) {
+    self.contract = contract
+    self.server = server
+    self.vaultState = vaultState
+  }
+}
+
+/// One request per connection. `op` selects the handler; other fields are the
+/// union of parameters across ops (only the relevant subset is populated).
+public struct RPCRequest: Codable, Sendable {
+  public var op: String
+  public var scope: String?
+  public var mode: String?  // GrantMode raw value
+  public var ttl: String?
+  public var maxUses: Int?
+  public var clientLabel: String?
+  public var format: String?  // state format: playwright|netscape|header
+  public var command: [String]?  // exec
+  public var inject: String?  // cookiejar|env|header
+  public var raw: Bool?  // get --raw
+  // management
+  public var profile: String?
+  public var browser: String?
+  public var snapshot: Bool?  // import: freeze cookies instead of live re-read
+  public var name: String?
+  public var type: String?
+  public var value: String?  // add (dev path)
+  public var scopes: [String]?  // add / scope_add / scope_rm: multiple scopes
+  public var envNames: [String]?  // add default / exec override: env var name(s) for the token
+  public var header: String?  // add: proxy header name (e.g. X-API-Key)
+  public var account: String?  // exec/state/grant/get: disambiguate same-scope credentials by name
+  public var credentialSetID: String?
+  public var since: String?
+  public var verify: Bool?  // audit --verify
+  public var grantID: String?  // release
+  // policy_set
+  public var policyClient: String?
+  public var policyMode: String?
+  public var window: String?
+
+  public init(op: String) { self.op = op }
+}
+
+public struct RPCResponse: Codable, Sendable {
+  public var ok: Bool
+  public var requestID: String
+  public var error: KBError?
+
+  // payloads (op-dependent; at most one group populated)
+  public var scopes: [ScopeInfo]?
+  public var grant: Grant?
+  public var stateFile: StateFileResult?
+  public var credentials: [CredentialMeta]?
+  public var audit: [AuditEvent]?
+  public var status: StatusInfo?
+  public var identity: ClientIdentity?
+  public var policies: [Policy]?
+
+  // exec material handed back to the CLI (never printed by the CLI):
+  public var materialPath: String?
+  public var injectEnv: [String: String]?
+  public var injectArgs: [String]?
+
+  // proxy grant (mode A):
+  public var proxyEndpoint: String?
+  public var proxyToken: String?
+
+  // raw (mode D) plaintext output:
+  public var rawValue: String?
+
+  // request_scope: the names (never values) of the cookies that were imported.
+  public var importedCookies: [String]?
+
+  public var message: String?  // human-friendly note for management ops
+
+  public init(ok: Bool, requestID: String) {
+    self.ok = ok
+    self.requestID = requestID
+  }
+
+  public static func failure(_ error: KBError, requestID: String) -> RPCResponse {
+    var r = RPCResponse(ok: false, requestID: requestID)
+    r.error = error
+    return r
+  }
+}
