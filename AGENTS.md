@@ -2,11 +2,11 @@
 
 ## Project purpose
 
-KeyBroker is a local macOS credential broker for AI agents. It lets an agent
+SecretBroker is a local macOS credential broker for AI agents. It lets an agent
 request a scoped, user-approved operation without returning the stored
 credential to the agent or model.
 
-This is security-sensitive software. KeyBroker reduces credential exposure; it
+This is security-sensitive software. SecretBroker reduces credential exposure; it
 does not sandbox approved processes or protect against malware running as the
 same macOS user. Read [SECURITY.md](SECURITY.md) before changing credential,
 approval, process, proxy, or storage behavior.
@@ -16,7 +16,7 @@ approval, process, proxy, or storage behavior.
 A request follows this path:
 
 ```text
-AI agent -> CLI or MCP server -> owner-only Unix socket -> keybrokerd
+AI agent -> CLI or MCP server -> owner-only Unix socket -> secretbrokerd
          -> scope and policy checks -> user approval -> delivery mode -> audit
 ```
 
@@ -29,14 +29,14 @@ The daemon supports three delivery modes:
 
 The main source directories are:
 
-- `Sources/KeyBrokerCore`: protocol models, scope validation, and socket code.
-- `Sources/KeyBrokerChrome`: Chromium cookie discovery and decryption.
-- `Sources/KeyBrokerVault`: Keychain, biometric access, and encrypted storage.
-- `Sources/keybrokerd`: broker, approval, audit, proxy, and socket server.
-- `Sources/keybroker`: command-line client.
-- `Sources/keybroker-mcp`: MCP server used by AI agents.
-- `Sources/KeyBrokerApp`: menu-bar approval and credential management app.
-- `Sources/KeyBrokerTestSupport` and `Tests`: shared checks and XCTest coverage.
+- `Sources/SecretBrokerCore`: protocol models, scope validation, and socket code.
+- `Sources/SecretBrokerChrome`: Chromium cookie discovery and decryption.
+- `Sources/SecretBrokerVault`: Keychain, biometric access, and encrypted storage.
+- `Sources/secretbrokerd`: broker, approval, audit, proxy, and socket server.
+- `Sources/secretbroker`: command-line client.
+- `Sources/secretbroker-mcp`: MCP server used by AI agents.
+- `Sources/SecretBrokerApp`: menu-bar approval and credential management app.
+- `Sources/SecretBrokerTestSupport` and `Tests`: shared checks and XCTest coverage.
 
 See [README.md](README.md) for user workflows and
 [docs/interface-contract.md](docs/interface-contract.md) for the wire contract.
@@ -51,7 +51,7 @@ Run the core checks:
 ```bash
 swift build
 swift test
-swift run keybroker-check
+swift run secretbroker-check
 ```
 
 Run the integration tests relevant to the change:
@@ -73,13 +73,13 @@ xcrun swift-format lint --recursive --strict Sources Package.swift
 ```
 
 `swift test` needs an Xcode installation that includes XCTest.
-`swift run keybroker-check` provides the core checks on Command Line Tools
+`swift run secretbroker-check` provides the core checks on Command Line Tools
 installations. `./build.sh` can work around conflicting local Swift module maps,
 but it does not replace CI on a supported Xcode installation.
 
 Start with the narrowest useful test, then run every check affected by the
 change. Shell tests must use isolated temporary directories and must not touch
-the user's real KeyBroker support directory or Keychain items.
+the user's real SecretBroker support directory or Keychain items.
 
 ## Engineering rules
 
@@ -113,9 +113,11 @@ the user's real KeyBroker support directory or Keychain items.
   authentication, and inject only the selected credential.
 - Treat an active state-file path as a bearer capability.
 - Preserve code-signing and biometric checks. Do not add silent fallback paths.
-- Use every `KEYBROKER_DEV_*` override only in isolated tests with synthetic
-  credentials. Leave `KEYBROKER_ALLOW_RAW` disabled for routine and production
+- Use every `SECRETBROKER_DEV_*` override only in isolated tests with synthetic
+  credentials. Leave `SECRETBROKER_ALLOW_RAW` disabled for routine and production
   use.
+- Treat compatibility `KEYBROKER_DEV_*` and `KEYBROKER_ALLOW_RAW` spellings as
+  the same security-sensitive switches.
 
 When a change creates a new plaintext path, weakens approval, or changes the
 trust boundary, stop and request maintainer review before implementation.

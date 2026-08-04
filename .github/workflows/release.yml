@@ -29,7 +29,7 @@ jobs:
       - name: Verify release source
         run: |
           swift test
-          swift run keybroker-check
+          swift run secretbroker-check
           ./smoke.sh
           ./test-approver.sh
           ./test-mcp.sh
@@ -44,7 +44,7 @@ jobs:
           CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
           certificate="$RUNNER_TEMP/developer-id.p12"
-          keychain="$RUNNER_TEMP/keybroker-signing.keychain-db"
+          keychain="$RUNNER_TEMP/secretbroker-signing.keychain-db"
           keychain_password="$(uuidgen)"
           printf '%s' "$CERTIFICATE_BASE64" | /usr/bin/base64 -D > "$certificate"
           security create-keychain -p "$keychain_password" "$keychain"
@@ -65,15 +65,15 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          xcrun notarytool store-credentials keybroker-ci \
+          xcrun notarytool store-credentials secretbroker-ci \
             --apple-id "$APPLE_ID" \
             --team-id "$APPLE_TEAM_ID" \
             --password "$APPLE_APP_PASSWORD"
 
       - name: Build, sign, and notarize
         env:
-          KEYBROKER_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          KEYBROKER_NOTARY_PROFILE: keybroker-ci
+          SECRETBROKER_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRETBROKER_NOTARY_PROFILE: secretbroker-ci
         run: ./release.sh "${{ steps.version.outputs.value }}"
 
       - name: Publish release
@@ -82,8 +82,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            "dist/KeyBroker-$VERSION-macOS.zip" \
-            "dist/KeyBroker-$VERSION-macOS.zip.sha256" \
-            "dist/KeyBroker-$VERSION-notarization.json" \
+            "dist/SecretBroker-$VERSION-macOS.zip" \
+            "dist/SecretBroker-$VERSION-macOS.zip.sha256" \
+            "dist/SecretBroker-$VERSION-notarization.json" \
             --generate-notes \
             --verify-tag

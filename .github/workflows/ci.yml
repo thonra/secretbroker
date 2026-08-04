@@ -20,7 +20,7 @@ jobs:
       - name: Run standard tests
         run: swift test
       - name: Run portable core checks
-        run: swift run keybroker-check
+        run: swift run secretbroker-check
       - name: Run integration tests
         run: |
           ./smoke.sh

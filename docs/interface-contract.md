@@ -1,8 +1,8 @@
-# KeyBroker Interface Contract
+# SecretBroker Interface Contract
 
 Contract version: `0.1`
 
-Components: `keybroker`, `keybroker-mcp`, `keybrokerd`, KeyBrokerApp, and the loopback reverse proxy
+Components: `secretbroker`, `secretbroker-mcp`, `secretbrokerd`, SecretBrokerApp, and the loopback reverse proxy
 
 This document describes the implemented protocol. It does not claim that a requesting or approved process is trustworthy. See [SECURITY.md](../SECURITY.md).
 
@@ -22,9 +22,12 @@ This document describes the implemented protocol. It does not claim that a reque
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `KEYBROKER_SOCK` | `~/Library/Application Support/KeyBroker/keybrokerd.sock` | Owner-only Unix socket |
+| `SECRETBROKER_SOCK` | `~/Library/Application Support/SecretBroker/secretbrokerd.sock` | Owner-only Unix socket |
 | Proxy port | Dynamic loopback port | Returned by `grant` |
 | MCP transport | Standard input/output | Newline-delimited JSON-RPC |
+
+The legacy `KEYBROKER_*` environment names are accepted as fallbacks. The
+`SECRETBROKER_*` value wins when both spellings are present.
 
 ## Scope
 
@@ -98,10 +101,10 @@ Listing operations return metadata, not stored values:
   "declaredLabel": "github-agent",
   "uid": 501,
   "pid": 44213,
-  "exePath": "/path/to/keybroker-mcp",
-  "codeSignature": "team:TEAMID;id:com.keybroker.mcp;cdhash:...",
+  "exePath": "/path/to/secretbroker-mcp",
+  "codeSignature": "team:TEAMID;id:com.secretbroker.mcp;cdhash:...",
   "trusted": true,
-  "codeIdentifier": "com.keybroker.mcp",
+  "codeIdentifier": "com.secretbroker.mcp",
   "sessionID": "audit-token-fingerprint"
 }
 ```
@@ -109,7 +112,7 @@ Listing operations return metadata, not stored values:
 `declaredLabel` is advisory and may be forged. The daemon obtains the audit
 token from the connected Unix socket, resolves the dynamic code from that token,
 and checks an Apple-anchored requirement containing the configured Team ID and
-one of the fixed KeyBroker identifiers. PID is reported for attribution but is
+one of the fixed SecretBroker identifiers. PID is reported for attribution but is
 not the authentication handle.
 
 ### Error
@@ -136,23 +139,23 @@ Client handshake:
 Server handshake:
 
 ```json
-{"op":"hello_ok","contract":"0.1","server":"keybrokerd/0.1","vaultState":"unlocked"}
+{"op":"hello_ok","contract":"0.1","server":"secretbrokerd/0.1","vaultState":"unlocked"}
 ```
 
 The client then sends one `RPCRequest` JSON line and receives one `RPCResponse` JSON line.
 
 The daemon rejects a mismatched `hello.contract`. The approval app uses
 `op: "hello_approver"` and keeps the connection open.
-`KEYBROKER_APPROVER_ID` is required in release operation and contains the
+`SECRETBROKER_APPROVER_ID` is required in release operation and contains the
 10-character Apple Developer Team ID. The approver must satisfy that Team ID
-plus identifier `com.keybroker.app`; request clients must satisfy the same Team
-ID plus `com.keybroker.app`, `com.keybroker.cli`, or `com.keybroker.mcp`.
+plus identifier `com.secretbroker.app`; request clients must satisfy the same Team
+ID plus `com.secretbroker.app`, `com.secretbroker.cli`, or `com.secretbroker.mcp`.
 Missing configuration fails closed. Debug builds have an explicit
-`KEYBROKER_DEV_ALLOW_UNSIGNED=1` test escape hatch.
+`SECRETBROKER_DEV_ALLOW_UNSIGNED=1` test escape hatch.
 
 `whoami` is the only request operation available to an untrusted peer so it can
 diagnose its measured identity. `status`, including credential and active-grant
-counts, requires a trusted KeyBroker client.
+counts, requires a trusted SecretBroker client.
 
 ## Errors and exits
 
@@ -200,7 +203,7 @@ The daemon checks cached session or window approval before opening a dialog. Oth
   "id": "ap_...",
   "scope": "api.github.com",
   "clientLabel": "github-agent",
-  "clientIdentity": "com.keybroker.mcp (keybroker-mcp)",
+  "clientIdentity": "com.secretbroker.mcp (secretbroker-mcp)",
   "mode": "exec",
   "sensitive": true,
   "credentialName": "work",
@@ -222,7 +225,7 @@ credential ID and content fingerprint, mode, and summary. A changed command,
 binary build, token value, or live-cookie account prompts again. Credential,
 scope, and policy edits clear cached windows.
 
-The cache identity represents the signed KeyBroker client binary. Multiple
+The cache identity represents the signed SecretBroker client binary. Multiple
 agents or invocations routed through the same signed CLI/MCP binary share a
 matching session/window approval. `clientLabel` is not an isolation boundary.
 
@@ -245,20 +248,22 @@ Import requests use `kind: "import"`, always prompt, and allow only one-time app
 ### Exec
 
 ```bash
-keybroker exec --scope <scope> [--ttl 5m] [--account <name>] \
+secretbroker exec --scope <scope> [--ttl 5m] [--account <name>] \
   [--env <NAME>] [--as <label>] -- <command> [arguments...]
 ```
 
 The daemon issues a grant and returns a private cookie jar plus injected environment values. The CLI starts the command and releases the grant after it exits.
 
-For curl with cookie credentials, the broker adds `--cookie <jar-path>`. Token credentials always set `KEYBROKER_TOKEN` and may set validated additional names.
+For curl with cookie credentials, the broker adds `--cookie <jar-path>`. Token
+credentials always set `SECRETBROKER_TOKEN` and the compatibility alias
+`KEYBROKER_TOKEN`, and may set validated additional names.
 
 The child process is outside the broker's trust boundary and can access injected plaintext.
 
 ### State
 
 ```bash
-keybroker state --scope <scope> \
+secretbroker state --scope <scope> \
   [--format playwright|netscape|header] \
   [--ttl 5m] [--account <name>]
 ```
@@ -271,7 +276,7 @@ expiry, panic, or cleanup.
 ### Grant
 
 ```bash
-keybroker grant --scope <scope> [--ttl 5m] [--max-uses 20]
+secretbroker grant --scope <scope> [--ttl 5m] [--max-uses 20]
 ```
 
 The response includes:
@@ -283,7 +288,7 @@ The response includes:
 ### Git
 
 ```bash
-keybroker git --scope <host> [--account <name>] -- <git arguments...>
+secretbroker git --scope <host> [--account <name>] -- <git arguments...>
 ```
 
 The CLI provides a token through `GIT_ASKPASS`.
@@ -291,10 +296,10 @@ The CLI provides a token through `GIT_ASKPASS`.
 ### Raw
 
 ```bash
-keybroker get --scope <scope> --raw
+secretbroker get --scope <scope> --raw
 ```
 
-This operation requires `KEYBROKER_ALLOW_RAW=1` and fresh biometric approval. It writes plaintext to standard output and marks the audit event as raw exposure.
+This operation requires `SECRETBROKER_ALLOW_RAW=1` and fresh biometric approval. It writes plaintext to standard output and marks the audit event as raw exposure.
 
 ### Discovery and management
 
@@ -318,7 +323,7 @@ rm
 release
 ```
 
-Run `keybroker help` for parameters.
+Run `secretbroker help` for parameters.
 
 ## MCP
 
@@ -326,7 +331,7 @@ The server speaks JSON-RPC 2.0 over standard input/output. Standard output conta
 
 ### Tools
 
-`kb_list_scopes`
+`sb_list_scopes`
 
 ```json
 {}
@@ -334,7 +339,7 @@ The server speaks JSON-RPC 2.0 over standard input/output. Standard output conta
 
 Returns scope, type, sensitivity, and expiry metadata.
 
-`kb_exec`
+`sb_exec`
 
 ```json
 {
@@ -349,7 +354,7 @@ Returns scope, type, sensitivity, and expiry metadata.
 
 Returns `exit_code`, `stdout`, `stderr`, and `grant_id`. Output capture runs concurrently, limits each stream to 4 MiB, and replaces exact injected values with `[REDACTED]`. Redaction is best effort.
 
-`kb_get_state_file`
+`sb_get_state_file`
 
 ```json
 {"scope":".example.com","format":"playwright","ttl":"5m","client_label":"browser-agent"}
@@ -357,7 +362,7 @@ Returns `exit_code`, `stdout`, `stderr`, and `grant_id`. Output capture runs con
 
 Returns a path to plaintext state material.
 
-`kb_grant`
+`sb_grant`
 
 ```json
 {"scope":"api.github.com","ttl":"5m","max_uses":20,"client_label":"github-agent"}
@@ -365,7 +370,7 @@ Returns a path to plaintext state material.
 
 Returns endpoint, proxy token, grant ID, scope, and maximum uses.
 
-`kb_request_scope`
+`sb_request_scope`
 
 ```json
 {"scope":"api.example.com","browser":"chrome","profile":"Default","client_label":"agent"}
@@ -374,6 +379,9 @@ Returns endpoint, proxy token, grant ID, scope, and maximum uses.
 Always requests user approval. On success it returns the imported cookie names and a message, never values.
 
 No raw MCP tool is registered.
+
+Pre-rename `kb_*` tool names are accepted as call aliases but are not advertised
+by `tools/list`. The legacy `keybroker://authoring` resource URI is also readable.
 
 ## Reverse proxy
 
@@ -386,8 +394,11 @@ http://127.0.0.1:<port>/g/<grant-id>/<origin-path>
 Authentication header:
 
 ```text
-X-KeyBroker-Token: <proxy-token>
+X-SecretBroker-Token: <proxy-token>
 ```
+
+`X-KeyBroker-Token` is accepted as a compatibility alias. Both header spellings
+are stripped before the request is forwarded upstream.
 
 The grant fixes the upstream host. The proxy strips client-provided host, proxy token, cookie, authorization, connection, content-length, compression, and transfer headers before forwarding. It injects selected cookies and the configured token header.
 Only exact `localhost` and `127.x.x.x` loopback hosts use plaintext HTTP

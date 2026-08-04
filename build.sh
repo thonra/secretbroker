@@ -9,7 +9,7 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 
-BUILD_MODE="${KEYBROKER_BUILD_MODE:-debug}"
+BUILD_MODE="${SECRETBROKER_BUILD_MODE:-${KEYBROKER_BUILD_MODE:-debug}}"
 if [[ "$BUILD_MODE" == "debug" ]]; then
     BUILD=.build-manual
     DEBUG_FLAGS=(-D DEBUG)
@@ -17,7 +17,7 @@ elif [[ "$BUILD_MODE" == "release" ]]; then
     BUILD=.build-manual-release
     DEBUG_FLAGS=()
 else
-    echo "KEYBROKER_BUILD_MODE must be debug or release" >&2
+    echo "SECRETBROKER_BUILD_MODE must be debug or release" >&2
     exit 2
 fi
 mkdir -p "$BUILD"
@@ -74,34 +74,34 @@ exe() {
         "${FLAGS[@]}" "${SRCS[@]}"
 }
 
-lib KeyBrokerCore -- Sources/KeyBrokerCore/*.swift
+lib SecretBrokerCore -- Sources/SecretBrokerCore/*.swift
 
-lib KeyBrokerChrome -lKeyBrokerCore -lsqlite3 -- Sources/KeyBrokerChrome/*.swift
+lib SecretBrokerChrome -lSecretBrokerCore -lsqlite3 -- Sources/SecretBrokerChrome/*.swift
 
-lib KeyBrokerVault -lKeyBrokerCore \
+lib SecretBrokerVault -lSecretBrokerCore \
     -framework Security -framework LocalAuthentication -- \
-    Sources/KeyBrokerVault/*.swift
+    Sources/SecretBrokerVault/*.swift
 
-lib KeyBrokerTestSupport \
-    -lKeyBrokerCore -lKeyBrokerChrome -lKeyBrokerVault -lsqlite3 \
+lib SecretBrokerTestSupport \
+    -lSecretBrokerCore -lSecretBrokerChrome -lSecretBrokerVault -lsqlite3 \
     -framework Security -framework LocalAuthentication -- \
-    Sources/KeyBrokerTestSupport/*.swift
+    Sources/SecretBrokerTestSupport/*.swift
 
-exe keybrokerd -lKeyBrokerCore -lKeyBrokerChrome -lKeyBrokerVault -lsqlite3 \
+exe secretbrokerd -lSecretBrokerCore -lSecretBrokerChrome -lSecretBrokerVault -lsqlite3 \
     -framework Security -framework LocalAuthentication -- \
-    Sources/keybrokerd/*.swift
+    Sources/secretbrokerd/*.swift
 
-exe keybroker -lKeyBrokerCore -- Sources/keybroker/*.swift
+exe secretbroker -lSecretBrokerCore -- Sources/secretbroker/*.swift
 
-exe keybroker-mcp -lKeyBrokerCore -- Sources/keybroker-mcp/*.swift
+exe secretbroker-mcp -lSecretBrokerCore -- Sources/secretbroker-mcp/*.swift
 
-exe KeyBrokerApp -lKeyBrokerCore \
+exe SecretBrokerApp -lSecretBrokerCore \
     -framework AppKit -framework LocalAuthentication -- \
-    Sources/KeyBrokerApp/*.swift
+    Sources/SecretBrokerApp/*.swift
 
-exe keybroker-check \
-    -lKeyBrokerCore -lKeyBrokerChrome -lKeyBrokerVault -lKeyBrokerTestSupport -lsqlite3 \
+exe secretbroker-check \
+    -lSecretBrokerCore -lSecretBrokerChrome -lSecretBrokerVault -lSecretBrokerTestSupport -lsqlite3 \
     -framework Security -framework LocalAuthentication -- \
-    Sources/keybroker-check/*.swift
+    Sources/secretbroker-check/*.swift
 
 echo ">> OK: binaries in $BUILD/"

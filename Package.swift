@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-  name: "KeyBroker",
+  name: "SecretBroker",
   platforms: [.macOS(.v13)],
   targets: [
     // C system-library bridges (no external deps).
@@ -10,51 +10,51 @@ let package = Package(
     .systemLibrary(name: "CCommonCrypto", path: "Sources/CCommonCrypto"),
 
     // Shared contract types + protocol.
-    .target(name: "KeyBrokerCore"),
+    .target(name: "SecretBrokerCore"),
 
     // Chrome cookie extraction + AES-128-CBC decryption.
     .target(
-      name: "KeyBrokerChrome",
-      dependencies: ["KeyBrokerCore", "CSQLite", "CCommonCrypto"]),
+      name: "SecretBrokerChrome",
+      dependencies: ["SecretBrokerCore", "CSQLite", "CCommonCrypto"]),
 
     // Encrypted vault backed by Keychain + Touch ID gate.
     .target(
-      name: "KeyBrokerVault",
-      dependencies: ["KeyBrokerCore"]),
+      name: "SecretBrokerVault",
+      dependencies: ["SecretBrokerCore"]),
 
     // Daemon: unix socket server + broker + audit.
     .executableTarget(
-      name: "keybrokerd",
-      dependencies: ["KeyBrokerCore", "KeyBrokerChrome", "KeyBrokerVault"]),
+      name: "secretbrokerd",
+      dependencies: ["SecretBrokerCore", "SecretBrokerChrome", "SecretBrokerVault"]),
 
     // CLI: the universal surface any skill calls over Bash.
     .executableTarget(
-      name: "keybroker",
-      dependencies: ["KeyBrokerCore"]),
+      name: "secretbroker",
+      dependencies: ["SecretBrokerCore"]),
 
     // Menu-bar app: approval panel + Touch ID over the approver channel.
     .executableTarget(
-      name: "KeyBrokerApp",
-      dependencies: ["KeyBrokerCore"]),
+      name: "SecretBrokerApp",
+      dependencies: ["SecretBrokerCore"]),
 
-    // MCP server: agent-native tools (kb_exec / kb_get_state_file / kb_list_scopes).
+    // MCP server: agent-native tools (sb_exec / sb_get_state_file / sb_list_scopes).
     .executableTarget(
-      name: "keybroker-mcp",
-      dependencies: ["KeyBrokerCore"]),
+      name: "secretbroker-mcp",
+      dependencies: ["SecretBrokerCore"]),
 
     .target(
-      name: "KeyBrokerTestSupport",
+      name: "SecretBrokerTestSupport",
       dependencies: [
-        "KeyBrokerCore", "KeyBrokerChrome", "KeyBrokerVault", "CCommonCrypto", "CSQLite",
+        "SecretBrokerCore", "SecretBrokerChrome", "SecretBrokerVault", "CCommonCrypto", "CSQLite",
       ]),
 
     .executableTarget(
-      name: "keybroker-check",
-      dependencies: ["KeyBrokerTestSupport"]),
+      name: "secretbroker-check",
+      dependencies: ["SecretBrokerTestSupport"]),
 
     .testTarget(
-      name: "KeyBrokerTests",
-      dependencies: ["KeyBrokerTestSupport"]),
+      name: "SecretBrokerTests",
+      dependencies: ["SecretBrokerTestSupport"]),
   ],
   swiftLanguageModes: [.v5]
 )

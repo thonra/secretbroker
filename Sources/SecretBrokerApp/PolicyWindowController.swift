@@ -1,0 +1,252 @@
+import AppKit
+import SecretBrokerCore
+
+extension NSToolbarItem.Identifier {
+  fileprivate static let pAdd = NSToolbarItem.Identifier("policy.add")
+  fileprivate static let pDelete = NSToolbarItem.Identifier("policy.delete")
+  fileprivate static let pRefresh = NSToolbarItem.Identifier("policy.refresh")
+}
+
+/// Approval-policy manager: which (scope × client) auto-approves, prompts each
+/// time, or holds a session/window. Mirrors `secretbroker policy set/rm/list`.
+final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
+  NSWindowDelegate, NSToolbarDelegate
+{
+  private let client: ApproverClient
+  private var window: NSWindow!
+  private var table: NSTableView!
+  private var toolbarItems: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
+  private var rows: [Policy] = []
+
+  init(client: ApproverClient) {
+    self.client = client
+    super.init()
+    buildWindow()
+  }
+
+  func show() {
+    reload()
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+  }
+
+  private func buildWindow() {
+    let w: CGFloat = 620
+    let h: CGFloat = 380
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered, defer: false)
+    window.title = "Approval Policies"
+    window.isReleasedWhenClosed = false
+    window.delegate = self
+    window.contentMinSize = NSSize(width: 480, height: 240)
+    window.center()
+
+    let toolbar = NSToolbar(identifier: "sb.policy")
+    toolbar.delegate = self
+    toolbar.displayMode = .iconOnly
+    window.toolbar = toolbar
+    window.toolbarStyle = .unified
+
+    let content = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+    content.autoresizingMask = [.width, .height]
+
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: w, height: h - 28))
+    scroll.autoresizingMask = [.width, .height]
+    scroll.hasVerticalScroller = true
+    scroll.borderType = .noBorder
+    table = NSTableView(frame: scroll.bounds)
+    table.style = .inset
+    table.usesAlternatingRowBackgroundColors = true
+    table.rowHeight = 26
+    for (id, title, width) in [
+      ("scope", "Scope", CGFloat(200)), ("client", "Client", 160),
+      ("mode", "Mode", 120), ("window", "Window", 90),
+    ] {
+      let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+      col.title = title
+      col.width = width
+      table.addTableColumn(col)
+    }
+    table.dataSource = self
+    table.delegate = self
+    scroll.documentView = table
+    content.addSubview(scroll)
+
+    let hint = NSTextField(
+      labelWithString: "Policies control approval prompts by scope and client. "
+        + "Use * for any client; specific rules take precedence."
+    )
+    hint.frame = NSRect(x: 14, y: 6, width: w - 28, height: 16)
+    hint.autoresizingMask = [.width, .maxYMargin]
+    hint.font = .systemFont(ofSize: 11)
+    hint.textColor = .secondaryLabelColor
+    content.addSubview(hint)
+
+    window.contentView = content
+  }
+
+  func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+    [.pAdd, .pRefresh, .flexibleSpace, .pDelete]
+  }
+  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+    toolbarDefaultItemIdentifiers(toolbar) + [.space]
+  }
+  func toolbar(
+    _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+    willBeInsertedIntoToolbar flag: Bool
+  ) -> NSToolbarItem? {
+    let spec: (String, String, Selector)?
+    switch id {
+    case .pAdd: spec = ("Add", "plus", #selector(add))
+    case .pDelete: spec = ("Delete", "trash", #selector(remove))
+    case .pRefresh: spec = ("Refresh", "arrow.clockwise", #selector(refresh))
+    default: spec = nil
+    }
+    guard let (label, symbol, action) = spec else { return nil }
+    let item = NSToolbarItem(itemIdentifier: id)
+    item.label = label
+    item.toolTip = label
+    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+    item.isBordered = true
+    item.target = self
+    item.action = action
+    toolbarItems[id] = item
+    return item
+  }
+
+  private func reload() {
+    rows = client.oneShot(RPCRequest(op: "policy_list"))?.policies ?? []
+    table.reloadData()
+    toolbarItems[.pDelete]?.isEnabled = selected != nil
+  }
+
+  private var selected: Policy? {
+    let r = table.selectedRow
+    return (r >= 0 && r < rows.count) ? rows[r] : nil
+  }
+
+  func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+  func tableViewSelectionDidChange(_ notification: Notification) {
+    toolbarItems[.pDelete]?.isEnabled = selected != nil
+  }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
+  {
+    let p = rows[row]
+    let text: String
+    switch tableColumn?.identifier.rawValue {
+    case "scope": text = p.scope
+    case "client": text = p.clientLabel
+    case "mode": text = p.mode.rawValue
+    default: text = p.window.map { "\($0)s" } ?? "—"
+    }
+    let id = NSUserInterfaceItemIdentifier("cell")
+    let field =
+      (tableView.makeView(withIdentifier: id, owner: self) as? NSTextField)
+      ?? {
+        let f = NSTextField(labelWithString: "")
+        f.identifier = id
+        f.lineBreakMode = .byTruncatingTail
+        return f
+      }()
+    field.stringValue = text
+    return field
+  }
+
+  @objc private func refresh() { reload() }
+
+  @objc private func remove() {
+    guard let p = selected else {
+      NSSound.beep()
+      return
+    }
+    guard
+      UI.confirm(
+        "Delete policy “\(p.scope) [\(p.clientLabel)]”?",
+        informative:
+          "Requests for this scope and client will return to the default each-time policy.",
+        destructive: "Delete"
+      )
+    else { return }
+    var req = RPCRequest(op: "policy_rm")
+    req.scope = p.scope
+    req.policyClient = p.clientLabel
+    _ = client.oneShot(req)
+    reload()
+  }
+
+  @objc private func add() {
+    guard let (scope, clientLabel, mode, window) = PolicyForm.run() else { return }
+    guard !scope.isEmpty else {
+      UI.info("Scope is required.")
+      return
+    }
+    var req = RPCRequest(op: "policy_set")
+    req.scope = scope
+    req.policyClient = clientLabel.isEmpty ? "*" : clientLabel
+    req.policyMode = mode
+    if mode == "window", !window.isEmpty { req.window = window }
+    let resp = client.oneShot(req)
+    reload()
+    if resp?.ok != true { UI.info("Save failed: \(resp?.error?.message ?? "daemon unavailable")") }
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    window.orderOut(nil)
+    return false
+  }
+}
+
+enum PolicyForm {
+  static func run() -> (scope: String, client: String, mode: String, window: String)? {
+    NSApp.activate(ignoringOtherApps: true)
+
+    let scope = NSTextField()
+    scope.placeholderString = "For example, api.github.com"
+    let client = NSTextField()
+    client.stringValue = "*"
+    client.placeholderString = "* = any client"
+    let mode = NSPopUpButton()
+    mode.addItems(withTitles: ["each-time", "session", "window", "auto"])
+    let window = NSTextField()
+    window.placeholderString = "For example, 5m (window mode only)"
+    for f in [scope, client, window, mode] as [NSView] {
+      f.translatesAutoresizingMaskIntoConstraints = false
+      f.widthAnchor.constraint(equalToConstant: 240).isActive = true
+    }
+    func lbl(_ s: String) -> NSTextField {
+      let l = NSTextField(labelWithString: s)
+      l.alignment = .right
+      return l
+    }
+    let grid = NSGridView(views: [
+      [lbl("Scope"), scope], [lbl("Client"), client],
+      [lbl("Mode"), mode], [lbl("Window"), window],
+    ])
+    grid.rowSpacing = 10
+    grid.columnSpacing = 10
+    grid.column(at: 0).xPlacement = .trailing
+    grid.layoutSubtreeIfNeeded()
+    grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
+
+    let alert = NSAlert()
+    alert.messageText = "Add or Update Policy"
+    alert.informativeText =
+      "Auto mode skips prompts, but sensitive credentials always use each-time. "
+      + "Client labels are self-reported and do not authenticate callers."
+    alert.icon = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+    alert.accessoryView = grid
+    alert.addButton(withTitle: "Save")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = scope
+    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    return (
+      scope.stringValue.trimmingCharacters(in: .whitespaces),
+      client.stringValue.trimmingCharacters(in: .whitespaces),
+      mode.titleOfSelectedItem ?? "each-time",
+      window.stringValue.trimmingCharacters(in: .whitespaces)
+    )
+  }
+}

@@ -4,15 +4,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION="${1:-}"
-SIGNING_IDENTITY="${KEYBROKER_SIGNING_IDENTITY:-}"
-NOTARY_PROFILE="${KEYBROKER_NOTARY_PROFILE:-}"
+SIGNING_IDENTITY="${SECRETBROKER_SIGNING_IDENTITY:-${KEYBROKER_SIGNING_IDENTITY:-}}"
+NOTARY_PROFILE="${SECRETBROKER_NOTARY_PROFILE:-${KEYBROKER_NOTARY_PROFILE:-}}"
 
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-  echo "Usage: KEYBROKER_SIGNING_IDENTITY='Developer ID Application: ...' $0 <version>" >&2
+  echo "Usage: SECRETBROKER_SIGNING_IDENTITY='Developer ID Application: ...' $0 <version>" >&2
   exit 2
 fi
 if [[ -z "$SIGNING_IDENTITY" ]]; then
-  echo "KEYBROKER_SIGNING_IDENTITY is required for a distributable release." >&2
+  echo "SECRETBROKER_SIGNING_IDENTITY is required for a distributable release." >&2
   exit 2
 fi
 if [[ "$SIGNING_IDENTITY" != Developer\ ID\ Application:* ]]; then
@@ -20,23 +20,23 @@ if [[ "$SIGNING_IDENTITY" != Developer\ ID\ Application:* ]]; then
   exit 2
 fi
 if [[ -z "$NOTARY_PROFILE" ]]; then
-  echo "KEYBROKER_NOTARY_PROFILE is required for a distributable release." >&2
+  echo "SECRETBROKER_NOTARY_PROFILE is required for a distributable release." >&2
   exit 2
 fi
 
 ./package-app.sh "$SIGNING_IDENTITY" "$VERSION"
 
-RELEASE_ROOT="dist/KeyBroker-$VERSION"
-ARCHIVE="dist/KeyBroker-$VERSION-macOS.zip"
+RELEASE_ROOT="dist/SecretBroker-$VERSION"
+ARCHIVE="dist/SecretBroker-$VERSION-macOS.zip"
 CHECKSUM="$ARCHIVE.sha256"
-NOTARY_LOG="dist/KeyBroker-$VERSION-notarization.json"
+NOTARY_LOG="dist/SecretBroker-$VERSION-notarization.json"
 rm -rf "$RELEASE_ROOT"
 rm -f "$ARCHIVE" "$CHECKSUM" "$NOTARY_LOG"
 mkdir -p "$RELEASE_ROOT/bin"
-ditto "dist/KeyBroker.app" "$RELEASE_ROOT/KeyBroker.app"
-cp ".build/release/keybroker" "$RELEASE_ROOT/bin/"
-cp ".build/release/keybrokerd" "$RELEASE_ROOT/bin/"
-cp ".build/release/keybroker-mcp" "$RELEASE_ROOT/bin/"
+ditto "dist/SecretBroker.app" "$RELEASE_ROOT/SecretBroker.app"
+cp ".build/release/secretbroker" "$RELEASE_ROOT/bin/"
+cp ".build/release/secretbrokerd" "$RELEASE_ROOT/bin/"
+cp ".build/release/secretbroker-mcp" "$RELEASE_ROOT/bin/"
 
 create_archive() {
   rm -f "$ARCHIVE"
@@ -57,11 +57,11 @@ SUBMISSION_ID="$(plutil -extract id raw -o - "$NOTARY_RESULT")"
 xcrun notarytool log "$SUBMISSION_ID" \
   --keychain-profile "$NOTARY_PROFILE" \
   "$NOTARY_LOG"
-xcrun stapler staple "$RELEASE_ROOT/KeyBroker.app"
-xcrun stapler validate "$RELEASE_ROOT/KeyBroker.app"
+xcrun stapler staple "$RELEASE_ROOT/SecretBroker.app"
+xcrun stapler validate "$RELEASE_ROOT/SecretBroker.app"
 create_archive
 
-codesign --verify --deep --strict --verbose=2 "$RELEASE_ROOT/KeyBroker.app"
+codesign --verify --deep --strict --verbose=2 "$RELEASE_ROOT/SecretBroker.app"
 for binary in "$RELEASE_ROOT"/bin/*; do
   codesign --verify --strict --verbose=2 "$binary"
 done

@@ -4,7 +4,7 @@ This document describes what users and automation clients see. The wire-level de
 
 ## Mental model
 
-KeyBroker has three participants:
+SecretBroker has three participants:
 
 - the user owns credentials and approves access;
 - the agent or local tool requests an operation;
@@ -16,18 +16,18 @@ The approval dialog authorizes an operation. It does not prove that the child pr
 
 ```text
 Agent or script
-  ├── keybroker CLI ─────────┐
-  ├── keybroker-mcp ─────────┼── keybrokerd ── vault / policy / audit
+  ├── secretbroker CLI ─────────┐
+  ├── secretbroker-mcp ─────────┼── secretbrokerd ── vault / policy / audit
   └── loopback proxy grant ──┘        │
-                                      └── KeyBrokerApp approval channel
+                                      └── SecretBrokerApp approval channel
 ```
 
 The daemon owns stored credentials and temporary grants. The app presents approval, reveal, copy, and policy-management interfaces.
 
 ## First launch
 
-1. Build and package KeyBroker.
-2. Start the daemon with `KEYBROKER_APPROVER_ID=<10-character Team ID>`.
+1. Build and package SecretBroker.
+2. Start the daemon with `SECRETBROKER_APPROVER_ID=<10-character Team ID>`.
 3. Open the menu-bar app.
 4. Register the MCP server if needed.
 5. Import a browser session or add a token.
@@ -91,19 +91,19 @@ It does not delete stored credentials.
 
 The CLI or MCP server requests approval, receives temporary material, and starts a child process.
 
-For cookies, KeyBroker creates a private Netscape cookie jar. For tokens, it adds `KEYBROKER_TOKEN` and configured environment-variable names.
+For cookies, SecretBroker creates a private Netscape cookie jar. For tokens, it adds `SECRETBROKER_TOKEN` and configured environment-variable names.
 
-The child process is trusted code from KeyBroker's perspective. It can read and expose injected values. The MCP server removes exact known values from captured stdout and stderr, caps each stream at 4 MiB, and marks truncated output. Encoding or transforming a value may bypass redaction.
+The child process is trusted code from SecretBroker's perspective. It can read and expose injected values. The MCP server removes exact known values from captured stdout and stderr, caps each stream at 4 MiB, and marks truncated output. Encoding or transforming a value may bypass redaction.
 
 ### State file
 
-KeyBroker creates a Playwright state file, Netscape cookie jar, or cookie-header file and returns the path.
+SecretBroker creates a Playwright state file, Netscape cookie jar, or cookie-header file and returns the path.
 
 The file uses owner-only permissions and expires with the grant. Any same-user process that reads the file while it exists can access its contents.
 
 ### Reverse proxy
 
-KeyBroker returns a loopback endpoint and proxy token. The caller sends requests to that endpoint. The proxy:
+SecretBroker returns a loopback endpoint and proxy token. The caller sends requests to that endpoint. The proxy:
 
 - validates the token and grant;
 - fixes the upstream host at grant creation;
@@ -147,7 +147,7 @@ identity/CDHash, credential content fingerprint, mode, and operation summary.
 Changing an executable build, argument, injection name, state format,
 credential value, live-cookie account, or mode requires a new approval.
 
-The authenticated client is the signed KeyBroker CLI, MCP server, or app—not an
+The authenticated client is the signed SecretBroker CLI, MCP server, or app—not an
 individual agent behind that client. Therefore identical requests made through
 the same signed binary share its session/window approval. Self-reported labels
 are display-only and do not create per-agent isolation.
@@ -156,14 +156,14 @@ The default timeout is 60 seconds. A timeout returns `APPROVAL_TIMEOUT`.
 
 ### No connected app
 
-The daemon attempts local biometric authentication when no approval app is connected. Development mode can bypass this with `KEYBROKER_DEV_APPROVE=1`; never use that flag with real credentials.
+The daemon attempts local biometric authentication when no approval app is connected. Development mode can bypass this with `SECRETBROKER_DEV_APPROVE=1`; never use that flag with real credentials.
 
 ### Approval-app trust
 
-The daemon fails closed unless `KEYBROKER_APPROVER_ID` contains the signing Team
+The daemon fails closed unless `SECRETBROKER_APPROVER_ID` contains the signing Team
 ID and the peer satisfies an Apple-anchored requirement for the fixed
-`com.keybroker.app` identifier. Debug builds accept unsigned peers only when
-`KEYBROKER_DEV_ALLOW_UNSIGNED=1` is explicitly set.
+`com.secretbroker.app` identifier. Debug builds accept unsigned peers only when
+`SECRETBROKER_DEV_ALLOW_UNSIGNED=1` is explicitly set.
 
 ## Live cookies
 
@@ -175,9 +175,9 @@ ID and the peer satisfies an Apple-anchored requirement for the fixed
 | User signs in again | Next request can recover without re-import |
 | Snapshot import | Continue using the stored point-in-time cookies |
 
-KeyBroker copies the browser cookie database and its WAL sidecars before
+SecretBroker copies the browser cookie database and its WAL sidecars before
 reading. It does not modify the browser's database. If one current cookie cannot
-be decrypted, KeyBroker skips it, emits a daemon warning containing only the
+be decrypted, SecretBroker skips it, emits a daemon warning containing only the
 failure count and requested source, and continues with usable cookies. If no
 usable cookie remains, the request fails with `CREDENTIAL_EXPIRED`.
 
@@ -187,13 +187,13 @@ The MCP server publishes instructions and an authoring resource during initializ
 
 The tools appear in new sessions after MCP registration:
 
-- `kb_list_scopes`
-- `kb_exec`
-- `kb_get_state_file`
-- `kb_grant`
-- `kb_request_scope`
+- `sb_list_scopes`
+- `sb_exec`
+- `sb_get_state_file`
+- `sb_grant`
+- `sb_request_scope`
 
-Tool errors return `isError: true` with a KeyBroker error code and message.
+Tool errors return `isError: true` with a SecretBroker error code and message.
 
 ## Errors
 

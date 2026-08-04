@@ -2,7 +2,7 @@
 
 This guide covers local installation, credential setup, approval policies, auditing, troubleshooting, and removal. Read [SECURITY.md](../SECURITY.md) before using real credentials.
 
-Build KeyBroker from source on the Mac where you plan to use it. Verify the repository origin and commit before building or installing the app.
+Build SecretBroker from source on the Mac where you plan to use it. Verify the repository origin and commit before building or installing the app.
 
 ## Requirements
 
@@ -12,7 +12,7 @@ Build KeyBroker from source on the Mac where you plan to use it. Verify the repo
 - a Developer ID Application certificate for an installed release build
 - an MCP-capable AI agent host, such as Codex or Claude Code, only for MCP integration
 
-KeyBroker uses only system frameworks, SQLite, and CommonCrypto.
+SecretBroker uses only system frameworks, SQLite, and CommonCrypto.
 
 ## Build and install from source
 
@@ -40,17 +40,17 @@ For an ad-hoc packaging preview:
 ./package-app.sh
 ```
 
-This creates `dist/KeyBroker.app` with the local identifier
-`com.keybroker.app`. Ad-hoc output is a packaging preview only: hardened release
+This creates `dist/SecretBroker.app` with the local identifier
+`com.secretbroker.app`. Ad-hoc output is a packaging preview only: hardened release
 binaries reject it because it has no Apple Developer Team ID. Do not use this
 preview with real credentials.
 
 Maintainers can create signed, notarized distribution artifacts with:
 
 ```bash
-xcrun notarytool store-credentials keybroker-notary
-KEYBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
-KEYBROKER_NOTARY_PROFILE=keybroker-notary \
+xcrun notarytool store-credentials secretbroker-notary
+SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
+SECRETBROKER_NOTARY_PROFILE=secretbroker-notary \
 ./release.sh 0.1.0
 ```
 
@@ -59,14 +59,14 @@ The release script verifies signatures and emits a ZIP archive with a SHA-256 ch
 Install the LaunchAgents, binaries, and app:
 
 ```bash
-KEYBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
+SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
   ./install.sh
 ```
 
 The installer places:
 
-- binaries in `~/Library/Application Support/KeyBroker/bin`;
-- the app in `~/Applications/KeyBroker.app`;
+- binaries in `~/Library/Application Support/SecretBroker/bin`;
+- the app in `~/Applications/SecretBroker.app`;
 - LaunchAgent files in `~/Library/LaunchAgents`.
 
 The installer refuses ad-hoc signing. If it finds `dev-master.key`, it stops
@@ -84,14 +84,14 @@ Package every component with one Developer ID identity:
 Then start the signed daemon with that identity's 10-character Team ID:
 
 ```bash
-KEYBROKER_APPROVER_ID=TEAMID \
-  .build/release/keybrokerd &
+SECRETBROKER_APPROVER_ID=TEAMID \
+  .build/release/secretbrokerd &
 ```
 
 Then open the app:
 
 ```bash
-open dist/KeyBroker.app
+open dist/SecretBroker.app
 ```
 
 The key icon appears in the menu bar. Keep the daemon on the default socket unless the app and every client use the same override.
@@ -105,9 +105,9 @@ BIN=.build/debug ./smoke.sh
 ```
 
 The smoke test creates an isolated temporary support directory.
-`KEYBROKER_DEV_APPROVE`, `KEYBROKER_DEV_FILEKEY`,
-`KEYBROKER_DEV_SAFE_STORAGE`, `KEYBROKER_DEV_COOKIE_DIR`, and
-`KEYBROKER_DEV_ALLOW_UNSIGNED` are compiled out of release builds. Never use
+`SECRETBROKER_DEV_APPROVE`, `SECRETBROKER_DEV_FILEKEY`,
+`SECRETBROKER_DEV_SAFE_STORAGE`, `SECRETBROKER_DEV_COOKIE_DIR`, and
+`SECRETBROKER_DEV_ALLOW_UNSIGNED` are compiled out of release builds. Never use
 their debug behavior with real credentials.
 
 ## Connect an MCP host
@@ -117,20 +117,20 @@ their debug behavior with real credentials.
 Register the MCP server:
 
 ```bash
-codex mcp add keybroker -- \
-  "$HOME/Library/Application Support/KeyBroker/bin/keybroker-mcp"
+codex mcp add secretbroker -- \
+  "$HOME/Library/Application Support/SecretBroker/bin/secretbroker-mcp"
 codex mcp list
 ```
 
-Start a new Codex session after registration. Run `/mcp` in the session to confirm that the KeyBroker tools are available.
+Start a new Codex session after registration. Run `/mcp` in the session to confirm that the SecretBroker tools are available.
 
 ### Claude Code
 
 Register the MCP server:
 
 ```bash
-claude mcp add -s user keybroker -- \
-  "$HOME/Library/Application Support/KeyBroker/bin/keybroker-mcp"
+claude mcp add -s user secretbroker -- \
+  "$HOME/Library/Application Support/SecretBroker/bin/secretbroker-mcp"
 claude mcp list
 ```
 
@@ -160,7 +160,7 @@ Scopes do not accept schemes, remote ports, query strings, fragments, user infor
 
 ### Live and snapshot cookies
 
-Browser import is live by default. KeyBroker stores the browser and profile reference, then reads the latest cookie database for every approved request. `--snapshot` stores the cookies present at import time.
+Browser import is live by default. SecretBroker stores the browser and profile reference, then reads the latest cookie database for every approved request. `--snapshot` stores the cookies present at import time.
 
 ### Approval mode
 
@@ -180,9 +180,9 @@ agent.
 ### Browser cookies
 
 ```bash
-keybroker import --scope .github.com
-keybroker import --scope .example.com --browser brave --profile "Profile 1" --name work
-keybroker import --scope example.com --snapshot
+secretbroker import --scope .github.com
+secretbroker import --scope .example.com --browser brave --profile "Profile 1" --name work
+secretbroker import --scope example.com --snapshot
 ```
 
 Supported browser values are `chrome`, `chromium`, `brave`, `edge`, `vivaldi`, and `arc`.
@@ -192,23 +192,23 @@ The first import may trigger a macOS Keychain prompt for the browser's Safe Stor
 An agent can request an import through the approval UI:
 
 ```bash
-keybroker request-scope --scope api.example.com --as example-agent
+secretbroker request-scope --scope api.example.com --as example-agent
 ```
 
 The approval panel displays the cookie names and count. The requesting agent does not receive cookie values.
 
 ### Tokens and API keys
 
-KeyBroker reads the value from standard input:
+SecretBroker reads the value from standard input:
 
 ```bash
-keybroker add --name github --type token \
+secretbroker add --name github --type token \
   --scope api.github.com \
   --env-name GH_TOKEN
-keybroker add --name openai --type token \
+secretbroker add --name openai --type token \
   --scope api.openai.com \
   --env-name OPENAI_API_KEY,OPENAI_TOKEN
-keybroker add --name service --type api-key \
+secretbroker add --name service --type api-key \
   --scope api.service.example \
   --header X-API-Key
 ```
@@ -218,8 +218,8 @@ Repeat `--scope` or use comma-separated values to associate one credential with 
 Add or remove scopes later:
 
 ```bash
-keybroker scope add <credential-id> api.second.example
-keybroker scope rm <credential-id> api.old.example
+secretbroker scope add <credential-id> api.second.example
+secretbroker scope rm <credential-id> api.old.example
 ```
 
 ## Use credentials
@@ -229,20 +229,20 @@ keybroker scope rm <credential-id> api.old.example
 With the GitHub CLI installed:
 
 ```bash
-keybroker exec --scope api.github.com -- gh api user
+secretbroker exec --scope api.github.com -- gh api user
 
-keybroker exec --scope api.openai.com --env OPENAI_API_KEY -- \
+secretbroker exec --scope api.openai.com --env OPENAI_API_KEY -- \
   python3 generate.py
 ```
 
-For cookie credentials, KeyBroker creates a temporary Netscape cookie jar and adds `--cookie` when the command is curl. For tokens, it sets `KEYBROKER_TOKEN` and any configured environment-variable names.
+For cookie credentials, SecretBroker creates a temporary Netscape cookie jar and adds `--cookie` when the command is curl. For tokens, it sets `SECRETBROKER_TOKEN` and any configured environment-variable names.
 
 The approved child process is not sandboxed. It can read injected values and make arbitrary network requests. Approve only commands you trust.
 
 ### Create browser state
 
 ```bash
-STATE_PATH=$(keybroker state --scope .example.com --format playwright)
+STATE_PATH=$(secretbroker state --scope .example.com --format playwright)
 ```
 
 Formats:
@@ -251,18 +251,18 @@ Formats:
 - `netscape`: curl/wget cookie jar;
 - `header`: a file containing one `Cookie:` header.
 
-The returned path is a capability to plaintext material. Do not print, upload, or pass it to untrusted processes. KeyBroker removes the file on release, expiry, or panic.
+The returned path is a capability to plaintext material. Do not print, upload, or pass it to untrusted processes. SecretBroker removes the file on release, expiry, or panic.
 
 ### Use the reverse proxy
 
 ```bash
-keybroker grant --scope api.github.com --max-uses 20 --json
+secretbroker grant --scope api.github.com --max-uses 20 --json
 ```
 
 The response contains a loopback endpoint and a short-lived proxy token. Send requests to `<endpoint>/<path>` with:
 
 ```text
-X-KeyBroker-Token: <proxy-token>
+X-SecretBroker-Token: <proxy-token>
 ```
 
 The proxy fixes the upstream host at grant creation, strips the proxy token, injects the credential, and does not follow redirects automatically.
@@ -270,7 +270,7 @@ The proxy fixes the upstream host at grant creation, strips the proxy token, inj
 ### Run Git over HTTPS
 
 ```bash
-keybroker git --scope github.com -- \
+secretbroker git --scope github.com -- \
   clone https://github.com/owner/repository.git
 ```
 
@@ -281,26 +281,26 @@ The CLI supplies the token through a temporary `GIT_ASKPASS` program.
 If several credentials match one host, pass the credential name:
 
 ```bash
-keybroker exec --scope api.example.com --account work -- \
+secretbroker exec --scope api.example.com --account work -- \
   curl --fail --silent https://api.example.com/me
 ```
 
 ## Manage credentials
 
-Use the menu-bar app to add, reveal, copy, delete, and refresh credentials. Revealing or copying requires Touch ID or the account password. KeyBroker clears a copied value after 30 seconds if the clipboard still contains it.
+Use the menu-bar app to add, reveal, copy, delete, and refresh credentials. Revealing or copying requires Touch ID or the account password. SecretBroker clears a copied value after 30 seconds if the clipboard still contains it.
 
 CLI management commands:
 
 ```bash
-keybroker list
-keybroker rm <credential-id>
-keybroker status
-keybroker scopes
-keybroker whoami
+secretbroker list
+secretbroker rm <credential-id>
+secretbroker status
+secretbroker scopes
+secretbroker whoami
 ```
 
 Raw CLI output is disabled by default. A release build honors
-`KEYBROKER_ALLOW_RAW=1`, but the request still requires a trusted signed caller
+`SECRETBROKER_ALLOW_RAW=1`, but the request still requires a trusted signed caller
 and fresh daemon-side user authentication. The command writes plaintext to
 standard output and records raw exposure in the audit log. Leave the variable
 unset for routine use.
@@ -308,28 +308,28 @@ unset for routine use.
 ## Configure policies
 
 ```bash
-keybroker policy set api.github.com \
-  --client com.keybroker.mcp \
+secretbroker policy set api.github.com \
+  --client com.secretbroker.mcp \
   --mode window \
   --window 5m
 
-keybroker policy list
-keybroker policy rm api.github.com --client com.keybroker.mcp
+secretbroker policy list
+secretbroker policy rm api.github.com --client com.secretbroker.mcp
 ```
 
 Policy client keys are daemon-verified code identifiers
-(`com.keybroker.cli`, `com.keybroker.mcp`, or `com.keybroker.app`), not
+(`com.secretbroker.cli`, `com.secretbroker.mcp`, or `com.secretbroker.app`), not
 self-reported `--as` labels. Labels remain visible in approvals and audit
-records but never authorize a request. Use `*` for any trusted KeyBroker client.
+records but never authorize a request. Use `*` for any trusted SecretBroker client.
 More specific scope/client pairs take precedence. A window duration must be
 positive.
 
 ## Audit and emergency revocation
 
 ```bash
-keybroker audit --since 1h
-keybroker audit --verify
-keybroker panic
+secretbroker audit --since 1h
+secretbroker audit --verify
+secretbroker panic
 ```
 
 `panic` revokes active grants, clears cached approval windows, and removes temporary material. It does not delete stored credentials.
@@ -340,24 +340,43 @@ The hash chain can detect malformed or edited records in the retained file. It c
 
 | Variable | Purpose | Production guidance |
 |---|---|---|
-| `KEYBROKER_APPROVER_ID` | Apple Developer Team ID for trusted KeyBroker peers | Required; exactly 10 uppercase letters/digits |
-| `KEYBROKER_APPROVAL_TIMEOUT` | Approval wait in seconds | Defaults to 60 |
-| `KEYBROKER_REAP_INTERVAL` | Temporary-material cleanup interval | Defaults to 30 |
-| `KEYBROKER_AUDIT_MAX_BYTES` | Audit rotation threshold | Defaults to 2,000,000 |
-| `KEYBROKER_HOME` | Override the support directory | Keep it owner-only |
-| `KEYBROKER_SOCK` | Override the Unix socket path | Keep all clients consistent |
-| `KEYBROKER_ALLOW_RAW` | Enable explicit raw CLI output (still signed + biometric-gated) | Leave unset |
-| `KEYBROKER_DEV_APPROVE` | Bypass authentication | Leave unset |
-| `KEYBROKER_DEV_FILEKEY` | Store the vault key in a file | Leave unset |
-| `KEYBROKER_DEV_ALLOW_UNSIGNED` | Trust unsigned socket peers in debug builds | Leave unset |
+| `SECRETBROKER_APPROVER_ID` | Apple Developer Team ID for trusted SecretBroker peers | Required; exactly 10 uppercase letters/digits |
+| `SECRETBROKER_APPROVAL_TIMEOUT` | Approval wait in seconds | Defaults to 60 |
+| `SECRETBROKER_REAP_INTERVAL` | Temporary-material cleanup interval | Defaults to 30 |
+| `SECRETBROKER_AUDIT_MAX_BYTES` | Audit rotation threshold | Defaults to 2,000,000 |
+| `SECRETBROKER_HOME` | Override the support directory | Keep it owner-only |
+| `SECRETBROKER_SOCK` | Override the Unix socket path | Keep all clients consistent |
+| `SECRETBROKER_ALLOW_RAW` | Enable explicit raw CLI output (still signed + biometric-gated) | Leave unset |
+| `SECRETBROKER_DEV_APPROVE` | Bypass authentication | Leave unset |
+| `SECRETBROKER_DEV_FILEKEY` | Store the vault key in a file | Leave unset |
+| `SECRETBROKER_DEV_ALLOW_UNSIGNED` | Trust unsigned socket peers in debug builds | Leave unset |
+
+The pre-rename `KEYBROKER_*` spellings remain accepted for migration, with the
+new spelling taking precedence when both are set. Legacy development and raw
+output switches carry exactly the same security risk as their new names.
+
+## Migrating from KeyBroker
+
+The installer migrates the legacy support directory when it is the only support
+directory present. It refuses to continue when both the legacy and current
+directories exist, because silently choosing a vault could hide or overwrite
+credential state. SecretBroker reads the legacy `com.keybroker.vault` Keychain
+item and stores the same key under `com.secretbroker.vault`; keep the legacy item
+until the migrated vault has been verified.
+
+Update MCP host registrations and scripts to use `secretbroker-mcp`,
+`secretbroker`, `SECRETBROKER_*`, `sb_*`, and `X-SecretBroker-Token`. Legacy
+environment variables, MCP tool names, proxy headers, and signed client
+identifiers remain accepted for compatibility, but are not emitted by new
+installations.
 
 ## Troubleshooting
 
 | Symptom | Action |
 |---|---|
-| `DAEMON_UNAVAILABLE` | Start `keybrokerd` and confirm every component uses the same socket |
+| `DAEMON_UNAVAILABLE` | Start `secretbrokerd` and confirm every component uses the same socket |
 | App shows “Daemon unavailable” | Start the daemon on the default socket |
-| Approval app is rejected | Sign all components with one Developer ID identity and set `KEYBROKER_APPROVER_ID` to its Team ID |
+| Approval app is rejected | Sign all components with one Developer ID identity and set `SECRETBROKER_APPROVER_ID` to its Team ID |
 | `CREDENTIAL_EXPIRED` for live cookies | Sign in again in the selected browser profile |
 | Multiple credentials match | Add `--account <credential-name>` |
 | Vault cannot be decrypted | Restore the matching Keychain or development key; do not overwrite the vault |
@@ -375,8 +394,8 @@ The uninstaller leaves MCP host configuration unchanged. Remove the registration
 from each configured host if needed:
 
 ```bash
-codex mcp remove keybroker
-claude mcp remove -s user keybroker
+codex mcp remove secretbroker
+claude mcp remove -s user secretbroker
 ```
 
 Remove installed components and the vault, audit log, policy file, and binaries:
@@ -385,4 +404,4 @@ Remove installed components and the vault, audit log, policy file, and binaries:
 ./uninstall.sh --purge
 ```
 
-`--purge` is destructive. Delete the `com.keybroker.vault` item separately in Keychain Access if you also want to remove the master key.
+`--purge` is destructive. Delete the `com.secretbroker.vault` item separately in Keychain Access if you also want to remove the master key.

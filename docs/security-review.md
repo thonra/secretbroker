@@ -1,6 +1,6 @@
 # Independent Security Review Guide
 
-KeyBroker should not be described as independently audited until a reviewer who did not implement the relevant code has completed this review and the maintainers have published the resulting report.
+SecretBroker should not be described as independently audited until a reviewer who did not implement the relevant code has completed this review and the maintainers have published the resulting report.
 
 ## Review scope
 

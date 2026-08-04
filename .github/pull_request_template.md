@@ -10,7 +10,7 @@ Describe changes to credential exposure, scope enforcement, approval, temporary 
 
 - [ ] `swift build`
 - [ ] `swift test`
-- [ ] `swift run keybroker-check`
+- [ ] `swift run secretbroker-check`
 - [ ] Relevant integration tests
 - [ ] `xcrun swift-format lint --recursive --strict Sources Tests Package.swift`
 

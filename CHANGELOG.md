@@ -1,6 +1,6 @@
 # Changelog
 
-This file records user-visible changes to KeyBroker.
+This file records user-visible changes to SecretBroker.
 
 ## Unreleased
 
@@ -13,6 +13,9 @@ This file records user-visible changes to KeyBroker.
 
 ### Changed
 
+- Renamed the package, modules, applications, executables, environment variables,
+  MCP tools, proxy header, signing identifiers, and documentation from KeyBroker
+  to SecretBroker. Legacy runtime names remain accepted for migration.
 - Session and window approvals now apply to the exact scope, client, mode, and operation.
 - Unix-socket clients now use bounded frames and timeouts.
 - The install and uninstall scripts no longer change an MCP host's

@@ -1,8 +1,8 @@
-# Contributing to KeyBroker
+# Contributing to SecretBroker
 
-Thank you for improving KeyBroker. Credential-handling changes deserve careful review because small mistakes can expose a user's accounts.
+Thank you for improving SecretBroker. Credential-handling changes deserve careful review because small mistakes can expose a user's accounts.
 
-Unless you explicitly state otherwise, contributions submitted for inclusion in KeyBroker are licensed under Apache License 2.0, as described in [LICENSE](LICENSE).
+Unless you explicitly state otherwise, contributions submitted for inclusion in SecretBroker are licensed under Apache License 2.0, as described in [LICENSE](LICENSE).
 
 ## Before you start
 
@@ -21,7 +21,7 @@ Build the project and run the core checks:
 ```bash
 swift build
 swift test
-swift run keybroker-check
+swift run secretbroker-check
 ```
 
 If the local toolchain has conflicting Swift module maps, `./build.sh` can build the daemon and CLI directly. Do not treat that workaround as a substitute for CI on a supported Xcode installation.
@@ -31,7 +31,7 @@ If the local toolchain has conflicting Swift module maps, `./build.sh` can build
 Changes must include tests at the lowest useful level. Run the checks relevant to your change:
 
 ```bash
-swift run keybroker-check
+swift run secretbroker-check
 ./smoke.sh
 ./test-approver.sh
 ./test-mcp.sh
@@ -41,9 +41,9 @@ swift run keybroker-check
 ./test-protocol.sh
 ```
 
-The shell tests use isolated temporary directories. They must leave the user's real KeyBroker support directory and Keychain items unchanged.
+The shell tests use isolated temporary directories. They must leave the user's real SecretBroker support directory and Keychain items unchanged.
 
-`swift test` requires a complete Xcode installation with XCTest. The portable `keybroker-check` executable runs the same core checks on Command Line Tools installations that do not bundle XCTest.
+`swift test` requires a complete Xcode installation with XCTest. The portable `secretbroker-check` executable runs the same core checks on Command Line Tools installations that do not bundle XCTest.
 
 ## Release credentials
 

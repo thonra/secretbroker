@@ -3,28 +3,28 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-export KEYBROKER_HOME="/tmp/kbprotocol-$$"
-export KEYBROKER_SOCK="/tmp/kbprotocol-$$.sock"
-export KEYBROKER_DEV_FILEKEY=1
-export KEYBROKER_DEV_APPROVE=1
-export KEYBROKER_DEV_ALLOW_UNSIGNED=1
+export SECRETBROKER_HOME="/tmp/sbprotocol-$$"
+export SECRETBROKER_SOCK="/tmp/sbprotocol-$$.sock"
+export SECRETBROKER_DEV_FILEKEY=1
+export SECRETBROKER_DEV_APPROVE=1
+export SECRETBROKER_DEV_ALLOW_UNSIGNED=1
 BIN="${BIN:-.build/debug}"
-LOG="/tmp/kbprotocol-$$.log"
+LOG="/tmp/sbprotocol-$$.log"
 
-mkdir -p "$KEYBROKER_HOME"
-"$BIN/keybrokerd" >"$LOG" 2>&1 &
+mkdir -p "$SECRETBROKER_HOME"
+"$BIN/secretbrokerd" >"$LOG" 2>&1 &
 DAEMON_PID=$!
 
 cleanup() {
   kill "$DAEMON_PID" 2>/dev/null || true
-  rm -f "$LOG" "$KEYBROKER_SOCK"
-  rm -rf "$KEYBROKER_HOME"
+  rm -f "$LOG" "$SECRETBROKER_SOCK"
+  rm -rf "$SECRETBROKER_HOME"
 }
 trap cleanup EXIT
 
 ready=0
 for _ in $(seq 1 40); do
-  if "$BIN/keybroker" status >/dev/null 2>&1; then
+  if "$BIN/secretbroker" status >/dev/null 2>&1; then
     ready=1
     break
   fi
@@ -32,7 +32,7 @@ for _ in $(seq 1 40); do
 done
 [ "$ready" = 1 ] || { echo "Daemon did not start"; cat "$LOG"; exit 1; }
 
-python3 - "$KEYBROKER_SOCK" <<'PY'
+python3 - "$SECRETBROKER_SOCK" <<'PY'
 import json
 import socket
 import sys
@@ -68,7 +68,7 @@ PY
 
 pids=()
 for _ in $(seq 1 12); do
-  "$BIN/keybroker" status >/dev/null &
+  "$BIN/secretbroker" status >/dev/null &
   pids+=("$!")
 done
 for pid in "${pids[@]}"; do
