@@ -39,7 +39,7 @@ Developer ID Application signing identity. Clone the repository and run the
 installer with that identity:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/thonra/secretbroker.git
 cd secretbroker
 SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
   ./install.sh
