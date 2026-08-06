@@ -22,15 +22,21 @@ Agent or script
                                       └── SecretBrokerApp approval channel
 ```
 
-The daemon owns stored credentials and temporary grants. The app presents approval, reveal, copy, and policy-management interfaces.
+The daemon owns stored credentials, External Secret memory, command-provider
+acquisitions, and temporary grants while the app is running. The app owns the daemon process through a
+private lifetime pipe and presents approval, provider-session, reveal, copy, and
+policy-management interfaces. App loss cancels ephemeral work and stops the
+daemon; CLI and MCP calls fail closed until the app is opened again. If the
+daemon exits while the app remains open, the app restarts it after one second
+and makes at most five restart attempts after consecutive rapid failures.
+Quitting the app is the intentional way to stop both processes.
 
 ## First launch
 
-1. Build and package SecretBroker.
-2. Start the daemon with `SECRETBROKER_APPROVER_ID=<10-character Team ID>`.
-3. Open the menu-bar app.
-4. Register the MCP server if needed.
-5. Import a browser session or add a token.
+1. Build, sign, and install SecretBroker.
+2. Open the menu-bar app; it starts the signed daemon and passes its verified Team ID.
+3. Register the MCP server if needed.
+4. Import a browser session or add a secret.
 
 The menu shows a green indicator when the app can reach the daemon and a red indicator when it cannot.
 
@@ -38,17 +44,96 @@ The first browser import may ask for access to the browser's Safe Storage Keycha
 
 ## Credential management
 
-### Add a token or API key
+### Enter a secret
 
-The Add form asks for:
+Choose **Enter a Secret** to save a value in the encrypted vault. The form asks
+for:
 
 - name;
-- type;
-- one or more scopes;
+- zero or more scopes;
 - optional environment-variable names;
+- an optional proxy header;
 - value.
 
+An unscoped Secret remains stored but cannot satisfy a request until the user
+adds a scope. Command Providers require at least one scope when saved.
+
 The value uses a secure text field. The CLI reads values from standard input rather than argv.
+
+The form does not ask whether a secret is a token or an API key because those
+labels do not change broker behavior. Environment-variable names control
+`exec` delivery. The optional proxy header controls proxy delivery.
+
+### Connect an External Secret
+
+Choose **Connect an External Secret** when a long-lived value remains in a
+remote secret store. Create or reuse the implementation first: click
+**Loaders** in the Credential Manager, then Add, Edit, Duplicate, or Delete a
+Loader. Each Loader owns its language preset, command, managed code, bound
+artifacts, default Parse command, working directory, and timeout. JAR and Custom
+presets disable Managed code because they execute an external artifact.
+
+The External Secret form groups five concerns:
+
+- **Identity and delivery:** name, scopes, environment variables, and proxy header;
+- **Remote source:** provider label, reference, and optional string-valued JSON configuration;
+- **Loader:** one saved Loader selected by exact revision;
+- **Result processing:** Loader default, no parsing, or a custom Parse command;
+- **Memory policy:** load at app start, load on demand, refresh interval, and maximum staleness.
+
+The provider label is descriptive. The reference belongs to the external
+system: for example, an AWS secret ARN or `op://` URI. SecretBroker passes both
+to the loader and does not impose a provider schema.
+
+**Test Connection** runs the selected saved Loader with the draft source fields
+and result-processing choice. It follows the same order as a saved definition.
+If the loader returns exit 20, the app opens the approved authentication step in
+Terminal and the daemon retries the non-interactive load. The test validates and
+immediately discards the final value, saves no definition, and reopens the populated form.
+
+External rows show **External** in the Source column and expose the states Not
+loaded, Loading, Ready, Stale, Authentication required, and Unavailable. The
+toolbar separates **Reload List** from **Refresh Secret**; the latter is enabled
+only for a selected External Secret. Reveal and Copy remain disabled until a
+cached value is Ready or Stale. **Edit** authenticates the user, loads the encrypted definition, and
+clears the old cache after the updated definition is approved.
+
+Editing a shared Loader presents one approval with the full list of affected
+External Secrets and scopes. Approval clears every affected cache, revokes
+their grants, and advances all bindings atomically. Delete stays disabled while
+the Loader has dependents; the user must reassign or delete them first.
+
+If manual Refresh cannot reach the provider but a configured stale value is
+still valid, the App reports the refresh failure and keeps the row in **Stale**
+state. It never presents retention of an old value as a successful refresh.
+
+Startup and scheduled refresh never open Terminal. They set Authentication
+required and wait for a manual or demand-triggered foreground flow. Panic,
+delete, edit, and app exit clear External Secret memory.
+
+### Configure on-demand commands
+
+Choose **Configure On-Demand Commands** to obtain a Secret only when an operation needs
+it. This creates a Command Provider. The form asks for:
+
+- name, scopes, and optional environment/header injection settings;
+- zero or more Sign-in command lines;
+- one Credential command;
+- an optional Parse command;
+- an optional absolute working directory and timeout.
+
+The form explains that no shell is inferred. Credential stdout is either the
+final value or the bounded stdin of Parse, whose stdout must contain only the
+final value. Registration opens a fresh approval containing the resolved
+executable paths, arguments, and hashes. Provider rows do not expose Reveal or
+Copy actions because no persistent value exists.
+
+**Test Command** runs the linked recipe, not one field in isolation. It first
+runs Credential → Parse. If that fails and Sign-in commands exist, the app opens
+Terminal, runs them in order, and retries Credential → Parse. The test requires
+the same recipe approval as registration. It does not save the candidate or
+display or return the final secret. After the non-secret result appears, the
+form reopens with its current values.
 
 ### Import browser cookies
 
@@ -71,7 +156,9 @@ Copied values clear after 30 seconds if the clipboard still contains the copied 
 
 ### Delete
 
-Delete asks for confirmation and permanently removes the encrypted credential from the current vault. Active material already issued for that credential remains valid until release, expiry, or panic.
+Delete asks for confirmation and permanently removes the encrypted credential
+or External Secret definition. It also revokes that credential's active grants,
+removes temporary material, cancels active loads, and clears cached plaintext.
 
 ### Panic
 
@@ -80,6 +167,8 @@ Delete asks for confirmation and permanently removes the encrypted credential fr
 - revokes active grants;
 - clears cached session and window approvals;
 - revokes proxy grants;
+- cancels active provider sessions and their process groups;
+- cancels External Secret loads and clears their in-memory values;
 - removes temporary material;
 - writes an audit event.
 
@@ -91,7 +180,12 @@ It does not delete stored credentials.
 
 The CLI or MCP server requests approval, receives temporary material, and starts a child process.
 
-For cookies, SecretBroker creates a private Netscape cookie jar. For tokens, it adds `SECRETBROKER_TOKEN` and configured environment-variable names.
+For cookies, SecretBroker creates a private Netscape cookie jar. For non-cookie
+secrets, it adds `SECRETBROKER_TOKEN` and configured environment-variable names.
+
+When the child command is curl, Cookie credentials add a private `--cookie`
+argument. Secret credentials do not add `Authorization` or another HTTP header;
+use the reverse proxy for automatic header injection.
 
 The child process is trusted code from SecretBroker's perspective. It can read and expose injected values. The MCP server removes exact known values from captured stdout and stderr, caps each stream at 4 MiB, and marks truncated output. Encoding or transforming a value may bypass redaction.
 
@@ -116,6 +210,38 @@ SecretBroker returns a loopback endpoint and proxy token. The caller sends reque
 
 The CLI raw path is disabled by default. The app reveal path intentionally displays plaintext after user authentication and daemon-side caller verification. MCP does not register a raw tool.
 
+### On-demand command provider
+
+An approved command-provider request moves through these visible states:
+
+```text
+Trying provider → Waiting for Terminal → User interaction → Finalizing → Ready
+                                                            ↘ Failed/Cancelled
+```
+
+The daemon attempts Credential → Parse first, which keeps already-authenticated
+providers quiet. If Sign-in is needed, the app creates an owner-only
+launcher containing an acquisition ID, one-time challenge, and non-secret broker
+routing paths, then opens it in Terminal. The launcher does not contain the
+recipe or a credential.
+
+The Terminal session shows non-secret progress and runs the configured
+Sign-in commands with normal stdin/stdout/stderr. Credential and Parse output is
+private; Credential stdout reaches Parse over a pipe, not a temporary file. The
+final value travels over a dedicated authenticated connection on the owner-only
+broker socket and is not echoed in Terminal. Closing the progress window cancels
+the acquisition. A default ten-minute deadline prevents abandoned sessions from
+remaining active.
+
+The request client renews a short lease while it waits. If the CLI/MCP process
+exits or stops polling, the daemon cancels the flow and discards any ready value.
+Terminal states remain briefly observable for error reporting, then are removed.
+
+For CLI and MCP callers, this remains one logical request. The caller polls the
+daemon in the background and resumes the exact approved operation after the
+value is ready. An agent should simply wait while the user completes Terminal;
+it never receives the acquired value or needs to recreate the provider recipe.
+
 ## Approval dialog
 
 A release request displays:
@@ -130,6 +256,10 @@ Sensitive credential — approve only if you initiated this request.
 ```
 
 The app asks for Touch ID or the account password after the user selects an approval option. The requesting call waits until approval, denial, disconnect, or timeout.
+
+Command-provider approvals display the requested operation and the complete
+provider summary. They offer only **Approve Once** and **Deny**. The provider
+never runs before this approval succeeds.
 
 ### Approval modes
 
@@ -156,7 +286,15 @@ The default timeout is 60 seconds. A timeout returns `APPROVAL_TIMEOUT`.
 
 ### No connected app
 
-The daemon attempts local biometric authentication when no approval app is connected. Development mode can bypass this with `SECRETBROKER_DEV_APPROVE=1`; never use that flag with real credentials.
+The normal installed daemon is app-owned and exits when the app disappears, so
+installed CLI and MCP clients cannot use it headlessly. A daemon explicitly
+started as a standalone advanced/test process can still attempt local biometric
+authentication without an approval app. Development mode can bypass this with
+`SECRETBROKER_DEV_APPROVE=1`; never use that flag with real credentials.
+
+Command providers are the exception: registration and use require a trusted app
+that advertises `command-provider-v1`, because a generic biometric prompt cannot
+show the executable recipe. Missing or legacy apps fail immediately.
 
 ### Approval-app trust
 
@@ -183,7 +321,11 @@ usable cookie remains, the request fails with `CREDENTIAL_EXPIRED`.
 
 ## MCP behavior
 
-The MCP server publishes instructions and an authoring resource during initialization. Tool calls that need approval block until the broker returns a decision.
+The MCP server publishes instructions and an authoring resource during
+initialization. Tool calls that need approval or provider interaction remain
+pending until the broker returns a decision and, when required, the Terminal
+session completes. JSON-RPC cancellation cancels the matching acquisition and
+process group.
 
 The tools appear in new sessions after MCP registration:
 
@@ -218,3 +360,7 @@ Tool errors return `isError: true` with a SecretBroker error code and message.
 - Ad-hoc signing is for local development and does not establish publisher trust.
 - The fallback biometric path may not work in a headless context.
 - Audit records are available through the CLI; the app has no live audit browser.
+- Command providers run as the current user and are not a process sandbox.
+- Swift strings cannot guarantee physical memory zeroization; provider values
+  are discarded after the exec request or proxy-grant lifetime, but same-user
+  malware remains outside the threat model.

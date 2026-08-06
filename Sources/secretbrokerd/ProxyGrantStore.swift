@@ -27,11 +27,20 @@ enum ProxyConsume {
 
 final class ProxyGrantStore {
   private var grants: [String: ProxyGrant] = [:]
+  private var exhausted: [String: Date] = [:]
   private let lock = NSLock()
 
   func add(_ grant: ProxyGrant) {
     lock.lock()
     grants[grant.grantID] = grant
+    exhausted[grant.grantID] = nil
+    lock.unlock()
+  }
+
+  func revoke(id: String) {
+    lock.lock()
+    grants[id] = nil
+    exhausted[id] = nil
     lock.unlock()
   }
 
@@ -39,7 +48,11 @@ final class ProxyGrantStore {
   func consume(grantID: String, token: String, requestPath: String) -> ProxyConsume {
     lock.lock()
     defer { lock.unlock() }
-    guard var g = grants[grantID] else { return .notFound }
+    guard var g = grants[grantID] else {
+      if let expiry = exhausted[grantID], Date() <= expiry { return .gone }
+      exhausted[grantID] = nil
+      return .notFound
+    }
     guard !token.isEmpty, constantTimeEqual(g.token, token) else { return .unauthorized }
     guard pathPrefix(g.pathPrefix, contains: requestPath) else { return .forbidden }
     if Date() > g.expiresAt || g.usesRemaining <= 0 {
@@ -47,7 +60,12 @@ final class ProxyGrantStore {
       return .gone
     }
     g.usesRemaining -= 1
-    grants[grantID] = g
+    if g.usesRemaining == 0 {
+      grants[grantID] = nil
+      exhausted[grantID] = g.expiresAt
+    } else {
+      grants[grantID] = g
+    }
     return .ok(g)
   }
 
@@ -77,6 +95,7 @@ final class ProxyGrantStore {
     defer { lock.unlock() }
     let n = grants.count
     grants.removeAll()
+    exhausted.removeAll()
     return n
   }
 }

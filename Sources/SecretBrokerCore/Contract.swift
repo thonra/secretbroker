@@ -3,6 +3,16 @@ import Foundation
 public enum Contract {
   public static let version = "0.1"
   public static let serverName = "secretbrokerd/0.1"
+  public static let commandProviderCapability = "command-provider-v1"
+  public static let externalSecretCapability = "external-secret-v1"
+  public static let externalLoaderLibraryCapability = "external-loader-library-v1"
+  public static let appCapabilities = [
+    commandProviderCapability, externalSecretCapability, externalLoaderLibraryCapability,
+  ]
+  public static let externalLoaderProtocol = "secretbroker.external-loader.v1"
+  public static let maxCommandOutputBytes = 65_536
+  public static let acquisitionLeaseSecs = 5
+  public static let acquisitionTombstoneSecs = 30
 
   /// Reads a SecretBroker setting, falling back to its pre-rename KeyBroker
   /// spelling. The new name always wins when both are present.
@@ -46,9 +56,56 @@ public enum Contract {
   }
 
   public static var vaultPath: String { "\(supportDir)/vault.enc" }
+  public static var externalSecretsPath: String { "\(supportDir)/external-secrets.enc" }
   public static var auditPath: String { "\(supportDir)/audit.log" }
   public static var policyPath: String { "\(supportDir)/policies.json" }
   public static var materialDir: String { "\(supportDir)/material" }
+
+  public static var installedCLIPath: String {
+    environmentValue("SECRETBROKER_CLI", legacy: "KEYBROKER_CLI")
+      ?? "\(supportDir)/bin/secretbroker"
+  }
+
+  /// The app-owned daemon executable. Release builds always use the installed
+  /// support-directory binary; debug builds may select an isolated staged
+  /// binary when unsigned development mode is explicitly enabled.
+  public static var installedDaemonPath: String {
+    #if DEBUG
+      if devAllowUnsigned,
+        let override = environmentValue("SECRETBROKER_DAEMON", legacy: "KEYBROKER_DAEMON"),
+        !override.isEmpty
+      {
+        return override
+      }
+    #endif
+    return "\(supportDir)/bin/secretbrokerd"
+  }
+
+  /// App-owned daemons receive a lifetime pipe on stdin and exit when the app
+  /// disappears. Standalone test and advanced invocations leave this disabled.
+  public static var appBoundDaemon: Bool {
+    environmentValue("SECRETBROKER_APP_BOUND", legacy: "KEYBROKER_APP_BOUND") == "1"
+  }
+
+  public static var acquisitionTimeoutSecs: Int {
+    if let value = environmentValue(
+      "SECRETBROKER_ACQUISITION_TIMEOUT", legacy: "KEYBROKER_ACQUISITION_TIMEOUT"),
+      let seconds = Int(value), (30...3_600).contains(seconds)
+    {
+      return seconds
+    }
+    return 600
+  }
+
+  public static var captureTimeoutSecs: Int {
+    if let value = environmentValue(
+      "SECRETBROKER_CAPTURE_TIMEOUT", legacy: "KEYBROKER_CAPTURE_TIMEOUT"),
+      let seconds = Int(value), (1...300).contains(seconds)
+    {
+      return seconds
+    }
+    return 30
+  }
 
   /// Dev-only escape hatch: bypass the biometric approval prompt so the
   /// daemon is testable from an unsigned `swift run` build. Never ship enabled.

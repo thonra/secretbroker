@@ -31,6 +31,28 @@ func popAllValues(_ name: String, _ args: inout [String]) -> [String] {
   return out.filter { !$0.isEmpty }
 }
 
+/// Collect repeated flags while preserving each value verbatim. Used for
+/// human-entered provider command lines, where spaces and commas are argv text.
+func popRepeatedValues(_ name: String, _ args: inout [String]) -> [String] {
+  var values: [String] = []
+  while let value = popValue(name, &args) { values.append(value) }
+  return values
+}
+
+/// Keep old automation working while removing credential type from the public
+/// UX. The daemon also normalizes these spellings at its protocol boundary.
+func normalizedLegacyCredentialType(_ value: String?) -> String? {
+  guard let value else { return nil }
+  guard ["token", "api-key", "secret"].contains(value) else {
+    die("--type is no longer needed; configure --env-name or --header instead")
+  }
+  return CredentialType.token.rawValue
+}
+
+func credentialTypeLabel(_ type: CredentialType) -> String {
+  type == .cookieSet ? "cookies" : "secret"
+}
+
 let prettyEncoder: JSONEncoder = {
   let e = JSONEncoder()
   e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -81,19 +103,20 @@ func printResponse(_ resp: RPCResponse, json: Bool) -> Int32 {
     print("vault:        \(s.vaultState)")
     print("credentials:  \(s.credentialCount)")
     print("active grants:\(s.activeGrants)")
+    print("acquisitions: \(s.activeAcquisitions ?? 0)")
   }
   if let sc = resp.scopes {
     if sc.isEmpty { print("(no scopes)") }
     for i in sc {
       let flags = (i.sensitive ? " sensitive" : "") + (i.expired ? " EXPIRED" : "")
-      print("\(i.scope)\t[\(i.type.rawValue)]\(flags)")
+      print("\(i.scope)\t[\(credentialTypeLabel(i.type))]\(flags)")
     }
   }
   if let creds = resp.credentials {
     if creds.isEmpty { print("(no credentials)") }
     for c in creds {
       print(
-        "\(c.id)  \(c.name)  [\(c.type.rawValue)]  \(c.scopes.joined(separator: ","))  \(c.maskedPreview)"
+        "\(c.id)  \(c.name)  [\(credentialTypeLabel(c.type))]  \(c.scopes.joined(separator: ","))  \(c.maskedPreview)"
       )
     }
   }
@@ -220,7 +243,7 @@ func runGit(scope: String, account: String?, label: String?, gitArgs: [String]) 
       !token.isEmpty
     else {
       die(
-        "scope '\(scope)' has no token credential (git needs a token; add one with `secretbroker add`)",
+        "scope '\(scope)' has no Secret credential (add one with `secretbroker add`)",
         code: 12)
     }
     // Temp askpass that echoes $SECRETBROKER_TOKEN from the environment (the
@@ -272,10 +295,11 @@ func printUsage() {
 
     Credential use:
       exec   --scope <s> [--ttl <d>] [--as <l>] [--env NAME] -- <cmd>   run cmd with injected creds
-             (--env NAME injects the token as that env var, e.g. --env OPENAI_API_KEY)
+             (--env NAME injects the secret under that name, e.g. --env OPENAI_API_KEY)
+             (bare curl gets automatic auth only from Cookie credentials; use grant for headers)
       state  --scope <s> [--format playwright|netscape|header] [--ttl <d>]   write material file, print path
       grant  --scope <s> [--ttl <d>] [--max-uses N]        mint a proxy endpoint + token (mode A)
-      git    --scope <host> [--account <n>] -- <git args>  run git with a token via GIT_ASKPASS
+      git    --scope <host> [--account <n>] -- <git args>  run git with a secret via GIT_ASKPASS
              (exec/state/grant/get/git all take --account <name> to pick among same-domain credentials)
       get    --scope <s> --raw                             print plaintext (gated; disabled by default)
 
@@ -288,15 +312,21 @@ func printUsage() {
       import --scope <s> [--browser chrome|chromium|brave|edge|vivaldi|arc] [--profile Default] [--name <n>] [--snapshot]
              (default: live link — cookies re-read fresh each request; --snapshot freezes them)
       request-scope --scope <s> [--browser ...] [--profile Default] [--as <l>]
-             agent-initiated import: prompts you (Touch ID), shows which cookies, then imports live
-      add    --name <n> [--type token|api-key] [--scope <s> ...] [--env-name NAME] [--header H]
-             (--scope repeatable / comma-list for multi-domain tokens;
+             agent-initiated import: authenticates you, shows which cookies, then imports live
+      add    --name <n> [--scope <s> ...] [--env-name NAME] [--header H]
+             (--scope repeatable / comma-list for multi-domain secrets;
               --env-name = default env var for exec; --header = proxy header, e.g. X-API-Key)
+      provider add --name <n> --scope <s> --credential <command>
+                   [--env-name NAME] [--header H]
+                   [--sign-in <command> ...] [--parse <command>]
+                   [--cwd <absolute-path>] [--timeout <d>]
+             add an approved on-demand secret provider; commands are parsed to argv,
+             not implicitly executed through a shell. Legacy --interactive/--capture aliases remain accepted
       scope  add|rm <credential_id> <domain> [domain...]   add/remove scopes on a credential
       list                      list credential sets (masked)
-      reveal --id <cred_id>     print a credential's plaintext (signed app / dev only)
       rm <cred_id>              delete a credential
       policy set <scope> [--client <l>] --mode each-time|session|window|auto [--window <d>]
+      policy rm <scope> [--client <l>]
       policy list
       audit  [--since <d>] [--verify]     (--verify recomputes the tamper-evident hash chain)
       panic                     revoke all grants + shred material
@@ -364,7 +394,7 @@ case "import", "import-chrome":
 
 case "add":
   let json = popBool("--json", &argv)
-  let type = popValue("--type", &argv)
+  let type = normalizedLegacyCredentialType(popValue("--type", &argv))
   let envNames = popAllValues("--env-name", &argv)
   let header = popValue("--header", &argv)
   let scopes = popAllValues("--scope", &argv)
@@ -379,6 +409,71 @@ case "add":
   if !envNames.isEmpty { req.envNames = envNames }
   req.header = header
   sendAndPrint(req, json: json, label: nil)
+
+case "provider":
+  guard let sub = argv.first, sub == "add" else {
+    die("usage: secretbroker provider add --name <n> --scope <s> --credential <command>")
+  }
+  argv.removeFirst()
+  let json = popBool("--json", &argv)
+  let type = normalizedLegacyCredentialType(popValue("--type", &argv))
+  let envNames = popAllValues("--env-name", &argv)
+  let header = popValue("--header", &argv)
+  let scopes = popAllValues("--scope", &argv)
+  let signInText = popRepeatedValues("--sign-in", &argv)
+  let legacyInteractiveText = popRepeatedValues("--interactive", &argv)
+  let credentialText = popValue("--credential", &argv)
+  let legacyCaptureText = popValue("--capture", &argv)
+  let parseText = popValue("--parse", &argv)
+  let cwd = popValue("--cwd", &argv)
+  let timeoutText = popValue("--timeout", &argv)
+  guard let name = popValue("--name", &argv) else { die("--name required") }
+  do {
+    guard signInText.isEmpty || legacyInteractiveText.isEmpty else {
+      throw SBError(.invalidArgs, "do not mix --sign-in with legacy --interactive")
+    }
+    guard credentialText == nil || legacyCaptureText == nil else {
+      throw SBError(.invalidArgs, "do not pass both --credential and legacy --capture")
+    }
+    guard let credentialText = credentialText ?? legacyCaptureText else {
+      throw SBError(.invalidArgs, "--credential is required")
+    }
+    let capture = try commandStep(from: credentialText)
+    let interactive = try (signInText.isEmpty ? legacyInteractiveText : signInText)
+      .map(commandStep)
+    let parse = try parseText.map(commandStep)
+    let timeout: Int
+    if let timeoutText {
+      guard let parsed = parseDuration(timeoutText) else {
+        throw SBError(.invalidArgs, "invalid provider timeout")
+      }
+      timeout = parsed
+    } else {
+      timeout = Contract.acquisitionTimeoutSecs
+    }
+    var req = RPCRequest(op: "add_command")
+    req.name = name
+    req.type = type
+    req.scopes = scopes
+    if !envNames.isEmpty { req.envNames = envNames }
+    req.header = header
+    req.commandSource = CommandCredentialSource(
+      capture: capture, interactive: interactive,
+      parse: parse,
+      workingDirectory: cwd, timeoutSeconds: timeout)
+    sendAndPrint(req, json: json, label: nil)
+  } catch let error as SBError {
+    printKBError(error, json: json)
+    exit(error.code.exitCode)
+  } catch {
+    die("invalid provider recipe")
+  }
+
+case "provider-session":
+  guard let id = popValue("--id", &argv),
+    let challenge = popValue("--challenge", &argv)
+  else { die("provider session id and challenge required") }
+  runProviderSession(acquisitionID: id, challenge: challenge)
 
 case "scope":
   guard let sub = argv.first, sub == "add" || sub == "rm" else {
@@ -396,7 +491,7 @@ case "scope":
   sendAndPrint(req, json: json, label: nil)
 
 case "policy":
-  guard let sub = argv.first else { die("usage: secretbroker policy set|list") }
+  guard let sub = argv.first else { die("usage: secretbroker policy set|rm|list") }
   argv.removeFirst()
   switch sub {
   case "list":

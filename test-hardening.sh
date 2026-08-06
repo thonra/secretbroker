@@ -52,7 +52,7 @@ up=0; for _ in $(seq 1 40); do "$BIN/secretbroker" status >/dev/null 2>&1 && { u
 [ "$up" = 1 ] || { echo "!! daemon did not restart"; cat "$LOG"; exit 1; }
 
 echo; echo "### CHECK 4: audit chain intact ###"
-printf 't\n' | "$BIN/secretbroker" add --name tok --type token --scope example.com >/dev/null
+printf 't\n' | "$BIN/secretbroker" add --name tok --scope example.com >/dev/null
 "$BIN/secretbroker" exec --scope example.com --as hardening -- true >/dev/null
 INTACT=$("$BIN/secretbroker" audit --verify)
 echo "$INTACT"

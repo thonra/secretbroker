@@ -6,7 +6,10 @@ import SecretBrokerCore
 /// `hello_approver`, receives pushed `ApprovalRequest`s, and sends decisions back.
 /// Reconnects automatically if the daemon restarts.
 final class ApproverClient {
+  private static let capabilities = Contract.appCapabilities
+
   var onRequest: ((ApprovalRequest) -> Void)?
+  var onProviderLaunch: ((ProviderLaunchRequest) -> Void)?
   var onConnectionChange: ((Bool) -> Void)?
 
   private var fd: Int32 = -1
@@ -31,7 +34,9 @@ final class ApproverClient {
     guard let f = try? sbConnectUnix(path: Contract.socketPath) else { return false }
     guard
       let hello = try? WireJSON.encoder.encode(
-        Hello(op: "hello_approver", clientLabel: "SecretBroker.app"))
+        Hello(
+          op: "hello_approver", clientLabel: "SecretBroker.app",
+          capabilities: Self.capabilities))
     else {
       close(f)
       return false
@@ -53,10 +58,22 @@ final class ApproverClient {
   private func readLoop() {
     let f = currentFD
     while let line = sbReadLine(f) {
-      guard let req = try? WireJSON.decoder.decode(ApprovalRequest.self, from: line) else {
+      let op = (try? WireJSON.decoder.decode(OpPeek.self, from: line))?.op
+      switch op {
+      case "approval_request":
+        guard let req = try? WireJSON.decoder.decode(ApprovalRequest.self, from: line) else {
+          continue
+        }
+        DispatchQueue.main.async { [weak self] in self?.onRequest?(req) }
+      case "provider_launch":
+        guard
+          let request = try? WireJSON.decoder.decode(
+            ProviderLaunchRequest.self, from: line)
+        else { continue }
+        DispatchQueue.main.async { [weak self] in self?.onProviderLaunch?(request) }
+      default:
         continue
       }
-      DispatchQueue.main.async { [weak self] in self?.onRequest?(req) }
     }
     lock.lock()
     if fd >= 0 {
@@ -78,7 +95,11 @@ final class ApproverClient {
   func oneShot(_ req: RPCRequest) -> RPCResponse? {
     guard let f = try? sbConnectUnix(path: Contract.socketPath) else { return nil }
     defer { close(f) }
-    guard let hello = try? WireJSON.encoder.encode(Hello(clientLabel: "SecretBroker.app")),
+    guard
+      let hello = try? WireJSON.encoder.encode(
+        Hello(
+          clientLabel: "SecretBroker.app",
+          capabilities: Self.capabilities)),
       let reqData = try? WireJSON.encoder.encode(req)
     else { return nil }
     guard sbWriteLine(f, hello), sbReadLine(f) != nil, sbWriteLine(f, reqData) else {

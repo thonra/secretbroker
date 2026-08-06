@@ -17,6 +17,15 @@ enum MaterialWriter {
     return "\(Contract.materialDir)/\(grantID)"
   }
 
+  static func acquisitionDir(_ acquisitionID: String) -> String? {
+    guard acquisitionID.hasPrefix("aq_"), acquisitionID.count > 3,
+      acquisitionID.dropFirst(3).allSatisfy({
+        ("0"..."9").contains($0) || ("a"..."f").contains($0)
+      })
+    else { return nil }
+    return "\(Contract.materialDir)/\(acquisitionID)"
+  }
+
   static func prepareDir(_ grantID: String) throws -> String {
     guard let dir = grantDir(grantID) else {
       throw SBError(.invalidArgs, "invalid grant_id")
@@ -72,6 +81,11 @@ enum MaterialWriter {
   static func shred(grantID: String) {
     guard let dir = grantDir(grantID) else { return }
     shredDir(dir)
+  }
+
+  static func shred(acquisitionID: String) {
+    guard let directory = acquisitionDir(acquisitionID) else { return }
+    shredDir(directory)
   }
 
   static func shredAll() {

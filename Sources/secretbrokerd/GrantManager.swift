@@ -34,6 +34,14 @@ final class GrantManager {
     return ids
   }
 
+  func revoke(credentialSetID: String) -> [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    let ids = grants.values.filter { $0.credentialSetID == credentialSetID }.map(\.grantID)
+    for id in ids { grants[id] = nil }
+    return ids
+  }
+
   /// Remove grants that are expired or fully used; return their ids so the
   /// caller can shred their material.
   func expireStale() -> [String] {

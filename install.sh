@@ -1,7 +1,7 @@
 #!/bin/bash
 # Production-style local install: builds and signs SecretBroker, installs it to
-# stable paths, and runs the daemon and menu-bar app as LaunchAgents. Register
-# the installed MCP binary with each host separately. Reverse with ./uninstall.sh.
+# stable paths, and starts the menu-bar app at login. The app owns the daemon's
+# lifetime. Register the installed MCP binary with each host separately.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -73,35 +73,24 @@ echo ">> installing app -> $APP_DST"
 mkdir -p "$HOME/Applications"
 rm -rf "$APP_DST"; cp -R "$APP_SRC" "$APP_DST"
 
-echo ">> writing LaunchAgents"
+echo ">> writing app LaunchAgent"
 mkdir -p "$AGENTS"
-cat > "$DAEMON_PLIST" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.secretbroker.daemon</string>
-  <key>ProgramArguments</key><array><string>$BIN/secretbrokerd</string></array>
-  <key>EnvironmentVariables</key><dict>
-    <key>SECRETBROKER_APPROVER_ID</key><string>$TEAM_ID</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>$SUPPORT/daemon.log</string>
-</dict></plist>
-EOF
+rm -f "$DAEMON_PLIST"
 cat > "$APP_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.secretbroker.app</string>
   <key>ProgramArguments</key><array><string>$APP_DST/Contents/MacOS/SecretBroker</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>SECRETBROKER_APPROVER_ID</key><string>$TEAM_ID</string>
+  </dict>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>$SUPPORT/app.log</string>
 </dict></plist>
 EOF
 
-echo ">> loading agents"
-launchctl load -w "$DAEMON_PLIST"
+echo ">> loading app agent"
 launchctl load -w "$APP_PLIST"
 
 echo ">> symlinking the CLI (best-effort)"
@@ -110,6 +99,6 @@ for d in /usr/local/bin /opt/homebrew/bin; do
 done
 
 echo
-echo ">> installed. The 🔑 menu-bar app + daemon now start at login."
+echo ">> installed. The 🔑 menu-bar app starts at login and owns the daemon lifecycle."
 echo "   verify: '$BIN/secretbroker' status   (or just 'secretbroker status' if symlinked)"
 echo "   first browser import will prompt once for 'Chrome Safe Storage' — click Always Allow."

@@ -17,7 +17,7 @@ for link in /usr/local/bin/secretbroker /opt/homebrew/bin/secretbroker; do
 done
 rm -rf "$HOME/Applications/SecretBroker.app"
 
-echo "removed: LaunchAgents, CLI symlink, app."
+echo "removed: app LaunchAgent, legacy daemon LaunchAgent, CLI symlink, app."
 echo "MCP host registrations are unchanged; remove them from each host if needed."
 if [ "${1:-}" = "--purge" ]; then
     rm -rf "$SUPPORT"

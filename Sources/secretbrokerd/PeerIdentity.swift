@@ -70,7 +70,8 @@ enum PeerIdentity {
     let identity = ClientIdentity(
       declaredLabel: nil, uid: Int(uid), pid: Int(pid), exePath: path,
       codeSignature: summary, trusted: clientTrusted,
-      codeIdentifier: clientTrusted ? identifier : nil, sessionID: tokenID)
+      codeIdentifier: clientTrusted ? identifier : nil, sessionID: tokenID,
+      role: clientTrusted ? role(forIdentifier: identifier) : .other)
     return InspectedPeer(identity: identity, approverTrusted: approverTrusted)
   }
 
@@ -82,12 +83,14 @@ enum PeerIdentity {
       let identity = ClientIdentity(
         declaredLabel: nil, uid: Int(uid), pid: Int(pid), exePath: path,
         codeSignature: "debug-unsigned:\(identifier)", trusted: true,
-        codeIdentifier: identifier, sessionID: tokenID)
+        codeIdentifier: identifier, sessionID: tokenID,
+        role: debugRole(forExecutablePath: path))
       return InspectedPeer(identity: identity, approverTrusted: true)
     }
     let identity = ClientIdentity(
       declaredLabel: nil, uid: Int(uid), pid: Int(pid), exePath: path,
-      codeSignature: signature, trusted: false, codeIdentifier: nil, sessionID: tokenID)
+      codeSignature: signature, trusted: false, codeIdentifier: nil, sessionID: tokenID,
+      role: .other)
     return InspectedPeer(identity: identity, approverTrusted: false)
   }
 
@@ -184,9 +187,28 @@ enum PeerIdentity {
     return value
   }
 
+  private static func role(forIdentifier identifier: String) -> ClientRole {
+    switch identifier {
+    case "com.secretbroker.app", "com.keybroker.app": return .app
+    case "com.secretbroker.cli", "com.keybroker.cli": return .cli
+    case "com.secretbroker.mcp", "com.keybroker.mcp": return .mcp
+    default: return .other
+    }
+  }
+
+  private static func debugRole(forExecutablePath path: String) -> ClientRole {
+    switch (path as NSString).lastPathComponent {
+    case "SecretBrokerApp", "SecretBroker", "SecretBrokerDev": return .app
+    case "secretbroker": return .cli
+    case "secretbroker-mcp": return .mcp
+    default: return .other
+    }
+  }
+
   private static func unknownIdentity() -> ClientIdentity {
     ClientIdentity(
       declaredLabel: nil, uid: -1, pid: -1, exePath: "",
-      codeSignature: "unverified", trusted: false, codeIdentifier: nil, sessionID: nil)
+      codeSignature: "unverified", trusted: false, codeIdentifier: nil, sessionID: nil,
+      role: .other)
   }
 }

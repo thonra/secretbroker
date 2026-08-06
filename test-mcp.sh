@@ -23,7 +23,7 @@ cleanup() {
 trap cleanup EXIT
 up=0; for _ in $(seq 1 40); do "$BIN/secretbroker" status >/dev/null 2>&1 && { up=1; break; }; pause 0.2; done
 [ "$up" = 1 ] || { echo "!! daemon down"; cat "$LOG"; kill "$DPID" 2>/dev/null; exit 1; }
-printf 'mcp-secret-999\n' | "$BIN/secretbroker" add --name tok --type token --scope example.com >/dev/null
+printf 'mcp-secret-999\n' | "$BIN/secretbroker" add --name tok --scope example.com >/dev/null
 echo "daemon up + credential added"
 
 cat > "$REQ" <<'EOF'

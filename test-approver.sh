@@ -25,7 +25,7 @@ trap cleanup EXIT
 up=0; for _ in $(seq 1 40); do "$BIN/secretbroker" status >/dev/null 2>&1 && { up=1; break; }; pause 0.2; done
 [ "$up" = 1 ] || { echo "!! daemon did not come up"; cat /tmp/sbappr.log; kill "$DPID" 2>/dev/null; exit 1; }
 
-printf 'secret-tok-XYZ\n' | "$BIN/secretbroker" add --name tok --type token --scope example.com >/dev/null
+printf 'secret-tok-XYZ\n' | "$BIN/secretbroker" add --name tok --scope example.com >/dev/null
 echo "daemon up, credential added (policy defaults to each-time -> always delegates)"
 
 run_exec() { "$BIN/secretbroker" exec --scope example.com --as tester -- printenv SECRETBROKER_TOKEN 2>&1; }

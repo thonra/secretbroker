@@ -56,7 +56,7 @@ SECRETBROKER_NOTARY_PROFILE=secretbroker-notary \
 
 The release script verifies signatures and emits a ZIP archive with a SHA-256 checksum under `dist/`.
 
-Install the LaunchAgents, binaries, and app:
+Install the app LaunchAgent, binaries, and app:
 
 ```bash
 SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
@@ -67,34 +67,34 @@ The installer places:
 
 - binaries in `~/Library/Application Support/SecretBroker/bin`;
 - the app in `~/Applications/SecretBroker.app`;
-- LaunchAgent files in `~/Library/LaunchAgents`.
+- `com.secretbroker.app.plist` in `~/Library/LaunchAgents`.
+
+The login agent starts the app once but does not keep it alive. The app launches
+the daemon as an owned child process. Choosing **Quit SecretBroker**, or losing
+the app unexpectedly, stops the daemon and clears its ephemeral grants,
+acquisitions, proxy values, and temporary material. CLI and MCP requests are
+therefore unavailable while the app is closed. While the app remains open, it
+restarts an unexpectedly exited daemon after one second. It makes at most five
+restart attempts when each daemon exits within ten seconds; a daemon that runs
+for at least ten seconds resets the counter. Quit the app to stop the daemon
+intentionally.
 
 The installer refuses ad-hoc signing. If it finds `dev-master.key`, it stops
 without copying the plaintext key or its vault into a backup.
 It does not change Codex, Claude Code, or another MCP host configuration.
 
-## Manual startup
+## Development startup
 
-Package every component with one Developer ID identity:
-
-```bash
-./package-app.sh "Developer ID Application: Example (TEAMID)"
-```
-
-Then start the signed daemon with that identity's 10-character Team ID:
+Use the project run entrypoint for an isolated unsigned development build:
 
 ```bash
-SECRETBROKER_APPROVER_ID=TEAMID \
-  .build/release/secretbrokerd &
+./script/build_and_run.sh --verify
 ```
 
-Then open the app:
-
-```bash
-open dist/SecretBroker.app
-```
-
-The key icon appears in the menu bar. Keep the daemon on the default socket unless the app and every client use the same override.
+The script stages a development app with isolated support, socket, CLI, and
+daemon paths. The app starts that daemon and the verification waits for a real
+RPC response. Opening only the staged app also starts the daemon because the
+paths are embedded in its development bundle environment.
 
 Without a Developer ID certificate, use unsigned debug builds only in tests with
 synthetic credentials:
@@ -152,11 +152,30 @@ github.com/api
 
 Scopes do not accept schemes, remote ports, query strings, fragments, user information, or whitespace. Loopback scopes may include a port for local testing. Use the exact destination host, such as `api.github.com`.
 
-### Credential type
+### Credential kind and delivery
 
-- `cookie-set` stores browser cookies or a reference to a live browser profile.
-- `token` injects a bearer token and environment variables.
-- `api-key` behaves like a token and may use a custom proxy header.
+SecretBroker manages two credential material kinds:
+
+- **Cookies**: stored cookies or a reference to a live browser profile.
+- **Secret**: any non-cookie value, including a token or API key.
+
+You do not choose between a token and an API key. For a secret, environment
+variable names control `exec` delivery. The optional proxy header controls
+proxy delivery; without one, the proxy sends `Authorization: Bearer <secret>`.
+
+The wire contract still encodes Secret as `token`. Existing `token` and
+`api-key` vault entries and legacy CLI `--type` arguments remain valid and
+normalize to that value.
+
+A Secret has one of three sources:
+
+- **Local Secret:** encrypted plaintext stored by SecretBroker;
+- **External Secret:** an encrypted remote reference bound to a reusable Loader; its value is cached only in daemon memory;
+- **On-demand Command Provider:** approved commands that create a request-scoped value.
+
+The source changes acquisition and lifetime, not injection. Local and External
+Secrets use the same `exec` environment and proxy-header behavior. On-demand
+values support the same operations but require one-time approval for every use.
 
 ### Live and snapshot cookies
 
@@ -197,23 +216,218 @@ secretbroker request-scope --scope api.example.com --as example-agent
 
 The approval panel displays the cookie names and count. The requesting agent does not receive cookie values.
 
-### Tokens and API keys
+### Enter a secret
 
-SecretBroker reads the value from standard input:
+In the app, choose **Add → Enter a Secret**. The CLI reads the value from
+standard input:
 
 ```bash
-secretbroker add --name github --type token \
+secretbroker add --name github \
   --scope api.github.com \
   --env-name GH_TOKEN
-secretbroker add --name openai --type token \
+secretbroker add --name openai \
   --scope api.openai.com \
   --env-name OPENAI_API_KEY,OPENAI_TOKEN
-secretbroker add --name service --type api-key \
+secretbroker add --name service \
   --scope api.service.example \
   --header X-API-Key
 ```
 
 Repeat `--scope` or use comma-separated values to associate one credential with several hosts.
+
+You may save a Secret without a scope, but no request can select it until you
+add one with `secretbroker scope add`. A command provider requires at least one
+scope when saved.
+
+### Connect an External Secret
+
+Use an External Secret for a long-lived value whose source of truth remains in
+AWS Secrets Manager, 1Password, a wrapped-encryption service, or another remote
+store. This differs from an On-demand Command Provider: an External Secret is
+loaded into daemon memory and then behaves like a local Secret; an On-demand
+Command Provider creates a request-scoped value each time.
+
+First open **Loaders** in the Credential Manager. Add the code that talks to the
+remote system:
+
+- name and language preset;
+- Loader command and optional managed source;
+- extra bound artifacts, default Parse command, working directory, and timeout.
+
+The Loader Manager supports Add, Edit, Duplicate, and Delete. Delete is blocked
+while any External Secret uses the Loader. Editing a shared Loader shows every
+affected Secret and scope in one approval. After approval, SecretBroker clears
+all affected caches, revokes their grants, and advances the Loader and Secret
+revisions in one encrypted-registry write.
+
+Then choose **Add → Connect an External Secret**. The form asks for:
+
+- a name, one or more scopes, and optional environment/header injection settings;
+- a provider label and provider-specific reference;
+- an optional JSON object whose values must be strings;
+- a saved Loader;
+- result processing: use the Loader default, skip Parse, or run a custom Parse command;
+- startup, on-demand, interval, and maximum-staleness settings.
+
+Loader language choices are presets, not provider integrations. Each preset produces
+an executable plus argv. SecretBroker runs the process out of process; it never
+loads user code, a Python interpreter, or a JVM into the daemon. Managed source
+is encrypted with the Loader definition and materialized as an owner-only temporary
+file for each run. A JAR or external script can remain outside SecretBroker.
+For recognized interpreter forms such as `bash loader.sh`, `python loader.py`,
+and `java -jar loader.jar`, registration automatically binds the primary code
+file by content hash. Use **Bound artifacts** for additional code files or
+classpath entries. SecretBroker checks executable and artifact hashes before
+every run.
+
+The loader reads this versioned environment protocol:
+
+| Variable | Value |
+|---|---|
+| `SECRETBROKER_EXTERNAL_PROTOCOL` | `secretbroker.external-loader.v1` |
+| `SECRETBROKER_EXTERNAL_OPERATION` | `load` or `authenticate` |
+| `SECRETBROKER_EXTERNAL_TRIGGER` | `startup`, `scheduled`, `manual`, `demand`, or `test` |
+| `SECRETBROKER_EXTERNAL_INTERACTION` | `0` for background load; `1` in the visible Terminal authentication step |
+| `SECRETBROKER_EXTERNAL_REFERENCE` | The configured provider reference |
+| `SECRETBROKER_EXTERNAL_CONFIG_JSON` | The configured string-to-string JSON object |
+
+For `load`, exit 0 and write the loaded value to stdout. If Parse is configured,
+the loader may write structured data; Parse receives that stdout on stdin and
+must write the final value. The final value must be one non-empty UTF-8 line of
+at most 64 KiB with no NUL byte. SecretBroker creates no intermediate plaintext
+file.
+
+Use these exit codes so the daemon can classify failures:
+
+| Exit | Meaning | Cache behavior |
+|---:|---|---|
+| `20` | Authentication required | A foreground request may open Terminal; startup and scheduled loads do not |
+| `21` | Temporarily unavailable | An explicitly configured stale value may remain usable |
+| `22` | Secret not found | Fail closed; do not use stale data |
+| `23` | Access denied | Fail closed; do not use stale data |
+| `24` | Invalid provider response | Fail closed; do not use stale data |
+
+When a foreground load returns 20, SecretBroker opens the same approved loader
+in Terminal with `OPERATION=authenticate` and `INTERACTION=1`. Exit 0 after the
+user finishes authentication. The daemon then retries `load` with interaction
+disabled. A startup or scheduled load records **Authentication required** and
+waits for a user-triggered or demand-triggered flow; background work never opens
+Terminal.
+
+For AWS Secrets Manager, create a Loader with managed Bash code such as:
+
+```bash
+/opt/homebrew/bin/aws secretsmanager get-secret-value \
+  --secret-id "$SECRETBROKER_EXTERNAL_REFERENCE" \
+  --query SecretString --output text
+```
+
+If `SecretString` contains JSON, set the Loader's default Parse command to an
+absolute command such as `/opt/homebrew/bin/jq -er .api_key`. Connect each AWS
+External Secret to this Loader, set Provider to `AWS Secrets Manager`, and set
+Reference to a secret name or ARN. AWS authentication and region selection
+remain AWS CLI concerns; the Loader can read its normal AWS configuration or
+the External Secret configuration JSON.
+
+For 1Password, create a Loader with managed code that runs:
+
+```bash
+/opt/homebrew/bin/op read "$SECRETBROKER_EXTERNAL_REFERENCE"
+```
+
+Then connect each 1Password External Secret, select that Loader, set Provider to
+`1Password`, and use a reference such as `op://Engineering/API/credential`.
+These examples follow each provider's reference model, but SecretBroker does
+not interpret AWS ARNs or `op://` URIs. It passes the reference unchanged to the
+approved loader. This keeps the feature generic enough for custom services,
+wrapped-encryption systems, Python packages, JVM clients, and local adapters.
+
+Use **Test Connection** before saving. The test combines the selected saved
+Loader with the draft provider, reference, configuration, and Parse choice. It
+runs Loader → Parse and, if exit 20 occurs, the approved Terminal authentication
+step followed by one retry. It
+validates and immediately discards the final value. **Refresh** on a selected
+External Secret runs the same flow manually. If a temporary failure retains a
+stale cache value, Refresh reports the failure and the UI shows **Stale**; it
+does not claim that a new value was loaded. **Edit** requires authentication,
+clears the old cache, revokes grants for that credential, and rebinds the
+changed definition.
+
+Startup loading is enabled by default. On-demand loading is also enabled by
+default. Interval refresh is off, and maximum staleness is zero. A successful
+interval refresh replaces the cached value atomically. Concurrent requests join
+one load. Only exit 21 or a timeout can use a configured stale window; access
+denied, not found, authentication required, and invalid output fail closed.
+When startup loading is disabled but an interval is set, the first scheduled
+attempt remains anchored to the definition's creation time rather than moving
+forward each time status is read.
+
+External Secrets support `exec` and `grant`. App Reveal/Copy and CLI raw output
+can expose only an already cached value after their normal authentication and
+raw-output checks; they never trigger a remote load. Panic, deletion,
+configuration change, shared Loader update, and app/daemon exit discard cached values.
+
+The encrypted External Secret registry uses schema v2. On first start, the new
+daemon converts each schema-v1 inline Loader into a separate reusable Loader;
+it never merges matching code automatically. The migration preserves behavior
+and writes the Loader library and Secret bindings atomically. Older daemons
+reject schema v2, so back up the registry before downgrading.
+
+### Configure commands
+
+A command provider obtains a secret only when an approved operation needs it.
+Use one for short-lived CLI sessions, `curl` exchanges, or scripts that must run
+immediately before the value becomes available:
+
+```bash
+secretbroker provider add \
+  --name cloud-session \
+  --scope api.cloud.example \
+  --env-name CLOUD_TOKEN \
+  --sign-in "/opt/homebrew/bin/cloudctl login" \
+  --credential "/opt/homebrew/bin/cloudctl token print --json" \
+  --parse "/opt/homebrew/bin/jq -er .access_token" \
+  --timeout 10m
+```
+
+You can also choose **Add → Configure On-Demand Commands** in the menu-bar app. This
+creates a Command Provider. Enter one Sign-in command per line, one Credential
+command, and an optional Parse command.
+SecretBroker parses each line into an executable and arguments; it does not add
+a shell. Use an explicit `/bin/zsh -lc '…'` only when the command needs shell
+syntax. The legacy `--interactive` and `--capture` options remain aliases for
+`--sign-in` and `--credential`.
+
+Registration shows the executable paths, arguments, and scopes and always
+requires fresh user approval. SecretBroker resolves each executable to an
+absolute path, records its SHA-256 hash, and rechecks ownership, permissions,
+and content before every run.
+
+On use, SecretBroker first runs Credential without opening a window. When Parse
+is configured, SecretBroker pipes at most 64 KiB of Credential stdout directly
+to Parse stdin. It creates no intermediate plaintext file and uses only the
+Parse output as the secret. If Credential → Parse fails or times out and
+Sign-in commands exist, the app opens Terminal, runs them in order, and retries
+the pipeline. Integrity, permission, launch, and protocol failures stop
+immediately. The final output must be one non-empty UTF-8 line of at most 64 KiB
+with no NUL byte.
+
+Use **Test Command** to run the complete flow before saving. The test requires
+fresh approval of the resolved recipe and executable hashes. Success means only
+that the final value passed validation. The daemon discards the value, never
+returns it to the app, and does not add the provider to the vault.
+
+Command providers support secrets in `exec` and `grant` flows. They cannot
+create state files, reveal values, or copy values. Every use requires one-time
+approval; session, window, and auto policies do not apply. Registration and use
+require a current SecretBroker app because the approver must display the full
+recipe. A legacy or headless approver fails closed.
+
+For `exec`, the plaintext exists in helper and daemon request memory and in the
+approved child process. For `grant`, it remains in broker memory for the grant
+lifetime. SecretBroker never stores a provider value in the vault or returns it
+through MCP. Provider commands run as the current macOS user and are not
+sandboxed.
 
 Add or remove scopes later:
 
@@ -221,6 +435,10 @@ Add or remove scopes later:
 secretbroker scope add <credential-id> api.second.example
 secretbroker scope rm <credential-id> api.old.example
 ```
+
+Adding a scope to a command provider displays the full bound recipe and requires
+fresh one-time approval. Removing a scope narrows access and does not rerun the
+provider.
 
 ## Use credentials
 
@@ -235,7 +453,16 @@ secretbroker exec --scope api.openai.com --env OPENAI_API_KEY -- \
   python3 generate.py
 ```
 
-For cookie credentials, SecretBroker creates a temporary Netscape cookie jar and adds `--cookie` when the command is curl. For tokens, it sets `SECRETBROKER_TOKEN` and any configured environment-variable names.
+For cookie credentials, SecretBroker creates a temporary Netscape cookie jar
+and adds `--cookie` when the command is curl. For non-cookie secrets, it sets
+`SECRETBROKER_TOKEN` and any configured environment-variable names.
+
+The `--` marker ends SecretBroker options; everything after it is the child
+process argv. A bare `exec -- curl ...` authenticates automatically only with a
+Cookie credential. Curl does not read `SECRETBROKER_TOKEN`, and `exec` does not
+construct an `Authorization` header. For a Secret-backed HTTP request, use
+`grant`, or run a trusted script that reads the injected environment variable
+and constructs the request.
 
 The approved child process is not sandboxed. It can read injected values and make arbitrary network requests. Approve only commands you trust.
 
@@ -322,7 +549,11 @@ Policy client keys are daemon-verified code identifiers
 self-reported `--as` labels. Labels remain visible in approvals and audit
 records but never authorize a request. Use `*` for any trusted SecretBroker client.
 More specific scope/client pairs take precedence. A window duration must be
-positive.
+positive. Policy lookup uses the normalized destination host, not a leading-dot
+or path-qualified credential scope. For example, policy inputs `.example.com`
+and `example.com/api` both select the host key `example.com`. Reusable approval
+entries remain bound to the complete requested scope and operation. Use the
+normalized host, such as `example.com`, when removing a policy.
 
 ## Audit and emergency revocation
 
@@ -332,7 +563,9 @@ secretbroker audit --verify
 secretbroker panic
 ```
 
-`panic` revokes active grants, clears cached approval windows, and removes temporary material. It does not delete stored credentials.
+`panic` revokes active grants, cancels running command acquisitions and their
+process groups, clears cached approval windows, and removes temporary material.
+It does not delete stored credentials.
 
 The hash chain can detect malformed or edited records in the retained file. It cannot prove that a same-user process did not delete or replace the entire log.
 
@@ -342,6 +575,9 @@ The hash chain can detect malformed or edited records in the retained file. It c
 |---|---|---|
 | `SECRETBROKER_APPROVER_ID` | Apple Developer Team ID for trusted SecretBroker peers | Required; exactly 10 uppercase letters/digits |
 | `SECRETBROKER_APPROVAL_TIMEOUT` | Approval wait in seconds | Defaults to 60 |
+| `SECRETBROKER_ACQUISITION_TIMEOUT` | Overall command-provider session limit | Defaults to 600; allowed range 30–3,600 |
+| `SECRETBROKER_CAPTURE_TIMEOUT` | Deadline for each Credential → Parse attempt, before and after Sign-in | Defaults to 30; allowed range 1–300 |
+| `SECRETBROKER_CLI` | Absolute signed CLI path used for Terminal provider sessions | Defaults to the installed support-directory binary |
 | `SECRETBROKER_REAP_INTERVAL` | Temporary-material cleanup interval | Defaults to 30 |
 | `SECRETBROKER_AUDIT_MAX_BYTES` | Audit rotation threshold | Defaults to 2,000,000 |
 | `SECRETBROKER_HOME` | Override the support directory | Keep it owner-only |
@@ -374,11 +610,13 @@ installations.
 
 | Symptom | Action |
 |---|---|
-| `DAEMON_UNAVAILABLE` | Start `secretbrokerd` and confirm every component uses the same socket |
-| App shows “Daemon unavailable” | Start the daemon on the default socket |
+| `DAEMON_UNAVAILABLE` | Open SecretBroker; the installed daemon exists only while the app is running |
+| App shows “Daemon unavailable” | Reopen the app and inspect `daemon.log`; reinstall if the owned daemon binary is missing or rejected |
 | Approval app is rejected | Sign all components with one Developer ID identity and set `SECRETBROKER_APPROVER_ID` to its Team ID |
 | `CREDENTIAL_EXPIRED` for live cookies | Sign in again in the selected browser profile |
 | Multiple credentials match | Add `--account <credential-name>` |
+| Provider opens Terminal | Complete the displayed CLI flow; the original CLI/MCP call continues automatically |
+| Credential command output is rejected | Write one non-empty UTF-8 line to stdout and send status text to stderr |
 | Vault cannot be decrypted | Restore the matching Keychain or development key; do not overwrite the vault |
 | Swift manifest or module-map errors | Install matching Xcode/Command Line Tools or use `./build.sh` temporarily |
 

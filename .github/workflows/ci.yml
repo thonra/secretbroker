@@ -30,6 +30,9 @@ jobs:
           ./test-hardening.sh
           ./test-request-scope.sh
           ./test-protocol.sh
+          ./test-command-provider.sh
+          ./test-external-secret.sh
+          ./test-app-lifecycle.sh
       - name: Check English-only source and documentation
         run: |
           if rg --pcre2 '\p{sc=Han}' Sources Tests docs README.md CONTRIBUTING.md SECURITY.md; then

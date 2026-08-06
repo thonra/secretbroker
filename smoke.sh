@@ -33,7 +33,7 @@ fi
 
 echo "=== status ==="; "$BIN/secretbroker" status
 echo "=== add token (value via stdin) ==="
-printf 'super-secret-token-abc123\n' | "$BIN/secretbroker" add --name testtok --type token --scope example.com
+printf 'super-secret-token-abc123\n' | "$BIN/secretbroker" add --name testtok --scope example.com
 echo "=== list ==="; "$BIN/secretbroker" list
 echo "=== scopes ==="; "$BIN/secretbroker" scopes
 echo "=== policy set example.com auto ==="; "$BIN/secretbroker" policy set example.com --mode auto

@@ -9,13 +9,20 @@ final class SocketServer {
   private let path: String
   private let broker: Broker
   private let registry: ApproverRegistry
+  private let acquisitions: AcquisitionManager
+  private let externalSecrets: ExternalSecretManager
   private let brokerQueue = DispatchQueue(label: "com.secretbroker.broker")
   private var listenFD: Int32 = -1
 
-  init(path: String, broker: Broker, registry: ApproverRegistry) {
+  init(
+    path: String, broker: Broker, registry: ApproverRegistry,
+    acquisitions: AcquisitionManager, externalSecrets: ExternalSecretManager
+  ) {
     self.path = path
     self.broker = broker
     self.registry = registry
+    self.acquisitions = acquisitions
+    self.externalSecrets = externalSecrets
   }
 
   func run() throws {
@@ -81,7 +88,31 @@ final class SocketServer {
     }
     let op = (try? WireJSON.decoder.decode(OpPeek.self, from: firstLine))?.op ?? ""
 
+    if op == "hello_provider" {
+      guard let hello = try? WireJSON.decoder.decode(ProviderHello.self, from: firstLine),
+        hello.contract == Contract.version,
+        sbSetSocketTimeouts(fd, seconds: nil)
+      else {
+        close(fd)
+        return
+      }
+      if hello.acquisitionID.hasPrefix("xl_") {
+        externalSecrets.acceptHelper(fd: fd, hello: hello, client: identity)
+      } else {
+        acquisitions.acceptHelper(fd: fd, hello: hello, client: identity)
+      }
+      return
+    }
+
     if op == "hello_approver" {
+      guard let hello = try? WireJSON.decoder.decode(Hello.self, from: firstLine),
+        hello.op == "hello_approver", hello.contract == Contract.version
+      else {
+        sbWriteLine(
+          fd, encode(.failure(SBError(.invalidArgs, "invalid approver hello"), requestID: "-")))
+        close(fd)
+        return
+      }
       guard peer.approverTrusted else {
         log("rejected approver from \(identity.exePath) [\(identity.codeSignature)] — untrusted")
         sbWriteLine(
@@ -95,7 +126,7 @@ final class SocketServer {
         return
       }
       sbWriteLine(fd, encode(HelloOK(vaultState: "unlocked")))
-      registry.set(Approver(fd: fd))
+      registry.set(Approver(fd: fd, capabilities: hello.capabilities ?? []))
       log("approver connected: \(identity.exePath) [\(identity.codeSignature)]")
       return
     }
@@ -118,6 +149,7 @@ final class SocketServer {
     }
     var client = identity
     client.declaredLabel = hello.clientLabel
+    client.capabilities = hello.capabilities
     sbWriteLine(fd, encode(HelloOK(vaultState: "unlocked")))
 
     guard let reqLine = sbReadLine(fd),
@@ -127,7 +159,101 @@ final class SocketServer {
       return
     }
 
-    let response = brokerQueue.sync { broker.handle(req, client: client) }
+    let response: RPCResponse
+    let needsPreparation =
+      req.op == "add_command"
+      || (req.op == "test_command" && req.acquisitionID == nil)
+      || req.op == "add_external"
+      || req.op == "update_external"
+      || (req.op == "test_external" && req.acquisitionID == nil)
+      || req.op == "add_external_loader"
+      || req.op == "update_external_loader"
+    if needsPreparation {
+      let requestID = shortID()
+      do {
+        guard client.trusted == true else {
+          throw SBError(.policyForbidden, "caller is not a trusted SecretBroker client")
+        }
+        if req.op == "test_command" {
+          guard client.role == .app,
+            client.capabilities?.contains(Contract.commandProviderCapability) == true
+          else {
+            throw SBError(.policyForbidden, "only the current SecretBroker app can test a command")
+          }
+        }
+        if req.op == "add_external_loader" || req.op == "update_external_loader" {
+          guard client.role == .app,
+            client.capabilities?.contains(Contract.externalLoaderLibraryCapability) == true
+          else {
+            throw SBError(
+              .policyForbidden,
+              "only the current SecretBroker app can configure external loaders")
+          }
+          let prepared = try broker.prepareExternalLoader(req)
+          if req.op == "update_external_loader" {
+            response = try brokerQueue.sync {
+              try broker.updateExternalLoader(prepared, client, requestID)
+            }
+          } else {
+            response = try brokerQueue.sync {
+              try broker.addExternalLoader(prepared, client, requestID)
+            }
+          }
+        } else if req.op == "add_external" || req.op == "update_external"
+          || req.op == "test_external"
+        {
+          guard client.role == .app,
+            client.capabilities?.contains(Contract.externalSecretCapability) == true,
+            client.capabilities?.contains(Contract.externalLoaderLibraryCapability) == true
+          else {
+            throw SBError(
+              .policyForbidden,
+              "only the current SecretBroker app can configure external secrets")
+          }
+          let prepared = try broker.prepareExternalSecret(
+            req, testing: req.op == "test_external")
+          if req.op == "test_external" {
+            response = try brokerQueue.sync {
+              try broker.startExternalTest(prepared, client, requestID)
+            }
+          } else if req.op == "update_external" {
+            response = try brokerQueue.sync {
+              try broker.updateExternalSecret(prepared, client, requestID)
+            }
+          } else {
+            response = try brokerQueue.sync {
+              try broker.addExternalSecret(prepared, client, requestID)
+            }
+          }
+        } else {
+          let prepared: PreparedCommandCredentialRegistration
+          if req.op == "test_command" {
+            prepared = try broker.prepareCommandTest(req)
+          } else {
+            prepared = try broker.prepareCommandCredential(req)
+          }
+          if req.op == "test_command" {
+            response = try brokerQueue.sync {
+              try broker.startCommandTest(prepared, client, requestID)
+            }
+          } else {
+            response = try brokerQueue.sync {
+              try broker.addCommandCredential(prepared, client, requestID)
+            }
+          }
+        }
+      } catch let error as SBError {
+        var reported = error
+        reported.requestID = requestID
+        response = .failure(reported, requestID: requestID)
+      } catch {
+        response = .failure(
+          SBError(.internal, "\(error)", requestID: requestID),
+          requestID: requestID)
+      }
+    } else {
+      response = brokerQueue.sync { broker.handle(req, client: client) }
+    }
     sbWriteLine(fd, encode(response))
   }
 

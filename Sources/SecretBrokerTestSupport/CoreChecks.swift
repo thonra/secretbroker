@@ -1,5 +1,6 @@
 import CCommonCrypto
 import CSQLite
+import CryptoKit
 import Darwin
 import Foundation
 import SecretBrokerChrome
@@ -7,6 +8,32 @@ import SecretBrokerCore
 import SecretBrokerVault
 
 let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+private struct LegacyExternalSourceFixture: Codable {
+  var provider: String
+  var reference: String
+  var configuration: [String: String]
+  var loader: ExternalLoaderProgram
+  var parse: CommandStep?
+  var refresh: ExternalRefreshPolicy
+}
+
+private struct LegacyExternalRecordFixture: Codable {
+  var id: String
+  var revision: String
+  var name: String
+  var scopes: [String]
+  var createdAt: Date
+  var lastUsedAt: Date?
+  var injectEnv: [String]?
+  var injectHeader: String?
+  var source: LegacyExternalSourceFixture
+}
+
+private struct LegacyExternalBlobFixture: Codable {
+  var schemaVersion: Int
+  var records: [LegacyExternalRecordFixture]
+}
 
 public func runCoreChecks() -> [String] {
   var failures: [String] = []
@@ -119,6 +146,156 @@ public func runCoreChecks() -> [String] {
     parseDuration("0") == nil && parseDuration("-1m") == nil
   }
   check("overflowing duration -> nil") { parseDuration("\(Int.max)m") == nil }
+  check("provider command parser preserves quoted argv without a shell") {
+    try parseCommandLine("/usr/bin/tool --name 'work account' \\\"literal\\\"")
+      == ["/usr/bin/tool", "--name", "work account", "\"literal\""]
+  }
+  checkThrows("provider command parser rejects unterminated quotes") {
+    _ = try parseCommandLine("/usr/bin/tool 'unfinished")
+  }
+  check("command formatter round-trips argv") {
+    let step = CommandStep(
+      executable: "/usr/bin/tool",
+      arguments: ["", "work account", "it's", "{source}"])
+    return try commandStep(from: formatCommandLine(step)) == step
+  }
+  check("command-provider capability is explicit opt-in") {
+    Hello(clientLabel: "legacy").capabilities == nil
+      && Hello(
+        clientLabel: "current",
+        capabilities: [Contract.commandProviderCapability]
+      ).capabilities == [Contract.commandProviderCapability]
+  }
+  check("external-secret capability is explicit opt-in") {
+    Hello(clientLabel: "legacy").capabilities == nil
+      && Hello(
+        clientLabel: "current",
+        capabilities: [Contract.externalSecretCapability]
+      ).capabilities == [Contract.externalSecretCapability]
+  }
+  check("SecretBroker App capability profile includes Loader-backed acquisitions") {
+    Set(Contract.appCapabilities) == [
+      Contract.commandProviderCapability, Contract.externalSecretCapability,
+      Contract.externalLoaderLibraryCapability,
+    ]
+  }
+  check("registered command steps retain their daemon hash binding") {
+    let step = CommandStep(
+      executable: "/usr/bin/true", executableSHA256: String(repeating: "a", count: 64))
+    guard let data = try? WireJSON.encoder.encode(step),
+      let decoded = try? WireJSON.decoder.decode(CommandStep.self, from: data)
+    else { return false }
+    return decoded == step
+  }
+  check("legacy API-key types normalize to the canonical secret type") {
+    let decoder = WireJSON.decoder
+    let legacy = try decoder.decode(CredentialType.self, from: Data("\"api-key\"".utf8))
+    let descriptive = try decoder.decode(CredentialType.self, from: Data("\"secret\"".utf8))
+    let encoded = try WireJSON.encoder.encode(legacy)
+    return legacy == .token && descriptive == .token
+      && String(data: encoded, encoding: .utf8) == "\"token\""
+  }
+  check("provider capture removes one final newline only") {
+    let result = CommandExecutionResult(
+      exitCode: 0, stdout: Data("dynamic-token\n".utf8))
+    return try CommandExecution.credential(from: result) == "dynamic-token"
+  }
+  checkThrows("provider capture rejects multiline output") {
+    let result = CommandExecutionResult(exitCode: 0, stdout: Data("one\ntwo\n".utf8))
+    _ = try CommandExecution.credential(from: result)
+  }
+  checkThrows("provider capture rejects oversized output") {
+    let result = CommandExecutionResult(
+      exitCode: 0, stdout: Data(repeating: 0x41, count: Contract.maxCommandOutputBytes + 1),
+      stdoutTruncated: true)
+    _ = try CommandExecution.credential(from: result)
+  }
+  check("provider parser receives credential stdout on stdin") {
+    let capturePath = "/usr/bin/printf"
+    let parsePath = "/usr/bin/python3"
+    let capture = ResolvedCommandStep(
+      executable: capturePath,
+      arguments: ["{\"access_token\":\"parsed-token\"}"],
+      executableSHA256: try CommandExecution.executableSHA256(capturePath))
+    let parse = ResolvedCommandStep(
+      executable: parsePath,
+      arguments: [
+        "-c", "import json,sys; print(json.load(sys.stdin)['access_token'])",
+      ],
+      executableSHA256: try CommandExecution.executableSHA256(parsePath))
+    let value = try CommandExecution.credential(
+      capture: capture, parse: parse, workingDirectory: nil,
+      deadline: Date().addingTimeInterval(5), cancellation: CommandCancellation())
+    return value == "parsed-token"
+  }
+  check("command source decoding remains compatible when parse is absent") {
+    let encoded = Data(
+      """
+      {"capture":{"executable":"/usr/bin/printf","arguments":["token"]},
+       "interactive":[],"workingDirectory":null,"timeoutSeconds":600}
+      """.utf8)
+    let decoded = try WireJSON.decoder.decode(CommandCredentialSource.self, from: encoded)
+    return decoded.parse == nil && decoded.capture.executable == "/usr/bin/printf"
+  }
+  check("external loader protocol passes reference and parses the final secret") {
+    let shell = "/bin/bash"
+    let parser = "/usr/bin/python3"
+    let source = ManagedLoaderSource(
+      language: "Bash", fileExtension: "sh",
+      contents: "printf '{\"token\":\"%s\"}\\n' \"$SECRETBROKER_EXTERNAL_REFERENCE\"\n")
+    let program = ResolvedExternalLoaderProgram(
+      command: ResolvedCommandStep(
+        executable: shell, arguments: ["{source}"],
+        executableSHA256: try CommandExecution.executableSHA256(shell)),
+      managedSource: source,
+      managedSourceSHA256: ExternalLoaderExecution.contentSHA256(Data(source.contents.utf8)),
+      timeoutSeconds: 5)
+    let parse = ResolvedCommandStep(
+      executable: parser,
+      arguments: ["-c", "import json,sys; print(json.load(sys.stdin)['token'])"],
+      executableSHA256: try CommandExecution.executableSHA256(parser))
+    let environment = try ExternalLoaderExecution.environment(
+      reference: "external-test-value", configuration: [:], operation: .load,
+      trigger: .test, interactionAllowed: false)
+    let value = try ExternalLoaderExecution.load(
+      program: program, parse: parse, environment: environment,
+      deadline: Date().addingTimeInterval(5), cancellation: CommandCancellation())
+    return value == "external-test-value"
+  }
+  check("external loader classifies authentication-required without leaking output") {
+    let shell = "/bin/bash"
+    let source = ManagedLoaderSource(
+      language: "Bash", fileExtension: "sh", contents: "exit 20\n")
+    let program = ResolvedExternalLoaderProgram(
+      command: ResolvedCommandStep(
+        executable: shell, arguments: ["{source}"],
+        executableSHA256: try CommandExecution.executableSHA256(shell)),
+      managedSource: source,
+      managedSourceSHA256: ExternalLoaderExecution.contentSHA256(Data(source.contents.utf8)),
+      timeoutSeconds: 5)
+    let environment = try ExternalLoaderExecution.environment(
+      reference: "unused", configuration: [:], operation: .load,
+      trigger: .startup, interactionAllowed: false)
+    do {
+      _ = try ExternalLoaderExecution.load(
+        program: program, parse: nil, environment: environment,
+        deadline: Date().addingTimeInterval(5), cancellation: CommandCancellation())
+      return false
+    } catch let error as ExternalLoaderFailure {
+      return error.exitCode == ExternalLoaderExecution.authenticationRequiredExit
+        && error.kind == .authenticationRequired
+    }
+  }
+  check("external source round-trips without a plaintext field") {
+    let source = ExternalSecretSource(
+      provider: "Example", reference: "secret/reference",
+      loader: ExternalLoaderBinding(
+        loaderID: "ldr_example", approvedRevision: "ldrr_example"))
+    let data = try WireJSON.encoder.encode(source)
+    let json = String(data: data, encoding: .utf8) ?? ""
+    return try WireJSON.decoder.decode(ExternalSecretSource.self, from: data) == source
+      && !json.contains("tokenValue")
+  }
   check("exit codes") {
     SBErrorCode.ok.exitCode == 0 && SBErrorCode.approvalDenied.exitCode == 10
       && SBErrorCode.approvalTimeout.exitCode == 11 && SBErrorCode.usesExhausted.exitCode == 18
@@ -309,6 +486,105 @@ public func runCoreChecks() -> [String] {
     try Data("not-a-valid-vault".utf8).write(to: URL(fileURLWithPath: vpath))
     _ = try Vault(path: vpath)
   }
+  check("external registry does not publish a failed write") {
+    let store = try ExternalSecretStore(path: home + "/missing/external-secrets.enc")
+    let now = Date()
+    let loader = ExternalLoaderDefinition(
+      id: "ldr_atomic", revision: "ldrr_atomic", name: "atomic",
+      program: ExternalLoaderProgram(
+        command: CommandStep(executable: "/bin/bash", arguments: ["{source}"]),
+        managedSource: ManagedLoaderSource(
+          language: "Bash", fileExtension: "sh", contents: "printf value")),
+      createdAt: now, updatedAt: now)
+    do {
+      try store.addLoader(loader)
+      return false
+    } catch {
+      return store.count == 0 && store.allLoaders.isEmpty
+    }
+  }
+  check("external registry v1 migration creates one independent loader per secret") {
+    let migrationPath = home + "/external-migration.enc"
+    let now = Date()
+    let program = ExternalLoaderProgram(
+      command: CommandStep(executable: "/bin/bash", arguments: ["{source}"]),
+      managedSource: ManagedLoaderSource(
+        language: "Bash", fileExtension: "sh", contents: "printf migrated"))
+    let parse = CommandStep(executable: "/usr/bin/sed", arguments: ["s/x/y/"])
+    let records = ["one", "two"].map { suffix in
+      LegacyExternalRecordFixture(
+        id: "xs_\(suffix)", revision: "xr_\(suffix)",
+        name: suffix == "one" ? String(repeating: "a", count: 256) : "Secret \(suffix)",
+        scopes: ["\(suffix).example"], createdAt: now, lastUsedAt: nil,
+        injectEnv: nil, injectHeader: nil,
+        source: LegacyExternalSourceFixture(
+          provider: "fixture", reference: suffix, configuration: [:],
+          loader: program, parse: parse, refresh: ExternalRefreshPolicy()))
+    }
+    let plain = try WireJSON.encoder.encode(
+      LegacyExternalBlobFixture(schemaVersion: 1, records: records))
+    let keyData = try Data(contentsOf: URL(fileURLWithPath: home + "/dev-master.key"))
+    let sealed = try AES.GCM.seal(plain, using: SymmetricKey(data: keyData))
+    guard let combined = sealed.combined else { return false }
+    try combined.write(to: URL(fileURLWithPath: migrationPath), options: [.atomic])
+    let migrated = try ExternalSecretStore(path: migrationPath)
+    guard migrated.all.count == 2, migrated.allLoaders.count == 2,
+      Set(migrated.allLoaders.map(\.id)).count == 2,
+      migrated.allLoaders.allSatisfy({
+        $0.name.utf8.count <= 256 && $0.name.hasSuffix(" Loader")
+      })
+    else { return false }
+    for record in migrated.all {
+      guard let loader = migrated.loader(id: record.source.loader.loaderID),
+        loader.revision == record.source.loader.approvedRevision,
+        record.source.parseMode == .loaderDefault,
+        loader.defaultParse == parse
+      else { return false }
+    }
+    let reopened = try ExternalSecretStore(path: migrationPath)
+    return reopened.all.count == 2 && reopened.allLoaders.count == 2
+  }
+  check("shared loader update atomically advances every dependent revision") {
+    let registry = try ExternalSecretStore(path: home + "/external-shared.enc")
+    let now = Date()
+    let original = ExternalLoaderDefinition(
+      id: "ldr_shared", revision: "ldrr_one", name: "Shared",
+      program: ExternalLoaderProgram(
+        command: CommandStep(executable: "/bin/echo", arguments: ["one"])),
+      createdAt: now, updatedAt: now)
+    try registry.addLoader(original)
+    for index in 1...2 {
+      try registry.upsert(
+        ExternalSecretRecord(
+          id: "xs_shared_\(index)", revision: "xr_old_\(index)",
+          name: "Shared \(index)", scopes: ["shared\(index).example"],
+          createdAt: now,
+          source: ExternalSecretSource(
+            provider: "fixture", reference: "\(index)",
+            loader: ExternalLoaderBinding(
+              loaderID: original.id, approvedRevision: original.revision))))
+    }
+    var updated = original
+    updated.revision = "ldrr_two"
+    updated.program.command.arguments = ["two"]
+    updated.updatedAt = now.addingTimeInterval(1)
+    let affected = try registry.updateLoader(updated, expectedRevision: original.revision)
+    guard affected.count == 2,
+      registry.all.allSatisfy({
+        $0.source.loader.approvedRevision == updated.revision
+          && !$0.revision.hasPrefix("xr_old_")
+      })
+    else { return false }
+    do {
+      _ = try registry.updateLoader(original, expectedRevision: original.revision)
+      return false
+    } catch {}
+    do {
+      _ = try registry.removeLoader(id: original.id)
+      return false
+    } catch {}
+    return registry.loader(id: original.id)?.revision == updated.revision
+  }
   try? FileManager.default.removeItem(atPath: home)
 
   // MARK: - Live cookie source
@@ -330,6 +606,17 @@ public func runCoreChecks() -> [String] {
           expiresUnix: nil, secure: true, httpOnly: true, sameSite: nil)
       ])
     return CredentialMeta(from: cs).live == false
+  }
+  check("command provider metadata never contains a value") {
+    let source = CommandCredentialSource(
+      capture: CommandStep(executable: "/usr/bin/printenv", arguments: ["TOKEN"]),
+      interactive: [CommandStep(executable: "/usr/bin/true")])
+    let credential = CredentialSet(
+      id: "3", name: "dynamic", type: .token, scopes: ["example.com"],
+      source: "command", sensitive: true, createdAt: Date(), commandSource: source)
+    let metadata = CredentialMeta(from: credential)
+    return metadata.commandProvider == true && metadata.mayRequireInteraction == true
+      && metadata.maskedPreview == "⌘ On demand" && credential.tokenValue == nil
   }
 
   // Write a synthetic Chrome cookie DB (v10 + AES-CBC) and read it back with a known key.

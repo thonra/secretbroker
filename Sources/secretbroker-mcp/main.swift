@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import SecretBrokerCore
 
@@ -13,10 +12,55 @@ func logErr(_ s: String) {
   FileHandle.standardError.write(Data(("[secretbroker-mcp] " + s + "\n").utf8))
 }
 
+private let emitLock = NSLock()
+
+private final class CancellationRegistry: @unchecked Sendable {
+  private let lock = NSLock()
+  private var active = Set<String>()
+  private var cancelled = Set<String>()
+
+  func begin(_ key: String) {
+    lock.lock()
+    active.insert(key)
+    cancelled.remove(key)
+    lock.unlock()
+  }
+
+  func cancel(_ key: String) {
+    lock.lock()
+    if active.contains(key) { cancelled.insert(key) }
+    lock.unlock()
+  }
+
+  func isCancelled(_ key: String) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return cancelled.contains(key)
+  }
+
+  func finish(_ key: String) {
+    lock.lock()
+    active.remove(key)
+    cancelled.remove(key)
+    lock.unlock()
+  }
+}
+
+private let cancellations = CancellationRegistry()
+private let toolCalls = DispatchGroup()
+
+private func requestKey(_ id: Any?) -> String {
+  if let string = id as? String { return "s:" + string }
+  if let number = id as? NSNumber { return "n:" + number.stringValue }
+  return "null"
+}
+
 // MARK: - stdout framing (newline-delimited JSON)
 
 func emit(_ obj: [String: Any]) {
   guard let d = try? JSONSerialization.data(withJSONObject: obj) else { return }
+  emitLock.lock()
+  defer { emitLock.unlock() }
   FileHandle.standardOutput.write(d)
   FileHandle.standardOutput.write(Data([0x0A]))
 }
@@ -44,25 +88,33 @@ func schema(_ json: String) -> Any {
 // so any connecting agent learns how/when to use SecretBroker without extra config.
 let serverInstructions = """
   SecretBroker is a local credential broker. Whenever you need to make an authenticated \
-  request (a login session, cookie, or API token), route it through these tools. Do not \
-  hardcode secrets, read them from env/files, or ask the user to paste a token. Do not \
+  request, route it through these tools. Do not hardcode secrets, read plaintext credentials \
+  from environment variables or files, or ask the user to paste a credential. Do not \
   request plaintext from the broker. Approved commands can read injected values, and state-file \
   paths are short-lived capabilities, so use only trusted commands and consumers.
 
   A "scope" is the exact host you are calling, e.g. api.github.com or api.bilibili.com.
 
   - sb_list_scopes: discover which credential scopes are available. Call this first if unsure.
-  - sb_exec: run a trusted command (e.g. curl) with the credential for a scope injected into it; \
-  returns bounded stdout/stderr and an exit code after exact-value redaction.
+  - sb_exec: run a trusted command. Cookies reach curl through a private jar; Secrets enter \
+  environment variables. It does not construct HTTP authentication headers. Returns bounded \
+  stdout/stderr and an exit code after exact-value redaction.
   - sb_get_state_file: write a Playwright storageState / cookie-jar / header file for a scope \
   and return its path. Use for browser automation (Playwright/Puppeteer).
-  - sb_grant: mint a scope-locked reverse-proxy endpoint + token; send your requests through \
-  that endpoint and the proxy injects the credential. Use when hitting one host many times.
+  - sb_grant: mint a scope-locked reverse-proxy endpoint + token. The proxy injects the \
+  credential as cookies, Authorization: Bearer, or a configured custom header. Use it for \
+  Secret-backed HTTP requests or repeated calls to one host.
 
-  A request may prompt the user to approve it (Touch ID) — that is expected; just wait. If a \
-  call returns SCOPE_NOT_FOUND, no credential exists for that domain — call sb_request_scope to \
-  ask the user to import their browser login for it (they approve with Touch ID and see exactly \
-  which cookies; you get only the names). Never hardcode or fabricate credentials.
+  A request may prompt the user for Touch ID or their account password. Keep the call pending and \
+  wait. If a scope uses an on-demand command provider, SecretBroker first runs Credential and the \
+  optional Parse command privately. If that attempt needs Sign-in, the same call opens Terminal, \
+  runs the Sign-in commands, and retries Credential and Parse. Wait for the original call; the \
+  acquired secret is injected but never returned. An External Secret may load from a remote store \
+  and open Terminal if its approved Loader requests authentication. Do not run the provider or \
+  Loader yourself or retry in \
+  parallel. If a call returns SCOPE_NOT_FOUND, no credential exists for that domain — call \
+  sb_request_scope to ask the user to import their browser login for it (they authenticate and \
+  see exactly which cookies; you get only the names). Never hardcode or fabricate credentials.
 
   If you are AUTHORING a skill or tool that needs credentials, have it call these tools at \
   runtime. Never bake a secret into the skill, and treat approved processes and returned \
@@ -72,30 +124,40 @@ let serverInstructions = """
 // Served as an MCP resource (secretbroker://authoring) so any connected agent can read it
 // on demand — including one that is writing a skill in an unrelated project.
 let authoringGuide = """
-  # Writing a skill or tool that uses SecretBroker
+  # Write a skill or tool that uses SecretBroker
 
-  Mental model: do NOT fetch a secret and store it. Delegate the authenticated action to
-  SecretBroker. This reduces routine plaintext handling, but an approved process can read injected
-  values and a returned state-file path grants access to plaintext material.
+  Mental model: do not fetch and store a secret. Ask SecretBroker to perform the authenticated
+  operation. This reduces routine plaintext handling, but an approved process can read injected
+  values, and a returned state-file path grants access to plaintext material.
 
-  Never: hardcode tokens, read plaintext from env/files, or ask the user to paste a token.
+  Never hardcode a secret, read plaintext credentials from environment variables or files, or ask
+  the user to paste a credential.
 
   `scope` = the exact host you call (e.g. api.github.com, api.bilibili.com). Discover what
   exists with sb_list_scopes.
 
   Pick a tool:
-  - sb_exec — run a trusted command (curl, a script) with the credential injected; returns bounded,
-    exact-value-redacted stdout/stderr and an exit status. Set env_name to inject the token under
-    the names your tool reads.
+  - sb_exec — run a trusted command; returns bounded, exact-value-redacted stdout/stderr and an
+    exit status. Cookies reach curl through a private jar. Secrets enter environment variables
+    named by env_name. sb_exec does not construct HTTP authentication headers.
   - sb_get_state_file — write a Playwright storageState / cookie jar and return its path. Use for
     browser automation.
-  - sb_grant — a scope-locked reverse-proxy endpoint + token; use when hitting one host many times.
+  - sb_grant — a scope-locked reverse-proxy endpoint + token. Use it for automatic Bearer or
+    custom-header injection and repeated calls to one host.
   - sb_request_scope — when the scope you need is missing, ask the user to import their browser
-    login for it. Always prompts (Touch ID), shows them which cookies; you get only the names.
+    login for it. Always prompts for user authentication and shows which cookies will be imported;
+    you get only the names.
 
   Extras:
   - account: when several credentials exist for one host, pass account=<name> to pick one.
-  - Requests may prompt the user (Touch ID). Just wait for the result.
+  - Requests may prompt the user for Touch ID or their account password. Wait for the result.
+  - A command-backed scope first runs Credential and optional Parse privately. If that attempt
+    needs Sign-in, the same tool call opens Terminal, runs the Sign-in commands, and retries
+    Credential and Parse. Keep the call pending. Never ask for the generated value, invoke the
+    provider yourself, or retry in parallel.
+  - An External Secret scope may load a long-lived value from a remote store. The same tool call
+    waits, shares one load with concurrent callers, and may open Terminal for approved
+    authentication. Never ask for the value, invoke the Loader, or retry in parallel.
   - SCOPE_NOT_FOUND means no credential for that domain — call sb_request_scope to have the user
     import it; never fabricate or hardcode one.
 
@@ -103,25 +165,30 @@ let authoringGuide = """
       sb_exec { "scope": "api.bilibili.com",
                 "command": ["curl","-s","https://api.bilibili.com/x/web-interface/nav"] }
 
-  Bash-only skill (no MCP) — use the CLI, which injects into the child process only:
-      secretbroker exec --scope api.github.com -- curl -s https://api.github.com/user
+  Bash-only skill (no MCP) — use bare curl only with a Cookie credential:
+      secretbroker exec --scope github.com -- curl -s https://github.com/notifications
       secretbroker exec --scope api.openai.com --env OPENAI_API_KEY -- python gen.py
       secretbroker git  --scope github.com -- clone https://github.com/org/repo.git
+
+  For Bearer or custom-header HTTP authentication, use sb_grant or secretbroker grant. A bare
+  exec curl command does not convert an injected Secret into an Authorization header.
   """
 
 // MARK: - daemon client
 
 func daemonSend(_ req: RPCRequest, label: String?) -> RPCResponse? {
-  guard let fd = try? sbConnectUnix(path: Contract.socketPath) else { return nil }
-  defer { close(fd) }
-  guard let hello = try? WireJSON.encoder.encode(Hello(clientLabel: label)),
-    let reqData = try? WireJSON.encoder.encode(req)
-  else { return nil }
-  guard sbWriteLine(fd, hello), sbReadLine(fd) != nil, sbWriteLine(fd, reqData) else {
-    return nil
-  }
-  guard let resp = sbReadLine(fd) else { return nil }
-  return try? WireJSON.decoder.decode(RPCResponse.self, from: resp)
+  try? BrokerRPCClient.sendResolvingAcquisition(
+    req, clientLabel: label,
+    progress: { info in logErr("acquisition \(info.id): \(info.state.rawValue)") })
+}
+
+func daemonSend(
+  _ req: RPCRequest, label: String?, cancelled: @escaping () -> Bool
+) -> RPCResponse? {
+  try? BrokerRPCClient.sendResolvingAcquisition(
+    req, clientLabel: label,
+    progress: { info in logErr("acquisition \(info.id): \(info.state.rawValue)") },
+    cancelled: cancelled)
 }
 
 func errText(_ resp: RPCResponse) -> String {
@@ -131,64 +198,23 @@ func errText(_ resp: RPCResponse) -> String {
 
 private let maxCapturedBytes = 4 * 1_024 * 1_024
 
-private final class ProcessCapture: @unchecked Sendable {
-  private let lock = NSLock()
-  private var stdout = Data()
-  private var stderr = Data()
-  private var stdoutTruncated = false
-  private var stderrTruncated = false
-
-  func append(_ data: Data, toStandardError: Bool) {
-    lock.lock()
-    defer { lock.unlock() }
-    if toStandardError {
-      append(data, to: &stderr, truncated: &stderrTruncated)
-    } else {
-      append(data, to: &stdout, truncated: &stdoutTruncated)
-    }
-  }
-
-  func result() -> (stdout: String, stderr: String) {
-    lock.lock()
-    defer { lock.unlock() }
-    let truncationNotice = "\n[output truncated by secretbroker-mcp]\n"
-    return (
-      String(decoding: stdout, as: UTF8.self) + (stdoutTruncated ? truncationNotice : ""),
-      String(decoding: stderr, as: UTF8.self) + (stderrTruncated ? truncationNotice : "")
-    )
-  }
-
-  private func append(_ data: Data, to buffer: inout Data, truncated: inout Bool) {
-    let available = max(0, maxCapturedBytes - buffer.count)
-    if data.count > available { truncated = true }
-    if available > 0 { buffer.append(data.prefix(available)) }
-  }
-}
-
-private func runAndCapture(_ process: Process, stdout: Pipe, stderr: Pipe) throws
-  -> (stdout: String, stderr: String)
-{
-  let capture = ProcessCapture()
-  let group = DispatchGroup()
-
-  func drain(_ handle: FileHandle, toStandardError: Bool) {
-    group.enter()
-    DispatchQueue.global().async {
-      while true {
-        let data = handle.availableData
-        if data.isEmpty { break }
-        capture.append(data, toStandardError: toStandardError)
-      }
-      group.leave()
-    }
-  }
-
-  drain(stdout.fileHandleForReading, toStandardError: false)
-  drain(stderr.fileHandleForReading, toStandardError: true)
-  try process.run()
-  process.waitUntilExit()
-  group.wait()
-  return capture.result()
+private func runAndCapture(
+  executable: String, arguments: [String], environment: [String: String],
+  cancelled: @escaping () -> Bool
+) throws -> (exitCode: Int32, stdout: String, stderr: String) {
+  let cancellation = CommandCancellation()
+  let result = try ProcessGroupExecution.run(
+    executable: executable, arguments: arguments, environment: environment,
+    captureLimit: maxCapturedBytes, cancellation: cancellation,
+    shouldCancel: cancelled)
+  let truncationNotice = "\n[output truncated by secretbroker-mcp]\n"
+  return (
+    result.exitCode,
+    String(decoding: result.stdout, as: UTF8.self)
+      + (result.stdoutTruncated ? truncationNotice : ""),
+    String(decoding: result.stderr, as: UTF8.self)
+      + (result.stderrTruncated ? truncationNotice : "")
+  )
 }
 
 private func redactionValues(from response: RPCResponse) -> Set<String> {
@@ -227,9 +253,9 @@ let toolDefs: [[String: Any]] = [
   [
     "name": "sb_exec",
     "description":
-      "Run a command with the credential for <scope> injected into its environment or cookie jar, then return the command's stdout, stderr, and exit code. SecretBroker redacts exact injected values from captured output. Set env_name (string or array) to inject the token under the names the tool reads (for example, OPENAI_API_KEY). Use account to select among credentials for the same domain. Requires user approval.",
+      "Run a command with the credential for <scope> injected into its environment or cookie jar, then return the command's stdout, stderr, and exit code. Cookies reach curl through a private jar. Secrets enter environment variables; this tool does not construct HTTP authentication headers, so use sb_grant for automatic Bearer or custom-header injection. An on-demand provider may open Terminal for Sign-in; an External Secret may load from a remote store and open Terminal for approved authentication. Keep this call pending while SecretBroker resumes automatically. SecretBroker redacts exact injected values from captured output. Set env_name (string or array) to inject the secret under the names the tool reads (for example, OPENAI_API_KEY). Use account to select among credentials for the same domain. Requires user approval.",
     "inputSchema": schema(
-      #"{"type":"object","properties":{"scope":{"type":"string","description":"domain, e.g. github.com"},"command":{"type":"array","items":{"type":"string"},"description":"argv, e.g. [\"curl\",\"https://github.com/notifications\"]"},"env_name":{"description":"env var name(s) to inject the token as; string or array, e.g. OPENAI_API_KEY"},"account":{"type":"string","description":"credential name, when several exist for the same domain"},"ttl":{"type":"string"},"client_label":{"type":"string"}},"required":["scope","command"]}"#
+      #"{"type":"object","properties":{"scope":{"type":"string","description":"domain, e.g. github.com"},"command":{"type":"array","items":{"type":"string"},"description":"argv, e.g. [\"curl\",\"https://github.com/notifications\"]"},"env_name":{"description":"env var name(s) to inject the secret under; string or array, e.g. OPENAI_API_KEY"},"account":{"type":"string","description":"credential name, when several exist for the same domain"},"ttl":{"type":"string"},"client_label":{"type":"string"}},"required":["scope","command"]}"#
     ),
   ],
   [
@@ -243,7 +269,7 @@ let toolDefs: [[String: Any]] = [
   [
     "name": "sb_request_scope",
     "description":
-      "Ask the user to import their browser login (cookies) for <scope> into SecretBroker, so you can then use it via sb_exec/sb_get_state_file/sb_grant. ALWAYS prompts the user for approval (Touch ID) and shows them exactly which cookies would be imported. You never see cookie values — on success you get only the cookie names + count. Use this when sb_list_scopes shows the scope you need is missing (instead of failing or hardcoding).",
+      "Ask the user to import their browser login (cookies) for <scope> into SecretBroker, so you can then use it via sb_exec/sb_get_state_file/sb_grant. ALWAYS prompts for user authentication and shows exactly which cookies would be imported. You never see cookie values — on success you get only the cookie names + count. Use this when sb_list_scopes shows the scope you need is missing (instead of failing or hardcoding).",
     "inputSchema": schema(
       #"{"type":"object","properties":{"scope":{"type":"string","description":"host, e.g. api.bilibili.com or .bilibili.com"},"browser":{"type":"string","enum":["chrome","chromium","brave","edge","vivaldi","arc"]},"profile":{"type":"string"},"client_label":{"type":"string"}},"required":["scope"]}"#
     ),
@@ -258,7 +284,9 @@ let toolDefs: [[String: Any]] = [
   ],
 ]
 
-func handleTool(_ name: String, _ args: [String: Any]) -> (text: String, isError: Bool) {
+func handleTool(
+  _ name: String, _ args: [String: Any], cancelled: @escaping () -> Bool
+) -> (text: String, isError: Bool) {
   let label = args["client_label"] as? String
   let canonicalName =
     name.hasPrefix("kb_") ? "sb_" + String(name.dropFirst(3)) : name
@@ -269,11 +297,19 @@ func handleTool(_ name: String, _ args: [String: Any]) -> (text: String, isError
       return ("daemon unavailable", true)
     }
     guard resp.ok else { return (errText(resp), true) }
-    let arr = (resp.scopes ?? []).map {
-      [
-        "scope": $0.scope, "type": $0.type.rawValue, "sensitive": $0.sensitive,
-        "expired": $0.expired,
-      ] as [String: Any]
+    let arr = (resp.scopes ?? []).map { info -> [String: Any] in
+      var item: [String: Any] = [
+        "scope": info.scope, "type": info.type.rawValue, "sensitive": info.sensitive,
+        "expired": info.expired,
+      ]
+      if let source = info.sourceKind { item["source_kind"] = source }
+      if let interactive = info.mayRequireInteraction {
+        item["may_require_interaction"] = interactive
+      }
+      if let availability = info.availability {
+        item["availability"] = availability.rawValue
+      }
+      return item
     }
     return (jsonString(["scopes": arr]), false)
 
@@ -293,7 +329,9 @@ func handleTool(_ name: String, _ args: [String: Any]) -> (text: String, isError
     }
     req.account = args["account"] as? String
     req.clientLabel = label
-    guard let resp = daemonSend(req, label: label) else { return ("daemon unavailable", true) }
+    guard let resp = daemonSend(req, label: label, cancelled: cancelled) else {
+      return (cancelled() ? "request cancelled" : "daemon unavailable", true)
+    }
     guard resp.ok else { return (errText(resp), true) }
     defer {
       if let grantID = resp.grant?.grantID {
@@ -303,29 +341,23 @@ func handleTool(_ name: String, _ args: [String: Any]) -> (text: String, isError
       }
     }
 
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     var finalArgs = [command[0]]
     if let inj = resp.injectArgs { finalArgs += inj }
     finalArgs += Array(command.dropFirst())
-    proc.arguments = finalArgs
     var env = ProcessInfo.processInfo.environment
     for (k, v) in resp.injectEnv ?? [:] { env[k] = v }
-    proc.environment = env
-
-    let outPipe = Pipe()
-    let errPipe = Pipe()
-    proc.standardOutput = outPipe
-    proc.standardError = errPipe
-    let captured: (stdout: String, stderr: String)
+    let captured: (exitCode: Int32, stdout: String, stderr: String)
     do {
-      captured = try runAndCapture(proc, stdout: outPipe, stderr: errPipe)
+      captured = try runAndCapture(
+        executable: "/usr/bin/env", arguments: finalArgs,
+        environment: env, cancelled: cancelled)
     } catch {
       return ("failed to launch: \(error)", true)
     }
+    if cancelled() { return ("request cancelled", true) }
     let secrets = redactionValues(from: resp)
     let result: [String: Any] = [
-      "exit_code": Int(proc.terminationStatus),
+      "exit_code": Int(captured.exitCode),
       "stdout": redacted(captured.stdout, values: secrets),
       "stderr": redacted(captured.stderr, values: secrets),
       "grant_id": resp.grant?.grantID ?? "",
@@ -340,7 +372,9 @@ func handleTool(_ name: String, _ args: [String: Any]) -> (text: String, isError
     req.ttl = args["ttl"] as? String
     req.account = args["account"] as? String
     req.clientLabel = label
-    guard let resp = daemonSend(req, label: label) else { return ("daemon unavailable", true) }
+    guard let resp = daemonSend(req, label: label, cancelled: cancelled) else {
+      return (cancelled() ? "request cancelled" : "daemon unavailable", true)
+    }
     guard resp.ok else { return (errText(resp), true) }
     guard let sf = resp.stateFile else { return ("no state file returned", true) }
     return (
@@ -373,7 +407,9 @@ func handleTool(_ name: String, _ args: [String: Any]) -> (text: String, isError
     req.account = args["account"] as? String
     req.clientLabel = label
     if let mu = args["max_uses"] as? Int { req.maxUses = mu }
-    guard let resp = daemonSend(req, label: label) else { return ("daemon unavailable", true) }
+    guard let resp = daemonSend(req, label: label, cancelled: cancelled) else {
+      return (cancelled() ? "request cancelled" : "daemon unavailable", true)
+    }
     guard resp.ok else { return (errText(resp), true) }
     var result: [String: Any] = [
       "endpoint": resp.proxyEndpoint ?? "",
@@ -462,8 +498,24 @@ while let line = readLine(strippingNewline: true) {
       continue
     }
     let args = params["arguments"] as? [String: Any] ?? [:]
-    let (text, isError) = handleTool(name, args)
-    respond(id: id, result: ["content": [["type": "text", "text": text]], "isError": isError])
+    let key = requestKey(id)
+    cancellations.begin(key)
+    toolCalls.enter()
+    DispatchQueue.global().async {
+      defer {
+        cancellations.finish(key)
+        toolCalls.leave()
+      }
+      let (text, isError) = handleTool(
+        name, args, cancelled: { cancellations.isCancelled(key) })
+      respond(
+        id: id,
+        result: ["content": [["type": "text", "text": text]], "isError": isError])
+    }
+
+  case "notifications/cancelled", "$/cancelRequest":
+    let cancelledID = params["requestId"] ?? params["id"]
+    cancellations.cancel(requestKey(cancelledID))
 
   case "ping":
     respond(id: id, result: [String: Any]())
@@ -473,3 +525,7 @@ while let line = readLine(strippingNewline: true) {
     if id != nil { respondError(id: id, code: -32601, message: "method not found: \(method)") }
   }
 }
+
+// The integration harness writes a finite JSONL stream. Keep stdout alive until
+// every accepted tool call has emitted its response after stdin reaches EOF.
+toolCalls.wait()

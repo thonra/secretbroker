@@ -38,7 +38,7 @@ OP=$(cat "$PORTFILE"); echo "origin echo on 127.0.0.1:$OP"
 up=0; for _ in $(seq 1 40); do "$BIN/secretbroker" status >/dev/null 2>&1 && { up=1; break; }; pause 0.2; done
 [ "$up" = 1 ] || { echo "!! daemon down"; cat /tmp/sbpx.log; kill "$OPID" "$DPID" 2>/dev/null; exit 1; }
 
-printf 'PROXY-SECRET-42\n' | "$BIN/secretbroker" add --name tok --type token --scope "127.0.0.1:$OP" >/dev/null
+printf 'PROXY-SECRET-42\n' | "$BIN/secretbroker" add --name tok --scope "127.0.0.1:$OP" >/dev/null
 GJSON=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP" --max-uses 5 --json)
 EP=$(echo "$GJSON" | J proxyEndpoint); TOK=$(echo "$GJSON" | J proxyToken)
 echo "grant endpoint=$EP"
@@ -73,7 +73,7 @@ echo "first=$C1 second=$C2"
 echo "PASS"
 
 echo; echo "### TEST 6: path-scoped grant rejects traversal and sibling paths ###"
-printf 'PATH-SECRET\n' | "$BIN/secretbroker" add --name path-tok --type token --scope "127.0.0.1:$OP/reports" >/dev/null
+printf 'PATH-SECRET\n' | "$BIN/secretbroker" add --name path-tok --scope "127.0.0.1:$OP/reports" >/dev/null
 GJSON3=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP/reports" --account path-tok --max-uses 3 --json)
 EP3=$(echo "$GJSON3" | J proxyEndpoint); TOK3=$(echo "$GJSON3" | J proxyToken)
 C1=$(curl -s -o /dev/null -w '%{http_code}' -H "X-SecretBroker-Token: $TOK3" "$EP3/reports/daily")

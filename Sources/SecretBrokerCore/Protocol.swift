@@ -11,10 +11,120 @@ public struct Hello: Codable, Sendable {
   public var op: String = "hello"
   public var contract: String
   public var clientLabel: String?
-  public init(op: String = "hello", contract: String = Contract.version, clientLabel: String?) {
+  public var capabilities: [String]?
+  public init(
+    op: String = "hello", contract: String = Contract.version, clientLabel: String?,
+    capabilities: [String]? = nil
+  ) {
     self.op = op
     self.contract = contract
     self.clientLabel = clientLabel
+    self.capabilities = capabilities
+  }
+}
+
+/// Daemon → approval app: launch the signed CLI helper in a visible terminal.
+public enum ProviderSessionKind: String, Codable, Sendable {
+  case command
+  case external
+}
+
+public struct ProviderLaunchRequest: Codable, Sendable {
+  public var op: String = "provider_launch"
+  public var acquisitionID: String
+  public var challenge: String
+  public var credentialName: String
+  public var summary: String
+  public var deadline: Date
+  public var sessionKind: ProviderSessionKind?
+
+  public init(
+    acquisitionID: String, challenge: String, credentialName: String,
+    summary: String, deadline: Date, sessionKind: ProviderSessionKind? = nil
+  ) {
+    self.acquisitionID = acquisitionID
+    self.challenge = challenge
+    self.credentialName = credentialName
+    self.summary = summary
+    self.deadline = deadline
+    self.sessionKind = sessionKind
+  }
+}
+
+/// Signed CLI helper handshake for the dedicated provider session channel.
+public struct ProviderHello: Codable, Sendable {
+  public var op: String = "hello_provider"
+  public var contract: String = Contract.version
+  public var acquisitionID: String
+  public var challenge: String
+
+  public init(acquisitionID: String, challenge: String) {
+    self.acquisitionID = acquisitionID
+    self.challenge = challenge
+  }
+}
+
+public enum ProviderControlAction: String, Codable, Sendable {
+  case run
+  case cancel
+}
+
+public struct ProviderControl: Codable, Sendable {
+  public var op: String = "provider_control"
+  public var action: ProviderControlAction
+  public var recipe: ProviderSessionRecipe?
+  public var externalRecipe: ExternalProviderSessionRecipe?
+  public var message: String?
+
+  public init(
+    action: ProviderControlAction, recipe: ProviderSessionRecipe? = nil,
+    externalRecipe: ExternalProviderSessionRecipe? = nil, message: String? = nil
+  ) {
+    self.action = action
+    self.recipe = recipe
+    self.externalRecipe = externalRecipe
+    self.message = message
+  }
+
+  public func validate() throws {
+    switch action {
+    case .run:
+      guard (recipe != nil) != (externalRecipe != nil) else {
+        throw SBError(.invalidArgs, "provider run requires exactly one recipe")
+      }
+    case .cancel:
+      guard recipe == nil, externalRecipe == nil else {
+        throw SBError(.invalidArgs, "provider cancellation must not contain a recipe")
+      }
+    }
+  }
+}
+
+public enum ProviderEventState: String, Codable, Sendable {
+  case started
+  case succeeded
+  case failed
+  case cancelled
+  case timedOut = "timed-out"
+}
+
+public struct ProviderEvent: Codable, Sendable {
+  public var op: String = "provider_event"
+  public var acquisitionID: String
+  public var state: ProviderEventState
+  public var value: String?
+  public var exitCode: Int32?
+  public var message: String?
+
+  public init(
+    acquisitionID: String, state: ProviderEventState, value: String? = nil,
+    exitCode: Int32? = nil, message: String? = nil
+  ) {
+    self.acquisitionID = acquisitionID
+    self.state = state
+    self.value = value
+    self.exitCode = exitCode
+    self.message = message
   }
 }
 
@@ -32,7 +142,9 @@ public struct ApprovalRequest: Codable, Sendable {
   public var credentialName: String
   public var allowedGrants: [String]  // subset of ["once","window","session"]
   public var defaultWindowSecs: Int
-  public var kind: String  // "release" (default) or "import"
+  /// Typed approval UI, for example release, import, provider-add,
+  /// external-add, or external-loader-update.
+  public var kind: String
   public var summary: String?  // human-readable detail (e.g. cookie names being imported)
   public init(
     id: String, scope: String, clientLabel: String?, mode: String,
@@ -102,7 +214,7 @@ public struct RPCRequest: Codable, Sendable {
   public var browser: String?
   public var snapshot: Bool?  // import: freeze cookies instead of live re-read
   public var name: String?
-  public var type: String?
+  public var type: String?  // legacy add field; non-cookie values normalize to token
   public var value: String?  // add (dev path)
   public var scopes: [String]?  // add / scope_add / scope_rm: multiple scopes
   public var envNames: [String]?  // add default / exec override: env var name(s) for the token
@@ -116,6 +228,14 @@ public struct RPCRequest: Codable, Sendable {
   public var policyClient: String?
   public var policyMode: String?
   public var window: String?
+  // command-backed credential provisioning and acquisition lifecycle
+  public var commandSource: CommandCredentialSource?
+  public var externalSource: ExternalSecretSource?
+  public var externalLoader: ExternalLoaderDraft?
+  /// Compare-and-swap revision for editing an existing Secret or Loader.
+  public var expectedRevision: String?
+  public var acquisitionID: String?
+  public var acquisitionMessage: String?
 
   public init(op: String) { self.op = op }
 }
@@ -149,6 +269,14 @@ public struct RPCResponse: Codable, Sendable {
 
   // request_scope: the names (never values) of the cookies that were imported.
   public var importedCookies: [String]?
+  public var acquisition: AcquisitionInfo?
+  /// App-only, freshly authenticated External Secret definition used for edit.
+  /// Contains configuration and an exact Loader binding, but never Loader code
+  /// or loaded plaintext.
+  public var externalSource: ExternalSecretSource?
+  public var externalLoader: ExternalLoaderDefinition?
+  public var externalLoaders: [ExternalLoaderMeta]?
+  public var externalRecordRevision: String?
 
   public var message: String?  // human-friendly note for management ops
 

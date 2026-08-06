@@ -64,6 +64,9 @@ Run the integration tests relevant to the change:
 ./test-hardening.sh
 ./test-request-scope.sh
 ./test-protocol.sh
+./test-command-provider.sh
+./test-external-secret.sh
+./test-app-lifecycle.sh
 ```
 
 Lint Swift before finishing:

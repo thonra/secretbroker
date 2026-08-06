@@ -1,22 +1,13 @@
-import Darwin
 import Foundation
 import SecretBrokerCore
 
 enum CLIClient {
   static func send(_ req: RPCRequest, clientLabel: String?) throws -> RPCResponse {
-    let fd = try sbConnectUnix(path: Contract.socketPath)
-    defer { close(fd) }
-
-    guard sbWriteLine(fd, try WireJSON.encoder.encode(Hello(clientLabel: clientLabel))),
-      sbReadLine(fd) != nil,
-      sbWriteLine(fd, try WireJSON.encoder.encode(req))
-    else {
-      throw SBError(.daemonUnavailable, "daemon handshake failed")
-    }
-
-    guard let respData = sbReadLine(fd) else {
-      throw SBError(.daemonUnavailable, "no response from daemon")
-    }
-    return try WireJSON.decoder.decode(RPCResponse.self, from: respData)
+    try BrokerRPCClient.sendResolvingAcquisition(
+      req, clientLabel: clientLabel,
+      progress: { info in
+        let message = info.message ?? info.state.rawValue
+        FileHandle.standardError.write(Data("SecretBroker: \(message)…\n".utf8))
+      })
   }
 }

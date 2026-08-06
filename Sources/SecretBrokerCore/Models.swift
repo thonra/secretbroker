@@ -2,8 +2,30 @@ import Foundation
 
 public enum CredentialType: String, Codable, Sendable {
   case cookieSet = "cookie-set"
+  /// Canonical wire value for any non-cookie secret. Older `api-key` values
+  /// decode here so existing vaults remain readable without preserving a
+  /// behaviorally meaningless distinction in the model.
   case token
-  case apiKey = "api-key"
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let value = try container.decode(String.self)
+    switch value {
+    case Self.cookieSet.rawValue:
+      self = .cookieSet
+    case Self.token.rawValue, "api-key", "secret":
+      self = .token
+    default:
+      throw DecodingError.dataCorruptedError(
+        in: container,
+        debugDescription: "unsupported credential type '\(value)'")
+    }
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
 }
 
 public enum GrantMode: String, Codable, Sendable {
@@ -13,6 +35,375 @@ public enum GrantMode: String, Codable, Sendable {
 public enum PolicyMode: String, Codable, Sendable {
   case eachTime = "each-time"
   case session, window, auto
+}
+
+/// One executable invocation in a command-backed credential recipe. Commands
+/// are stored as argv and never implicitly passed through a shell. A user may
+/// explicitly choose `/bin/zsh -lc ...` when shell behavior is required.
+public struct CommandStep: Codable, Sendable, Equatable {
+  public var executable: String
+  public var arguments: [String]
+  /// Daemon-computed executable hash stored after provider registration.
+  /// Caller-supplied values are ignored while registering a new provider.
+  public var executableSHA256: String?
+
+  public init(
+    executable: String, arguments: [String] = [], executableSHA256: String? = nil
+  ) {
+    self.executable = executable
+    self.arguments = arguments
+    self.executableSHA256 = executableSHA256
+  }
+}
+
+/// A user-owned recipe that obtains a secret on demand.
+///
+/// `capture` is the non-interactive credential command. If it fails,
+/// `interactive` sign-in commands run in a visible Terminal session and
+/// `capture` is tried again. When `parse` is present it receives capture stdout
+/// on stdin and must emit only the final credential. The resulting plaintext is
+/// request-scoped for `exec`, grant-scoped for `proxy`, and is never persisted.
+public struct CommandCredentialSource: Codable, Sendable, Equatable {
+  public var capture: CommandStep
+  public var interactive: [CommandStep]
+  public var parse: CommandStep?
+  public var workingDirectory: String?
+  public var timeoutSeconds: Int
+
+  public init(
+    capture: CommandStep, interactive: [CommandStep] = [],
+    parse: CommandStep? = nil, workingDirectory: String? = nil,
+    timeoutSeconds: Int = 600
+  ) {
+    self.capture = capture
+    self.interactive = interactive
+    self.parse = parse
+    self.workingDirectory = workingDirectory
+    self.timeoutSeconds = timeoutSeconds
+  }
+}
+
+/// User code managed by SecretBroker and materialized into an owner-only
+/// temporary file only while its loader is running.
+public struct ManagedLoaderSource: Codable, Sendable, Equatable {
+  public var language: String
+  public var fileExtension: String
+  public var contents: String
+
+  public init(language: String, fileExtension: String, contents: String) {
+    self.language = language
+    self.fileExtension = fileExtension
+    self.contents = contents
+  }
+}
+
+/// A non-executable file whose content is part of an approved loader, such as
+/// a script, JAR, or explicit classpath artifact. The daemon computes and stores
+/// the hash while registering the source; caller-supplied hashes are ignored.
+public struct ExternalArtifactBinding: Codable, Sendable, Equatable {
+  public var path: String
+  public var sha256: String?
+
+  public init(path: String, sha256: String? = nil) {
+    self.path = path
+    self.sha256 = sha256
+  }
+}
+
+/// A language-neutral loader invocation. Language choices in the App are only
+/// presets that populate this process model. `{source}` is replaced with the
+/// temporary managed-source path immediately before launch.
+public struct ExternalLoaderProgram: Codable, Sendable, Equatable {
+  public var command: CommandStep
+  public var managedSource: ManagedLoaderSource?
+  public var artifacts: [ExternalArtifactBinding]
+  public var workingDirectory: String?
+  public var timeoutSeconds: Int
+
+  public init(
+    command: CommandStep, managedSource: ManagedLoaderSource? = nil,
+    artifacts: [ExternalArtifactBinding] = [], workingDirectory: String? = nil,
+    timeoutSeconds: Int = 60
+  ) {
+    self.command = command
+    self.managedSource = managedSource
+    self.artifacts = artifacts
+    self.workingDirectory = workingDirectory
+    self.timeoutSeconds = timeoutSeconds
+  }
+}
+
+/// A reusable, user-approved loader definition. The revision changes whenever
+/// executable code, bound artifacts, or the default parse step changes.
+public struct ExternalLoaderDraft: Codable, Sendable, Equatable {
+  public var name: String
+  public var program: ExternalLoaderProgram
+  public var defaultParse: CommandStep?
+
+  public init(
+    name: String, program: ExternalLoaderProgram, defaultParse: CommandStep? = nil
+  ) {
+    self.name = name
+    self.program = program
+    self.defaultParse = defaultParse
+  }
+}
+
+/// Daemon-owned persisted form of an approved Loader draft.
+public struct ExternalLoaderDefinition: Codable, Sendable, Equatable {
+  public var id: String
+  public var revision: String
+  public var name: String
+  public var program: ExternalLoaderProgram
+  public var defaultParse: CommandStep?
+  public var createdAt: Date
+  public var updatedAt: Date
+
+  public init(
+    id: String, revision: String, name: String,
+    program: ExternalLoaderProgram, defaultParse: CommandStep? = nil,
+    createdAt: Date, updatedAt: Date
+  ) {
+    self.id = id
+    self.revision = revision
+    self.name = name
+    self.program = program
+    self.defaultParse = defaultParse
+    self.createdAt = createdAt
+    self.updatedAt = updatedAt
+  }
+}
+
+/// Exact loader revision approved for an External Secret. Resolution fails
+/// closed instead of silently following a newer loader revision.
+public struct ExternalLoaderBinding: Codable, Sendable, Equatable {
+  public var loaderID: String
+  public var approvedRevision: String
+
+  public init(loaderID: String, approvedRevision: String) {
+    self.loaderID = loaderID
+    self.approvedRevision = approvedRevision
+  }
+}
+
+public enum ExternalParseMode: String, Codable, Sendable {
+  case loaderDefault = "loader-default"
+  case none
+  case custom
+}
+
+/// Non-secret loader metadata exposed to the management App. Executable code
+/// and parse definitions are returned only by the authenticated get operation.
+public struct ExternalLoaderMeta: Codable, Sendable, Equatable {
+  public var id: String
+  public var revision: String
+  public var name: String
+  public var createdAt: Date
+  public var updatedAt: Date
+  public var dependentCount: Int
+
+  public init(from loader: ExternalLoaderDefinition, dependentCount: Int) {
+    self.id = loader.id
+    self.revision = loader.revision
+    self.name = loader.name
+    self.createdAt = loader.createdAt
+    self.updatedAt = loader.updatedAt
+    self.dependentCount = dependentCount
+  }
+}
+
+public struct ExternalRefreshPolicy: Codable, Sendable, Equatable {
+  public var loadOnStart: Bool
+  public var loadOnDemand: Bool
+  public var intervalSeconds: Int?
+  public var maxStalenessSeconds: Int
+
+  public init(
+    loadOnStart: Bool = true, loadOnDemand: Bool = true,
+    intervalSeconds: Int? = nil, maxStalenessSeconds: Int = 0
+  ) {
+    self.loadOnStart = loadOnStart
+    self.loadOnDemand = loadOnDemand
+    self.intervalSeconds = intervalSeconds
+    self.maxStalenessSeconds = maxStalenessSeconds
+  }
+}
+
+/// Persisted definition for a long-lived secret whose source of truth remains
+/// outside SecretBroker. Only this configuration is stored; loaded plaintext is
+/// owned by the daemon's in-memory ExternalSecretManager.
+public struct ExternalSecretSource: Codable, Sendable, Equatable {
+  public var provider: String
+  public var reference: String
+  public var configuration: [String: String]
+  public var loader: ExternalLoaderBinding
+  public var parseMode: ExternalParseMode
+  /// Present only when `parseMode` is `custom`.
+  public var parse: CommandStep?
+  public var refresh: ExternalRefreshPolicy
+
+  public init(
+    provider: String, reference: String, configuration: [String: String] = [:],
+    loader: ExternalLoaderBinding,
+    parseMode: ExternalParseMode = .loaderDefault, parse: CommandStep? = nil,
+    refresh: ExternalRefreshPolicy = ExternalRefreshPolicy()
+  ) {
+    self.provider = provider
+    self.reference = reference
+    self.configuration = configuration
+    self.loader = loader
+    self.parseMode = parseMode
+    self.parse = parse
+    self.refresh = refresh
+  }
+}
+
+/// Encrypted-at-rest configuration record kept in the separate external-source
+/// registry. It deliberately has no field capable of storing loaded plaintext.
+public struct ExternalSecretRecord: Codable, Sendable, Equatable {
+  public var id: String
+  public var revision: String
+  public var name: String
+  public var scopes: [String]
+  public var createdAt: Date
+  public var lastUsedAt: Date?
+  public var injectEnv: [String]?
+  public var injectHeader: String?
+  public var source: ExternalSecretSource
+
+  public init(
+    id: String, revision: String, name: String, scopes: [String],
+    createdAt: Date, lastUsedAt: Date? = nil, injectEnv: [String]? = nil,
+    injectHeader: String? = nil, source: ExternalSecretSource
+  ) {
+    self.id = id
+    self.revision = revision
+    self.name = name
+    self.scopes = scopes
+    self.createdAt = createdAt
+    self.lastUsedAt = lastUsedAt
+    self.injectEnv = injectEnv
+    self.injectHeader = injectHeader
+    self.source = source
+  }
+}
+
+public enum ExternalSecretState: String, Codable, Sendable {
+  case notLoaded = "not-loaded"
+  case loading
+  case ready
+  case stale
+  case authenticationRequired = "authentication-required"
+  case unavailable
+}
+
+/// Non-secret runtime state exposed to the App and discovery clients.
+public struct ExternalSecretRuntimeInfo: Codable, Sendable {
+  public var state: ExternalSecretState
+  public var lastAttemptAt: Date?
+  public var lastRefreshedAt: Date?
+  public var nextRefreshAt: Date?
+  public var staleUntil: Date?
+  public var message: String?
+
+  public init(
+    state: ExternalSecretState, lastAttemptAt: Date? = nil,
+    lastRefreshedAt: Date? = nil, nextRefreshAt: Date? = nil,
+    staleUntil: Date? = nil, message: String? = nil
+  ) {
+    self.state = state
+    self.lastAttemptAt = lastAttemptAt
+    self.lastRefreshedAt = lastRefreshedAt
+    self.nextRefreshAt = nextRefreshAt
+    self.staleUntil = staleUntil
+    self.message = message
+  }
+}
+
+/// A command step after the daemon has resolved the executable to a canonical
+/// absolute path and bound it to its current content hash.
+public struct ResolvedCommandStep: Codable, Sendable, Equatable {
+  public var executable: String
+  public var arguments: [String]
+  public var executableSHA256: String
+
+  public init(executable: String, arguments: [String], executableSHA256: String) {
+    self.executable = executable
+    self.arguments = arguments
+    self.executableSHA256 = executableSHA256
+  }
+}
+
+public struct ResolvedExternalArtifact: Codable, Sendable, Equatable {
+  public var path: String
+  public var sha256: String
+
+  public init(path: String, sha256: String) {
+    self.path = path
+    self.sha256 = sha256
+  }
+}
+
+public struct ResolvedExternalLoaderProgram: Codable, Sendable, Equatable {
+  public var command: ResolvedCommandStep
+  public var managedSource: ManagedLoaderSource?
+  public var managedSourceSHA256: String?
+  public var artifacts: [ResolvedExternalArtifact]
+  public var workingDirectory: String?
+  public var timeoutSeconds: Int
+
+  public init(
+    command: ResolvedCommandStep, managedSource: ManagedLoaderSource? = nil,
+    managedSourceSHA256: String? = nil,
+    artifacts: [ResolvedExternalArtifact] = [], workingDirectory: String? = nil,
+    timeoutSeconds: Int
+  ) {
+    self.command = command
+    self.managedSource = managedSource
+    self.managedSourceSHA256 = managedSourceSHA256
+    self.artifacts = artifacts
+    self.workingDirectory = workingDirectory
+    self.timeoutSeconds = timeoutSeconds
+  }
+}
+
+public struct ExternalProviderSessionRecipe: Codable, Sendable {
+  public var acquisitionID: String
+  public var program: ResolvedExternalLoaderProgram
+  public var environment: [String: String]
+  public var deadline: Date
+
+  public init(
+    acquisitionID: String, program: ResolvedExternalLoaderProgram,
+    environment: [String: String], deadline: Date
+  ) {
+    self.acquisitionID = acquisitionID
+    self.program = program
+    self.environment = environment
+    self.deadline = deadline
+  }
+}
+
+public struct ProviderSessionRecipe: Codable, Sendable {
+  public var acquisitionID: String
+  public var interactive: [ResolvedCommandStep]
+  public var capture: ResolvedCommandStep
+  public var parse: ResolvedCommandStep?
+  public var workingDirectory: String?
+  public var deadline: Date
+
+  public init(
+    acquisitionID: String, interactive: [ResolvedCommandStep],
+    capture: ResolvedCommandStep, parse: ResolvedCommandStep? = nil,
+    workingDirectory: String?, deadline: Date
+  ) {
+    self.acquisitionID = acquisitionID
+    self.interactive = interactive
+    self.capture = capture
+    self.parse = parse
+    self.workingDirectory = workingDirectory
+    self.deadline = deadline
+  }
 }
 
 /// A live browser cookie source: instead of snapshotting cookies at import time,
@@ -74,13 +465,16 @@ public struct CredentialSet: Codable, Sendable {
   /// When set, this is a live browser source: `cookies` is ignored and fresh
   /// cookies are read from the browser at request time.
   public var live: LiveCookieSource?
-  /// Env var names to inject the token as in `exec` (e.g. ["OPENAI_API_KEY"],
+  /// Env var names to inject the secret as in `exec` (e.g. ["OPENAI_API_KEY"],
   /// or several if different tools read different names). The generic
   /// `SECRETBROKER_TOKEN` is always set in addition.
   public var injectEnv: [String]?
-  /// Header name to inject the token under in the proxy. nil → `Authorization:
-  /// Bearer <token>`; set (e.g. "X-API-Key") → `<name>: <token>` (raw, no Bearer).
+  /// Header name to inject the secret under in the proxy. nil → `Authorization:
+  /// Bearer <secret>`; set (e.g. "X-API-Key") → `<name>: <secret>` (raw, no Bearer).
   public var injectHeader: String?
+  /// Optional on-demand secret source. Kept optional so existing encrypted vault
+  /// blobs remain backward compatible.
+  public var commandSource: CommandCredentialSource?
 
   public init(
     id: String, name: String, type: CredentialType, scopes: [String],
@@ -88,7 +482,8 @@ public struct CredentialSet: Codable, Sendable {
     expiresAt: Date? = nil, lastUsedAt: Date? = nil,
     cookies: [Cookie] = [], tokenValue: String? = nil,
     live: LiveCookieSource? = nil,
-    injectEnv: [String]? = nil, injectHeader: String? = nil
+    injectEnv: [String]? = nil, injectHeader: String? = nil,
+    commandSource: CommandCredentialSource? = nil
   ) {
     self.id = id
     self.name = name
@@ -104,9 +499,11 @@ public struct CredentialSet: Codable, Sendable {
     self.live = live
     self.injectEnv = injectEnv
     self.injectHeader = injectHeader
+    self.commandSource = commandSource
   }
 
   public var maskedPreview: String {
+    if commandSource != nil { return "⌘ On demand" }
     if let live { return "🔄 Live \(live.browser):\(live.profile)" }
     switch type {
     case .cookieSet:
@@ -115,7 +512,7 @@ public struct CredentialSet: Codable, Sendable {
       let tail = String((first?.value ?? "").suffix(4))
       let extra = max(0, cookies.count - 1)
       return "\(name)=••••\(tail)" + (extra > 0 ? " (+\(extra) cookies)" : "")
-    case .token, .apiKey:
+    case .token:
       let tail = String((tokenValue ?? "").suffix(4))
       return "••••\(tail)"
     }
@@ -137,6 +534,11 @@ public struct CredentialMeta: Codable, Sendable {
   public var live: Bool
   public var injectEnv: [String]?
   public var injectHeader: String?
+  public var commandProvider: Bool?
+  public var mayRequireInteraction: Bool?
+  public var sourceKind: String?
+  public var externalSecret: Bool?
+  public var externalRuntime: ExternalSecretRuntimeInfo?
 
   public init(from cs: CredentialSet) {
     id = cs.id
@@ -152,6 +554,43 @@ public struct CredentialMeta: Codable, Sendable {
     live = cs.live != nil
     injectEnv = cs.injectEnv
     injectHeader = cs.injectHeader
+    commandProvider = cs.commandSource != nil
+    mayRequireInteraction = cs.commandSource.map { !$0.interactive.isEmpty }
+    sourceKind = cs.commandSource != nil ? "on-demand" : (cs.live != nil ? "browser" : "local")
+    externalSecret = false
+    externalRuntime = nil
+  }
+
+  public init(from external: ExternalSecretRecord, runtime: ExternalSecretRuntimeInfo) {
+    id = external.id
+    name = external.name
+    type = .token
+    scopes = external.scopes
+    source = external.source.provider
+    sensitive = true
+    createdAt = external.createdAt
+    expiresAt = nil
+    lastUsedAt = external.lastUsedAt
+    maskedPreview = Self.externalPreview(runtime.state)
+    live = false
+    injectEnv = external.injectEnv
+    injectHeader = external.injectHeader
+    commandProvider = false
+    mayRequireInteraction = true
+    sourceKind = "external"
+    externalSecret = true
+    externalRuntime = runtime
+  }
+
+  private static func externalPreview(_ state: ExternalSecretState) -> String {
+    switch state {
+    case .notLoaded: return "Not loaded"
+    case .loading: return "Loading…"
+    case .ready: return "Ready"
+    case .stale: return "Stale"
+    case .authenticationRequired: return "Authentication required"
+    case .unavailable: return "Unavailable"
+    }
   }
 }
 
@@ -185,11 +624,65 @@ public struct ScopeInfo: Codable, Sendable {
   public var type: CredentialType
   public var sensitive: Bool
   public var expired: Bool
-  public init(scope: String, type: CredentialType, sensitive: Bool, expired: Bool) {
+  public var sourceKind: String?
+  public var mayRequireInteraction: Bool?
+  public var availability: ExternalSecretState?
+  public init(
+    scope: String, type: CredentialType, sensitive: Bool, expired: Bool,
+    sourceKind: String? = nil, mayRequireInteraction: Bool? = nil,
+    availability: ExternalSecretState? = nil
+  ) {
     self.scope = scope
     self.type = type
     self.sensitive = sensitive
     self.expired = expired
+    self.sourceKind = sourceKind
+    self.mayRequireInteraction = mayRequireInteraction
+    self.availability = availability
+  }
+}
+
+public enum AcquisitionState: String, Codable, Sendable {
+  case capturing
+  case awaitingTerminal = "awaiting-terminal"
+  case interactive
+  case ready
+  case failed
+  case cancelled
+  case timedOut = "timed-out"
+
+  public var isTerminal: Bool {
+    switch self {
+    case .ready, .failed, .cancelled, .timedOut: return true
+    default: return false
+    }
+  }
+}
+
+/// Public, non-secret view of an on-demand credential acquisition.
+public struct AcquisitionInfo: Codable, Sendable {
+  public var id: String
+  public var state: AcquisitionState
+  public var credentialName: String
+  public var mayRequireInteraction: Bool
+  public var createdAt: Date
+  public var deadline: Date
+  public var message: String?
+  public var sourceKind: String?
+
+  public init(
+    id: String, state: AcquisitionState, credentialName: String,
+    mayRequireInteraction: Bool, createdAt: Date, deadline: Date,
+    message: String? = nil, sourceKind: String? = nil
+  ) {
+    self.id = id
+    self.state = state
+    self.credentialName = credentialName
+    self.mayRequireInteraction = mayRequireInteraction
+    self.createdAt = createdAt
+    self.deadline = deadline
+    self.message = message
+    self.sourceKind = sourceKind
   }
 }
 
@@ -208,6 +701,13 @@ public struct StateFileResult: Codable, Sendable {
   }
 }
 
+public enum ClientRole: String, Codable, Sendable {
+  case app
+  case cli
+  case mcp
+  case other
+}
+
 public struct ClientIdentity: Codable, Sendable {
   public var declaredLabel: String?
   public var uid: Int
@@ -221,11 +721,18 @@ public struct ClientIdentity: Codable, Sendable {
   /// caller's hello payload.
   public var codeIdentifier: String?
   public var sessionID: String?
+  /// Role derived from the daemon-validated code identity, never from hello.
+  public var role: ClientRole?
+  /// Optional protocol features declared by the client during the handshake.
+  /// The daemon uses this to avoid returning asynchronous responses to older
+  /// clients that do not know how to complete them.
+  public var capabilities: [String]?
 
   public init(
     declaredLabel: String?, uid: Int, pid: Int,
     exePath: String, codeSignature: String, trusted: Bool? = nil,
-    codeIdentifier: String? = nil, sessionID: String?
+    codeIdentifier: String? = nil, sessionID: String?, role: ClientRole? = nil,
+    capabilities: [String]? = nil
   ) {
     self.declaredLabel = declaredLabel
     self.uid = uid
@@ -235,6 +742,8 @@ public struct ClientIdentity: Codable, Sendable {
     self.trusted = trusted
     self.codeIdentifier = codeIdentifier
     self.sessionID = sessionID
+    self.role = role
+    self.capabilities = capabilities
   }
 }
 
@@ -302,14 +811,16 @@ public struct StatusInfo: Codable, Sendable {
   public var vaultState: String
   public var credentialCount: Int
   public var activeGrants: Int
+  public var activeAcquisitions: Int?
   public init(
     server: String, contract: String, vaultState: String,
-    credentialCount: Int, activeGrants: Int
+    credentialCount: Int, activeGrants: Int, activeAcquisitions: Int? = nil
   ) {
     self.server = server
     self.contract = contract
     self.vaultState = vaultState
     self.credentialCount = credentialCount
     self.activeGrants = activeGrants
+    self.activeAcquisitions = activeAcquisitions
   }
 }

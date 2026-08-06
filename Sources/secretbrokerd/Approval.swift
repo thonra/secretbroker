@@ -36,14 +36,22 @@ final class Approval {
     self.timeoutSecs = timeoutSecs
   }
 
+  var commandProviderUIAvailable: Bool { registry.supportsCommandProviders }
+  var externalSecretUIAvailable: Bool {
+    registry.supportsExternalSecrets && registry.supportsExternalLoaderLibrary
+  }
+  var externalLoaderLibraryUIAvailable: Bool { registry.supportsExternalLoaderLibrary }
+
   func decide(
     scopeDisplay: String, label: String, identityKey: String, identityDisplay: String,
     mode: PolicyMode, requestMode: String, sensitive: Bool, credentialName: String,
     credentialFingerprint: String,
-    policyWindowSecs: Int, requestSummary: String, reason: String
+    policyWindowSecs: Int, requestSummary: String, reason: String,
+    allowReusable: Bool = true, requireApp: Bool = false
   ) throws -> Decision {
     // Sensitive credentials can never run under `auto` (contract §8).
-    let effective: PolicyMode = (sensitive && mode == .auto) ? .eachTime : mode
+    let effective: PolicyMode =
+      !allowReusable || (sensitive && mode == .auto) ? .eachTime : mode
     let key =
       "\(scopeDisplay)|\(identityKey)|\(requestMode)|\(credentialName)"
       + "|\(credentialFingerprint)|\(requestSummary)"
@@ -62,16 +70,21 @@ final class Approval {
 
     // Delegate to the app if one is connected.
     if let approver = registry.active() {
+      if requireApp && !approver.supportsCommandProviders {
+        throw SBError(
+          .policyForbidden,
+          "command providers require an updated SecretBroker app to display the recipe")
+      }
       let req = ApprovalRequest(
         id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label,
         mode: requestMode, sensitive: sensitive,
         credentialName: credentialName,
-        allowedGrants: ["once", "window", "session"],
+        allowedGrants: allowReusable ? ["once", "window", "session"] : ["once"],
         defaultWindowSecs: policyWindowSecs,
         summary: requestSummary, clientIdentity: identityDisplay)
       guard let dec = approver.ask(req, timeoutSecs: timeoutSecs) else { return .timeout }
       guard dec.approved else { return .denied }
-      switch dec.grantScope {
+      switch allowReusable ? dec.grantScope : "once" {
       case "session":
         setWindow(key, .session)
         return .approved("session")
@@ -82,6 +95,12 @@ final class Approval {
       default:
         return .approved("each-time")
       }
+    }
+
+    if requireApp {
+      throw SBError(
+        .policyForbidden,
+        "command providers require the SecretBroker app to display the approved recipe")
     }
 
     // Headless fallback: daemon-side Touch ID.
@@ -106,14 +125,53 @@ final class Approval {
   ) throws
     -> Decision
   {
+    try decideProvisioning(
+      scopeDisplay: scopeDisplay, label: label, identityDisplay: identityDisplay,
+      mode: "import", credentialName: scopeDisplay, kind: "import",
+      summary: summary, reason: reason)
+  }
+
+  /// High-risk provisioning changes and command tests always use a fresh,
+  /// explicitly typed approval. Command providers require the capable app so
+  /// the complete recipe is visible; they never fall back to a generic
+  /// headless biometric prompt.
+  func decideProvisioning(
+    scopeDisplay: String, label: String, identityDisplay: String,
+    mode: String, credentialName: String, kind: String,
+    summary: String, reason: String
+  ) throws -> Decision {
     if let approver = registry.active() {
+      if (kind == "provider-add" || kind == "provider-test")
+        && !approver.supportsCommandProviders
+      {
+        throw SBError(
+          .policyForbidden,
+          "command providers require an updated SecretBroker app to review the recipe")
+      }
+      if kind.hasPrefix("external-") && !kind.hasPrefix("external-loader-")
+        && !approver.supportsExternalSecrets
+      {
+        throw SBError(
+          .policyForbidden,
+          "external secrets require an updated SecretBroker app to review the loader")
+      }
+      if kind.hasPrefix("external-loader-") && !approver.supportsExternalLoaderLibrary {
+        throw SBError(
+          .policyForbidden,
+          "external loaders require an updated SecretBroker app to review the definition")
+      }
       let req = ApprovalRequest(
         id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label,
-        mode: "import", sensitive: true, credentialName: scopeDisplay,
+        mode: mode, sensitive: true, credentialName: credentialName,
         allowedGrants: ["once"], defaultWindowSecs: 0,
-        kind: "import", summary: summary, clientIdentity: identityDisplay)
+        kind: kind, summary: summary, clientIdentity: identityDisplay)
       guard let dec = approver.ask(req, timeoutSecs: timeoutSecs) else { return .timeout }
-      return dec.approved ? .approved("import") : .denied
+      return dec.approved ? .approved(kind) : .denied
+    }
+    guard kind == "import" else {
+      throw SBError(
+        .policyForbidden,
+        "this operation requires an updated SecretBroker app to review executable code")
     }
     return (try Biometry.authenticate(reason: reason)) ? .approved("import") : .denied
   }

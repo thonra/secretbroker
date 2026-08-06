@@ -1,6 +1,7 @@
 .build/
 .build-manual*/
 dist/
+.codex/
 .swiftpm/
 *.swiftmodule
 *.dylib

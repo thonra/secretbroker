@@ -8,12 +8,20 @@ import SecretBrokerCore
 final class Approver {
   private let fd: Int32
   private let lock = NSLock()
+  private let writeLock = NSLock()
   private var waiters: [String: DispatchSemaphore] = [:]
   private var results: [String: ApprovalDecision] = [:]
   private(set) var alive = true
+  let supportsCommandProviders: Bool
+  let supportsExternalSecrets: Bool
+  let supportsExternalLoaderLibrary: Bool
 
-  init(fd: Int32) {
+  init(fd: Int32, capabilities: [String]) {
     self.fd = fd
+    self.supportsCommandProviders = capabilities.contains(Contract.commandProviderCapability)
+    self.supportsExternalSecrets = capabilities.contains(Contract.externalSecretCapability)
+    self.supportsExternalLoaderLibrary = capabilities.contains(
+      Contract.externalLoaderLibraryCapability)
     Thread.detachNewThread { [weak self] in self?.readLoop() }
   }
 
@@ -26,7 +34,7 @@ final class Approver {
     waiters[req.id] = sem
     lock.unlock()
 
-    guard let data = try? WireJSON.encoder.encode(req), sbWriteLine(fd, data) else {
+    guard let data = try? WireJSON.encoder.encode(req), write(data) else {
       lock.lock()
       waiters[req.id] = nil
       lock.unlock()
@@ -39,6 +47,24 @@ final class Approver {
     waiters[req.id] = nil
     if outcome == .timedOut { return nil }
     return results.removeValue(forKey: req.id)
+  }
+
+  /// Push a provider launch request. Completion arrives through the dedicated
+  /// signed CLI helper channel rather than the approval connection.
+  func launchProvider(_ request: ProviderLaunchRequest) -> Bool {
+    let supported =
+      request.sessionKind == .external
+      ? supportsExternalSecrets : supportsCommandProviders
+    guard alive, supported,
+      let data = try? WireJSON.encoder.encode(request)
+    else { return false }
+    return write(data)
+  }
+
+  private func write(_ data: Data) -> Bool {
+    writeLock.lock()
+    defer { writeLock.unlock() }
+    return sbWriteLine(fd, data)
   }
 
   private func readLoop() {
@@ -82,5 +108,21 @@ final class ApproverRegistry {
     defer { lock.unlock() }
     if let c = current, !c.alive { current = nil }
     return current
+  }
+
+  func launchProvider(_ request: ProviderLaunchRequest) -> Bool {
+    active()?.launchProvider(request) ?? false
+  }
+
+  var supportsCommandProviders: Bool {
+    active()?.supportsCommandProviders == true
+  }
+
+  var supportsExternalSecrets: Bool {
+    active()?.supportsExternalSecrets == true
+  }
+
+  var supportsExternalLoaderLibrary: Bool {
+    active()?.supportsExternalLoaderLibrary == true
   }
 }

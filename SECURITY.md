@@ -45,9 +45,92 @@ SecretBroker does not defend against:
 
 - malware or an attacker already running as the same user;
 - an approved child process that prints, transforms, uploads, or otherwise exfiltrates a credential;
+- a user-configured command provider or process it launches that reads, prints, transforms, uploads, or otherwise exfiltrates a generated credential;
+- a user-configured External Loader, Parse command, interpreter, JVM, or
+  child process that reads or exfiltrates a remote or cached credential;
 - a same-user process that reads an active state file;
 - compromise of the browser profile, login Keychain, daemon process, or signing identity;
 - deletion or wholesale replacement of the audit log by a process with filesystem access.
+
+Command-provider recipes are user-approved code that runs with the current
+macOS user's permissions. When Parse is configured, SecretBroker pipes at most
+64 KiB of plaintext Credential stdout into the approved Parse command. It does
+not create an intermediate file. The daemon runs the first Credential → Parse
+attempt in child processes and receives the final plaintext directly. If the
+flow needs Sign-in commands, the signed CLI helper reruns Credential → Parse
+after Sign-in and sends the final plaintext to the daemon over its authenticated
+provider connection. Neither path returns the value through MCP.
+
+An `exec` value lasts for one request. A proxy value remains in broker memory
+until release, expiry, use exhaustion, or panic. **Test Command** follows the
+same acquisition path, but the daemon validates and discards the candidate
+before returning a non-secret result. The short-lived Terminal launcher and
+session challenge are bearer capabilities. They contain an acquisition
+capability and non-secret broker routing paths, but no recipe or credential.
+
+Provider registration and use fail closed unless a trusted app advertises
+`command-provider-v1`. Before fresh one-time authentication, the app displays
+the canonical executable paths, arguments, and daemon-computed hashes, including
+the optional Parse command. Test Command uses the same review and authentication
+boundary. Expanding a provider's scope repeats this approval; removing a scope
+only narrows access.
+
+External Loaders are reusable user-approved code. SecretBroker executes them
+out of process as the current macOS user; it does not embed a shell, Python
+runtime, JVM, provider SDK, or third-party plugin in the daemon. The Loader and
+Parse commands can access the user's files, network, environment, and remote
+secret. Language presets change argv only and provide no sandbox.
+
+The daemon binds a recognized interpreter's primary script or JAR even when the
+App form did not list it manually. Additional modules, classpath entries, and
+other executable inputs must be listed as bound artifacts when their integrity
+needs to be part of the approval. Hash or ownership changes fail before load.
+
+The encrypted schema-v2 `external-secrets.enc` registry stores reusable Loader
+definitions beside External Secret references, refresh policies, and exact
+Loader revision bindings. It has no loaded-value field. A Loader revision
+mismatch or missing definition fails closed. The loaded plaintext exists as a Swift `String` in
+daemon memory, may flow through Loader/Parse pipes, and enters an approved child
+or proxy grant. Clearing the cache releases those objects but cannot guarantee
+that every historical memory copy has been overwritten.
+
+Startup and scheduled loads are non-interactive and never open Terminal. Exit
+20 marks the source as requiring authentication; only a user-visible foreground
+load may run the approved `authenticate` operation in Terminal. Exit 21 and
+timeouts may use an explicitly configured stale window. Not found, access
+denied, authentication required, invalid output, hash mismatch, and permission
+failure reject stale data.
+
+Manual refresh does not turn a retained stale value into a success result, and
+provisioning rechecks freshness before delivering a completed acquisition.
+When the app-owned daemon exits, it allows cancellation's TERM-to-KILL escalation
+to finish for both command-provider and External Secret child processes.
+
+The daemon binds cached values and in-flight work to a random configuration
+revision. Update, delete, panic, and app exit cancel loads and clear cached
+values. Update and delete also revoke active grants for that credential. A late
+result from an old revision cannot replace the new cache. Reveal, Copy, and raw
+output never trigger a remote load; they can expose only an already cached value
+after the existing authentication and raw-output gates.
+
+Updating a shared Loader requires a fresh App approval that names every
+dependent External Secret and scope. The daemon clears each dependent's cache,
+cancels its loads, and revokes its grants before atomically advancing the Loader
+and Secret revisions. It blocks Loader deletion while dependents exist. Schema
+v1 migration creates one Loader per legacy Secret and never infers sharing from
+matching code. Older daemons reject schema v2; restoring a schema-v1 backup is
+required for downgrade.
+
+The installed daemon is owned by the menu-bar app rather than an independent
+KeepAlive LaunchAgent. A private stdin pipe is its lifetime capability. When the
+app quits or crashes, EOF causes the daemon to cancel active command
+acquisitions, clear proxy grants, shred temporary material, and exit. This makes
+CLI/MCP availability intentionally match the visible App lifecycle. Standalone
+daemon execution remains an explicit advanced/test mode and does not gain this
+binding automatically. While the app remains alive, it restarts an unexpectedly
+exited daemon. The replacement daemon starts without the previous process's
+in-memory grants, command-provider values, or External Secret cache and shreds leftover temporary material before
+accepting requests.
 
 ## Sensitive configuration
 

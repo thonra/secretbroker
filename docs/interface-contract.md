@@ -23,6 +23,9 @@ This document describes the implemented protocol. It does not claim that a reque
 | Setting | Default | Purpose |
 |---|---|---|
 | `SECRETBROKER_SOCK` | `~/Library/Application Support/SecretBroker/secretbrokerd.sock` | Owner-only Unix socket |
+| `SECRETBROKER_CLI` | Installed support-directory `secretbroker` binary | Signed helper opened for an interactive provider session |
+| `SECRETBROKER_ACQUISITION_TIMEOUT` | 600 seconds | Overall provider deadline; range 30–3,600 seconds |
+| `SECRETBROKER_CAPTURE_TIMEOUT` | 30 seconds | Deadline for each Credential → Parse attempt, before and after Sign-in; range 1–300 seconds |
 | Proxy port | Dynamic loopback port | Returned by `grant` |
 | MCP transport | Standard input/output | Newline-delimited JSON-RPC |
 
@@ -75,9 +78,22 @@ Listing operations return metadata, not stored values:
   "expiresAt": null,
   "lastUsedAt": null,
   "maskedPreview": "session=••••a1b2 (+7 cookies)",
-  "live": true
+  "live": true,
+  "commandProvider": false,
+  "mayRequireInteraction": null
 }
 ```
+
+The contract reports `type: "cookie-set"` for cookies and `type: "token"` for
+every Secret. The App and human-readable CLI output display **Cookies** and
+**Secret** instead of these compatibility wire values.
+
+External rows also set `sourceKind: "external"`, `externalSecret: true`, and an
+`externalRuntime` object. Runtime state is one of `not-loaded`, `loading`,
+`ready`, `stale`, `authentication-required`, or `unavailable`. It may include
+last-attempt, last-refresh, next-refresh, and stale-until timestamps plus a
+non-secret message. Listings never include the provider reference,
+configuration, loader definition, or cached value.
 
 ### Grant
 
@@ -105,7 +121,12 @@ Listing operations return metadata, not stored values:
   "codeSignature": "team:TEAMID;id:com.secretbroker.mcp;cdhash:...",
   "trusted": true,
   "codeIdentifier": "com.secretbroker.mcp",
-  "sessionID": "audit-token-fingerprint"
+  "sessionID": "audit-token-fingerprint",
+  "role": "mcp",
+  "capabilities": [
+    "command-provider-v1",
+    "external-secret-v1"
+  ]
 }
 ```
 
@@ -114,6 +135,10 @@ token from the connected Unix socket, resolves the dynamic code from that token,
 and checks an Apple-anchored requirement containing the configured Team ID and
 one of the fixed SecretBroker identifiers. PID is reported for attribution but is
 not the authentication handle.
+
+The management App also advertises `external-loader-library-v1`. CLI and MCP
+clients omit it because they can use External Secrets but cannot manage Loader
+definitions.
 
 ### Error
 
@@ -133,7 +158,7 @@ Request clients create one connection per operation.
 Client handshake:
 
 ```json
-{"op":"hello","contract":"0.1","clientLabel":"github-agent"}
+{"op":"hello","contract":"0.1","clientLabel":"github-agent","capabilities":["command-provider-v1"]}
 ```
 
 Server handshake:
@@ -144,8 +169,13 @@ Server handshake:
 
 The client then sends one `RPCRequest` JSON line and receives one `RPCResponse` JSON line.
 
-The daemon rejects a mismatched `hello.contract`. The approval app uses
-`op: "hello_approver"` and keeps the connection open.
+The daemon rejects a mismatched `hello.contract`. A command-backed credential
+also requires the client to advertise `command-provider-v1`; this prevents an
+older client from receiving an asynchronous response it cannot complete. The
+approval app uses `op: "hello_approver"`, keeps the connection open, and must
+explicitly advertise `command-provider-v1` before the daemon permits provider
+registration or use. An older app is rejected instead of receiving an unknown
+`provider_launch` frame.
 `SECRETBROKER_APPROVER_ID` is required in release operation and contains the
 10-character Apple Developer Team ID. The approver must satisfy that Team ID
 plus identifier `com.secretbroker.app`; request clients must satisfy the same Team
@@ -180,11 +210,20 @@ The CLI writes human errors to standard error or JSON with `--json`. MCP tool ca
 
 Policy precedence:
 
-1. exact scope and exact verified code identifier;
-2. exact scope and `*`;
+1. exact normalized host and exact verified code identifier;
+2. exact normalized host and `*`;
 3. `*` and exact verified code identifier;
 4. `*` and `*`;
 5. default `each-time`.
+
+Policy keys are hosts, not complete credential scopes. `policy set` parses a
+non-wildcard input as a scope, then stores only its normalized `host`. For
+example, `.example.com` and `example.com/api` both produce the policy key
+`example.com`. This host-level policy selects an approval mode; it does not
+broaden credential coverage. Session and window approval entries remain bound
+to the complete requested scope, credential fingerprint, client, delivery mode,
+and operation summary. `policy rm` removes an exact stored key, so callers must
+pass the normalized host, such as `example.com`.
 
 Approval modes:
 
@@ -210,7 +249,7 @@ The daemon checks cached session or window approval before opening a dialog. Oth
   "allowedGrants": ["once", "window", "session"],
   "defaultWindowSecs": 300,
   "kind": "release",
-  "summary": "Command: curl --fail --silent https://api.github.com/user"
+  "summary": "Command: gh api user"
 }
 ```
 
@@ -243,6 +282,179 @@ The app replies:
 
 Import requests use `kind: "import"`, always prompt, and allow only one-time approval.
 
+Command-provider registration uses `kind: "provider-add"`; the App labels the
+action as executable-code registration rather than browser import. Registration
+and use require a trusted App that advertised `command-provider-v1`, always
+prompt, and never use the generic headless biometric fallback. Use approvals
+have `allowedGrants: ["once"]` and bind the complete operation summary plus the
+canonical executable paths, arguments, working directory, and executable hashes.
+The daemon verifies the hashes again immediately before execution. No provider
+command runs before the release approval succeeds.
+
+The App's ephemeral command test uses `kind: "provider-test"` and
+`mode: "provider-command-test"`. It displays the same complete canonical recipe
+and hashes, requires fresh authentication, and never falls back to a headless
+prompt. Approval starts an acquisition but does not write the candidate to the
+vault. Completion returns only a non-secret success message; the daemon
+discards the validated value before responding.
+
+`scope_add` on a command provider is another `provider-add` provisioning
+approval: the App displays the bound recipe and newly requested scopes before
+the vault is updated. `scope_rm` only narrows access and does not execute the
+provider.
+
+External Secret registration, update, test, and manual refresh use
+`external-add`, `external-update`, `external-test`, and `external-refresh`.
+They require an App that advertised both `external-secret-v1` and
+`external-loader-library-v1`, allow only one-time approval, and have no headless
+fallback. The approval summary includes the
+provider and reference, canonical Loader and Parse argv, executable hashes,
+managed-source hash, bound artifact paths and hashes, working directory,
+timeout, scopes, injection settings, and startup/on-demand/interval/staleness
+policy. Loaded plaintext never appears in the summary.
+
+Reusable Loader add and update use `external-loader-add` and
+`external-loader-update`. They also require
+`external-loader-library-v1`. Loader update displays the complete new code
+binding plus every dependent External Secret and scope. One approval advances
+the Loader revision, every dependent binding, and every dependent Secret
+revision in a single encrypted-registry transaction.
+
+## External Secret protocol
+
+External Secret records and reusable Loader definitions live in the separate
+encrypted `external-secrets.enc` registry. Schema v2 stores both collections in
+one blob so Loader updates and dependent bindings commit atomically. No record
+type has a loaded-value field. The separate registry prevents an older daemon
+from treating a new optional source field as an empty local Secret.
+
+`ExternalLoaderDefinition` has this shape:
+
+```json
+{
+  "id": "ldr_...",
+  "revision": "ldrr_...",
+  "name": "AWS Secrets Manager Loader",
+  "program": {
+    "command": {"executable": "/bin/bash", "arguments": ["{source}"]},
+    "managedSource": {
+      "language": "Bash",
+      "fileExtension": "sh",
+      "contents": "..."
+    },
+    "artifacts": [],
+    "workingDirectory": null,
+    "timeoutSeconds": 60
+  },
+  "defaultParse": null,
+  "createdAt": "...",
+  "updatedAt": "..."
+}
+```
+
+`ExternalSecretSource` has this shape:
+
+```json
+{
+  "provider": "AWS Secrets Manager",
+  "reference": "arn:aws:secretsmanager:...:secret:service",
+  "configuration": {"region": "us-east-1"},
+  "loader": {
+    "loaderID": "ldr_...",
+    "approvedRevision": "ldrr_..."
+  },
+  "parseMode": "loader-default",
+  "parse": null,
+  "refresh": {
+    "loadOnStart": true,
+    "loadOnDemand": true,
+    "intervalSeconds": null,
+    "maxStalenessSeconds": 0
+  }
+}
+```
+
+`parseMode` is `loader-default`, `none`, or `custom`. `parse` must be present
+only for `custom`. Resolution requires the binding's Loader ID and approved
+revision to match the stored definition exactly; it never follows a newer
+revision implicitly.
+
+The daemon ignores caller-supplied hashes when registering a Loader or custom
+Parse command. It canonicalizes and hashes the Loader executable, Parse
+executable, managed source, and every declared artifact. It also detects and automatically binds the primary script
+or JAR in recognized interpreter invocations such as `bash loader.sh`,
+`python loader.py`, and `java -jar loader.jar`; `artifacts` may list additional
+code inputs. Executables and artifacts must be regular files owned by root
+or the current user and must not be group- or world-writable. `{source}` must be
+one complete argv element and appear exactly once with managed source. Managed
+source is limited to 256 KiB. The Loader permits at most 32 artifacts, 64
+configuration entries, and 64 KiB of configuration data.
+
+The App-only Loader library operations are:
+
+- `list_external_loaders`: returns non-secret names, revisions, dates, and dependent counts;
+- `get_external_loader`: requires fresh authentication and returns one definition;
+- `add_external_loader`: requires executable-code approval;
+- `update_external_loader`: requires `expectedRevision` and one dependent-impact approval;
+- `rm_external_loader`: requires `expectedRevision` and fails while dependents exist.
+
+Add and update requests send an `externalLoader` draft containing only `name`,
+`program`, and optional `defaultParse`. The daemon owns the Loader ID, revision,
+timestamps, executable hashes, managed-source hash, and artifact hashes returned
+in the persisted definition. Extra daemon-owned fields from older clients are
+ignored when decoding a draft.
+
+`update_external` also requires `expectedRevision`. Compare-and-swap failures
+ask the App to reload instead of overwriting a concurrent edit.
+
+Each run receives a minimal environment plus:
+
+```text
+SECRETBROKER_EXTERNAL_PROTOCOL=secretbroker.external-loader.v1
+SECRETBROKER_EXTERNAL_OPERATION=load|authenticate
+SECRETBROKER_EXTERNAL_TRIGGER=startup|scheduled|manual|demand|test
+SECRETBROKER_EXTERNAL_INTERACTION=0|1
+SECRETBROKER_EXTERNAL_REFERENCE=<configured reference>
+SECRETBROKER_EXTERNAL_CONFIG_JSON=<string-to-string JSON object>
+```
+
+`load` exit 0 supplies stdout to the optional Parse command, then validates one
+non-empty line of at most 64 KiB. Exit 20 means authentication required, 21
+temporarily unavailable, 22 not found, 23 access denied, and 24 invalid
+response. Startup and scheduled loads always set interaction to 0 and never
+launch Terminal. A foreground exit 20 creates an `xl_...` acquisition, sends an
+`ExternalProviderSessionRecipe` to the signed CLI helper, runs the same Loader
+with `authenticate` and interaction 1, then retries `load` with interaction 0.
+The helper returns status only, never plaintext.
+
+The daemon caches successful values by credential ID and revision. Concurrent
+requests join one flight. A configured interval sets the freshness deadline;
+only exit 21 or timeout may retain an old value through
+`maxStalenessSeconds`. Authentication required, not found, access denied,
+invalid output, and integrity failures fail closed. Replacement is atomic.
+Panic, removal, update, and app-bound daemon exit clear the cache. A revision
+check prevents an old flight from overwriting a newer definition.
+
+On first open, schema-v1 records migrate to schema v2. Each inline Loader
+becomes a separate reusable Loader, even when two definitions contain identical
+code. The migration performs no code execution or rehashing. It writes the
+complete v2 graph atomically. Older daemons reject schema v2; direct downgrade
+therefore requires restoring a schema-v1 backup.
+
+An `xl_...` operation is bound to its exact purpose, client, credential, and
+configuration revision. A Test ID cannot resume Refresh, and a Refresh ID cannot
+resume Test. Delayed provisioning resumes recheck the cache freshness and stale
+deadline before delivery. Manual Refresh returns failure when it merely retains
+a permitted stale value.
+
+Startup, scheduled, demand, manual, test, cancellation, timeout, and
+configuration-change terminal states are recorded in the audit log. Background
+entries use a daemon-internal identity and never include the reference or value.
+
+External Secrets support `exec` and `proxy`; `state` is rejected. App `reveal`
+and CLI raw access can use an already cached value after their normal checks,
+but neither operation starts a Loader.
+
 ## CLI
 
 ### Exec
@@ -254,11 +466,123 @@ secretbroker exec --scope <scope> [--ttl 5m] [--account <name>] \
 
 The daemon issues a grant and returns a private cookie jar plus injected environment values. The CLI starts the command and releases the grant after it exits.
 
-For curl with cookie credentials, the broker adds `--cookie <jar-path>`. Token
+For curl with cookie credentials, the broker adds `--cookie <jar-path>`. Secret
 credentials always set `SECRETBROKER_TOKEN` and the compatibility alias
 `KEYBROKER_TOKEN`, and may set validated additional names.
 
+`--` separates CLI options from child argv. Exec never converts a Secret into
+an HTTP authentication header. A bare curl command therefore authenticates
+automatically only when the selected credential supplies cookies. Header
+injection belongs to proxy mode.
+
 The child process is outside the broker's trust boundary and can access injected plaintext.
+
+### Command provider registration
+
+```bash
+secretbroker provider add --name <name> \
+  --scope <scope> [--env-name <NAME>] [--header <name>] \
+  [--sign-in <command> ...] --credential <command> [--parse <command>] \
+  [--cwd <absolute-directory>] [--timeout <duration>]
+```
+
+`--interactive` and `--capture` remain accepted as compatibility aliases for
+`--sign-in` and `--credential`; callers must not mix a current and legacy name
+for the same field.
+
+The App and CLI expose one non-cookie kind: **Secret**. New requests omit
+`type`. For compatibility, the daemon still accepts `token`, `api-key`, and
+`secret` in that field and normalizes all three to the canonical wire value
+`token`. The `envNames` and `header` fields, not `type`, control delivery.
+
+The corresponding management request uses `op: "add_command"` with a
+`commandSource` object:
+
+```json
+{
+  "capture": {"executable":"/opt/homebrew/bin/cloudctl","arguments":["token","print"]},
+  "interactive": [
+    {"executable":"/opt/homebrew/bin/cloudctl","arguments":["login"]}
+  ],
+  "parse": {"executable":"/opt/homebrew/bin/jq","arguments":["-er",".access_token"]},
+  "workingDirectory": "/Users/example/project",
+  "timeoutSeconds": 600
+}
+```
+
+The wire names `interactive` and `capture` remain for compatibility. The App
+and CLI call them **Sign-in commands** and **Credential command**. `parse` is
+optional. Credential stdout is limited to 64 KiB and sent to Parse through
+stdin, without an intermediate plaintext file. Without Parse, SecretBroker
+validates Credential stdout directly.
+
+The daemon accepts non-cookie secrets only, requires at least one scope,
+allows at most eight Sign-in steps, and stores argv rather than a shell
+string. Every executable must resolve to a regular executable file owned by root
+or the current user and must not be group- or world-writable. Registration
+stores its canonical path and SHA-256 hash. Parse is subject to the same
+canonicalization, permission, ownership, and hash checks. The final result is
+limited to 64 KiB and must be one non-empty UTF-8 line without NUL bytes;
+exactly one final newline is removed.
+
+Provider values support `exec` and `proxy` delivery. `state`, `raw`, reveal, and
+copy are rejected because the value is never persisted in the vault. Exec
+values are request-scoped. Proxy values remain in broker memory only until the
+grant is released, expires, exhausts its uses, or panic runs.
+
+The App may submit the same `commandSource` with `op: "test_command"`. Only a
+verified App with `command-provider-v1` may call it. The daemon first runs
+Credential → Parse. If that pipeline fails or times out, it runs the Sign-in
+steps in Terminal and retries. The App polls and resumes the operation through
+the normal acquisition fields. A test value is bound to the App process and
+cannot be consumed by `exec` or `proxy`.
+
+### Command acquisition
+
+An initial `exec` or `grant` response can contain a non-secret acquisition:
+
+```json
+{
+  "ok": true,
+  "requestID": "...",
+  "acquisition": {
+    "id": "aq_...",
+    "state": "capturing",
+    "credentialName": "cloud-session",
+    "mayRequireInteraction": true,
+    "createdAt": "2026-08-04T12:00:00Z",
+    "deadline": "2026-08-04T12:10:00Z",
+    "message": "Trying the provider without interaction"
+  }
+}
+```
+
+States are `capturing`, `awaiting-terminal`, `interactive`, `ready`, `failed`,
+`cancelled`, and `timed-out`. The original verified client polls with
+`acquisition_status`, cancels with `acquisition_cancel`, then repeats the exact
+original request with `acquisitionID` after `ready`. The daemon binds the ID to
+the socket-derived client session, credential, request fingerprint, and
+deadline; changing the original operation is rejected. A ready value is
+single-consumption. The original client renews a five-second lease while
+polling. If it disappears, the daemon cancels the job and discards the value.
+Terminal tombstones remain observable for 30 seconds and are then removed.
+
+When interaction is necessary, the daemon pushes `provider_launch` to the
+trusted app. The app opens an owner-only Terminal launcher containing the
+acquisition ID, one-time challenge, and non-secret broker routing paths. The
+signed CLI connects with `hello_provider` over a dedicated authenticated
+connection on the main owner-only broker socket. After challenge and peer
+verification, the daemon sends the resolved recipe. Sign-in steps inherit the
+Terminal; Credential and Parse are private. Provider events may carry the final
+value only on this helper channel. They are never sent to the request client,
+approval app, audit log, or MCP response.
+
+`provider_launch.sessionKind` is `command` or `external`. A `provider_control`
+`run` frame must contain exactly one matching command or External recipe; a
+`cancel` frame contains neither. The signed helper rejects ambiguous frames.
+
+Timeout, cancellation, panic, credential deletion, and failure terminate the
+provider process group and discard acquisition material.
 
 ### State
 
@@ -299,7 +623,19 @@ The CLI provides a token through `GIT_ASKPASS`.
 secretbroker get --scope <scope> --raw
 ```
 
-This operation requires `SECRETBROKER_ALLOW_RAW=1` and fresh biometric approval. It writes plaintext to standard output and marks the audit event as raw exposure.
+This operation requires `SECRETBROKER_ALLOW_RAW=1` and fresh daemon-side user
+authentication. It writes plaintext to standard output and marks the audit
+event as raw exposure.
+
+### App reveal and copy
+
+`reveal` is an App-only management RPC. The daemon requires a trusted peer with
+the App role and performs fresh daemon-side authentication before returning a
+stored value. The CLI does not advertise this operation. A compatibility CLI
+request for `reveal` is rejected because the CLI peer does not have the App
+role. Command Provider values cannot be revealed or copied because the vault
+never stores them. An External Secret can be revealed or copied only while a
+Ready or Stale value already exists in daemon memory; reveal never starts a Loader.
 
 ### Discovery and management
 
@@ -313,12 +649,16 @@ panic
 import
 request-scope
 add
+get_external (App only)
+add_external (App only)
+update_external (App only)
+test_external (App only)
+refresh_external (App only)
 scope add
 scope rm
 policy set
 policy rm
 policy list
-reveal
 rm
 release
 ```
@@ -337,15 +677,18 @@ The server speaks JSON-RPC 2.0 over standard input/output. Standard output conta
 {}
 ```
 
-Returns scope, type, sensitivity, and expiry metadata.
+Returns scope, type, sensitivity, expiry, `source_kind`, and
+`may_require_interaction` metadata. `source_kind: "on-demand"` identifies a
+Command Provider. `source_kind: "external"` includes an `availability` state
+without exposing its reference, configuration, recipe, or value.
 
 `sb_exec`
 
 ```json
 {
   "scope": "api.github.com",
-  "command": ["curl", "--fail", "--silent", "https://api.github.com/user"],
-  "env_name": "GITHUB_TOKEN",
+  "command": ["gh", "api", "user"],
+  "env_name": "GH_TOKEN",
   "account": "work",
   "ttl": "5m",
   "client_label": "github-agent"
@@ -353,6 +696,12 @@ Returns scope, type, sensitivity, and expiry metadata.
 ```
 
 Returns `exit_code`, `stdout`, `stderr`, and `grant_id`. Output capture runs concurrently, limits each stream to 4 MiB, and replaces exact injected values with `[REDACTED]`. Redaction is best effort.
+
+If the selected credential is a Command Provider or External Secret, `sb_exec` and `sb_grant`
+transparently keep the JSON-RPC tool call pending, report no secret-bearing
+intermediate response, and resume after the user finishes the Terminal session.
+`notifications/cancelled` and `$/cancelRequest` cancel the acquisition and its
+process group. MCP stdout remains JSON-RPC-only throughout the flow.
 
 `sb_get_state_file`
 
@@ -400,7 +749,10 @@ X-SecretBroker-Token: <proxy-token>
 `X-KeyBroker-Token` is accepted as a compatibility alias. Both header spellings
 are stripped before the request is forwarded upstream.
 
-The grant fixes the upstream host. The proxy strips client-provided host, proxy token, cookie, authorization, connection, content-length, compression, and transfer headers before forwarding. It injects selected cookies and the configured token header.
+The grant fixes the upstream host. The proxy strips client-provided host, proxy
+token, cookie, authorization, connection, content-length, compression, and
+transfer headers before forwarding. It injects selected cookies and the
+configured credential header.
 Only exact `localhost` and `127.x.x.x` loopback hosts use plaintext HTTP
 upstream; lookalike DNS names such as `localhost.example.com` use HTTPS.
 
@@ -424,6 +776,12 @@ The proxy does not automatically follow redirects. It currently buffers the upst
 
 Each event includes timestamp, request ID, measured and declared client identity, scope, mode, decision, grant and credential IDs, raw-exposure state, result, previous hash, and current hash.
 
+Provider lifecycle events record start, interactive handoff, ready, failure,
+cancellation, and timeout using acquisition IDs and non-secret state messages.
+External load, refresh, and test events use the same non-secret lifecycle model.
+Commands may appear in the approval summary, but captured stdout and credential
+values never appear in audit fields.
+
 The audit file is append-only by convention and owner-only by permissions. `audit --verify` rejects malformed records and hash mismatches. Rotation starts a new independent chain.
 
 This design is tamper-evident within a retained file, not tamper-proof against the same user.
@@ -436,6 +794,12 @@ This design is tamper-evident within a retained file, not tamper-proof against t
 - The state-file path exposes plaintext to same-user readers.
 - The proxy buffers bodies and implements a small HTTP/1.1 subset.
 - The approval transport is an audit-token-authenticated Unix-socket peer, not XPC.
+- Command providers run current-user executables without sandboxing. The helper
+  and daemon handle the acquired plaintext in process memory, and Swift cannot
+  guarantee physical zeroization of string storage.
+- External Loaders and Parse commands have the same current-user authority.
+  Cached values live in Swift string storage until lifecycle cleanup; Swift
+  cannot guarantee physical zeroization of every historical memory copy.
 - Ad-hoc output from `package-app.sh` is a development packaging preview and
   cannot satisfy production peer authentication.
 - `release.sh` requires a Developer ID Application identity and notarization profile, enables the hardened runtime, saves the notarization log, staples the app ticket, and emits a SHA-256 checksum.

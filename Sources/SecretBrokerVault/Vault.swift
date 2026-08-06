@@ -37,7 +37,7 @@ public final class Vault {
   /// Master key source. Normally the Keychain; the `SECRETBROKER_DEV_FILEKEY=1`
   /// dev flag stores it in a 0600 file instead so the daemon can run headless
   /// (unsigned builds can't raise the Keychain UI). Never enable in production.
-  private static func loadOrCreateMasterKey() throws -> SymmetricKey {
+  static func loadOrCreateMasterKey() throws -> SymmetricKey {
     #if DEBUG
       if Contract.environmentValue(
         "SECRETBROKER_DEV_FILEKEY", legacy: "KEYBROKER_DEV_FILEKEY") == "1"

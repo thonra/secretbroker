@@ -12,6 +12,15 @@ Review at least:
 - browser database discovery, snapshot handling, Keychain access, and cookie decryption;
 - vault encryption, corruption handling, file permissions, and key migration;
 - command injection, environment injection, output capture, and redaction boundaries;
+- command-provider recipe validation, executable hashing and revalidation,
+  Terminal launcher capabilities, helper authentication, process-group
+  cancellation, Credential-to-Parse piping, output limits, Test Command
+  isolation, and in-memory result lifetime;
+- External Secret schema-v2 graph encryption, exact reusable-Loader revision
+  binding, shared-update invalidation, managed-source and artifact binding,
+  Loader environment protocol, background/foreground interaction separation,
+  single-flight refresh, stale-value classification, revision races, plaintext
+  cache lifetime, Test Connection isolation, and grant revocation on update;
 - proxy authorization, destination locking, header handling, expiry, and use limits;
 - state-file creation, cleanup, permissions, and capability leakage;
 - audit integrity, truncation, replacement, retention, and sensitive-field handling;

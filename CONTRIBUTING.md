@@ -39,6 +39,9 @@ swift run secretbroker-check
 ./test-hardening.sh
 ./test-request-scope.sh
 ./test-protocol.sh
+./test-command-provider.sh
+./test-external-secret.sh
+./test-app-lifecycle.sh
 ```
 
 The shell tests use isolated temporary directories. They must leave the user's real SecretBroker support directory and Keychain items unchanged.
