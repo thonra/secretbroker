@@ -249,6 +249,8 @@ it never receives the acquired value or needs to recreate the provider recipe.
 
 Choose **Open Credential Manager** from the menu bar and select a credential in the
 sidebar. The detail pane shows its request scopes, source, and available actions.
+From the sidebar, press Tab to focus the detail pane. Use Page Up or Page Down
+to scroll.
 For an External Secret, the status comes from the daemon. Reveal and Copy require
 a cached value and authentication. An on-demand command generates its value
 during an approved request, so Reveal and Copy are unavailable for that source.
