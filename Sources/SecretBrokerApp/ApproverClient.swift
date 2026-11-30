@@ -8,12 +8,14 @@ import SecretBrokerCore
 final class ApproverClient {
   private static let capabilities = Contract.appCapabilities
 
-  var onRequest: ((ApprovalRequest) -> Void)?
+  var onRequest: ((ApprovalRequest, Date) -> Void)?
+  var onCancellation: ((ApprovalCancelled) -> Void)?
   var onProviderLaunch: ((ProviderLaunchRequest) -> Void)?
   var onConnectionChange: ((Bool) -> Void)?
 
   private var fd: Int32 = -1
   private let lock = NSLock()
+  private var approvalDeadlines: [String: Date] = [:]
 
   func start() {
     Thread.detachNewThread { [weak self] in self?.loop() }
@@ -64,7 +66,23 @@ final class ApproverClient {
         guard let req = try? WireJSON.decoder.decode(ApprovalRequest.self, from: line) else {
           continue
         }
-        DispatchQueue.main.async { [weak self] in self?.onRequest?(req) }
+        // Legacy app-owned daemons use the same timeout setting as the app.
+        let now = Date()
+        let deadline =
+          req.deadline
+          ?? now.addingTimeInterval(TimeInterval(Contract.approvalTimeoutSecs))
+        lock.lock()
+        approvalDeadlines = approvalDeadlines.filter { $0.value > now }
+        approvalDeadlines[req.id] = deadline
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.onRequest?(req, deadline) }
+      case "approval_cancelled":
+        guard let cancellation = try? WireJSON.decoder.decode(ApprovalCancelled.self, from: line)
+        else { continue }
+        lock.lock()
+        approvalDeadlines[cancellation.id] = nil
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.onCancellation?(cancellation) }
       case "provider_launch":
         guard
           let request = try? WireJSON.decoder.decode(
@@ -80,15 +98,25 @@ final class ApproverClient {
       close(fd)
       fd = -1
     }
+    approvalDeadlines.removeAll()
     lock.unlock()
   }
 
-  func sendDecision(_ decision: ApprovalDecision) {
+  func isPending(_ approvalID: String) -> Bool {
     lock.lock()
-    let f = fd
-    lock.unlock()
-    guard f >= 0, let data = try? WireJSON.encoder.encode(decision) else { return }
-    sbWriteLine(f, data)
+    defer { lock.unlock() }
+    return fd >= 0 && approvalDeadlines[approvalID].map { $0 > Date() } == true
+  }
+
+  @discardableResult
+  func sendDecision(_ decision: ApprovalDecision) -> Bool {
+    guard let data = try? WireJSON.encoder.encode(decision) else { return false }
+    lock.lock()
+    defer { lock.unlock() }
+    guard fd >= 0,
+      let deadline = approvalDeadlines.removeValue(forKey: decision.id), deadline > Date()
+    else { return false }
+    return sbWriteLine(fd, data)
   }
 
   /// One-shot request on a fresh connection, for menu actions (e.g. panic).

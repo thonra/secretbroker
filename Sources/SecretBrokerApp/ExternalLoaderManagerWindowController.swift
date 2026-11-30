@@ -135,7 +135,7 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
     loadDefinition(selected) { [weak self] definition in
       guard let self, let definition else { return }
       let initial = self.formResult(definition)
-      guard let form = ExternalLoaderForm.run(initial: initial) else { return }
+      guard let form = ExternalLoaderForm.run(initial: initial, editing: true) else { return }
       self.submit(form: form, existing: selected)
     }
   }
@@ -213,13 +213,25 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
           self.onChange()
           if response?.ok != true {
             UI.info("Save failed: \(response?.error?.message ?? "daemon unavailable")")
+            self.reopenDraft(form, existing: existing)
           }
         }
       }
     } catch let error as SBError {
       UI.info(error.message)
+      reopenDraft(form, existing: existing)
     } catch {
       UI.info("The Loader definition is invalid.")
+      reopenDraft(form, existing: existing)
+    }
+  }
+
+  private func reopenDraft(_ draft: ExternalLoaderFormResult, existing: ExternalLoaderMeta?) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self,
+        let form = ExternalLoaderForm.run(initial: draft, editing: existing != nil)
+      else { return }
+      self.submit(form: form, existing: existing)
     }
   }
 

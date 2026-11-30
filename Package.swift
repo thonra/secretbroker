@@ -54,7 +54,7 @@ let package = Package(
 
     .testTarget(
       name: "SecretBrokerTests",
-      dependencies: ["SecretBrokerTestSupport"]),
+      dependencies: ["SecretBrokerTestSupport", "SecretBrokerApp"]),
   ],
   swiftLanguageModes: [.v5]
 )

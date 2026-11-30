@@ -41,7 +41,9 @@ enum ExternalLoaderForm {
       extensionName: nil, sample: ""),
   ]
 
-  static func run(initial: ExternalLoaderFormResult? = nil) -> ExternalLoaderFormResult? {
+  static func run(
+    initial: ExternalLoaderFormResult? = nil, editing: Bool = false
+  ) -> ExternalLoaderFormResult? {
     NSApp.activate(ignoringOtherApps: true)
     let name = field("For example, Company Vault Loader")
     let preset = NSPopUpButton()
@@ -101,13 +103,13 @@ enum ExternalLoaderForm {
     grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
 
     let alert = NSAlert()
-    alert.messageText = initial == nil ? "Add Reusable Loader" : "Edit Reusable Loader"
+    alert.messageText = editing ? "Edit Reusable Loader" : "Add Reusable Loader"
     alert.informativeText =
       "A Loader is approved user code shared by External Secrets. It runs as your macOS user. "
       + "Secret-specific provider, reference, and configuration arrive through environment variables."
     alert.icon = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)
     alert.accessoryView = grid
-    alert.addButton(withTitle: initial == nil ? "Review & Add" : "Review & Save")
+    alert.addButton(withTitle: editing ? "Review & Save" : "Review & Add")
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = name
     _ = coordinator
