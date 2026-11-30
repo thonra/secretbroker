@@ -39,6 +39,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     window.title = "SecretBroker Credentials"
     window.isReleasedWhenClosed = false
     window.delegate = self
+    window.autorecalculatesKeyViewLoop = true
     window.contentMinSize = NSSize(width: 720, height: 370)
     window.center()
 

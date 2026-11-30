@@ -56,6 +56,9 @@ final class CredentialRowView: NSTableCellView {
 }
 
 final class CredentialDetailView: NSView {
+  private static let compactHeight: CGFloat = 350
+  private var details: NSStackView?
+
   init(credential: CredentialMeta, actions: [NSButton], delete: NSButton) {
     super.init(frame: .zero)
 
@@ -135,16 +138,18 @@ final class CredentialDetailView: NSView {
     divider.boxType = .separator
     let details = UI.verticalStack(
       [header, actionBar, divider, scopeSection] + metadata, spacing: 17)
-    details.edgeInsets = NSEdgeInsets(top: 26, left: 28, bottom: 22, right: 28)
+    self.details = details
     let document = TopAlignedView()
     document.addSubview(details)
     details.translatesAutoresizingMaskIntoConstraints = false
-    let scroll = NSScrollView()
+    let scroll = CredentialDetailScrollView()
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
     scroll.scrollerStyle = .overlay
+    scroll.focusRingType = .exterior
     scroll.documentView = document
+    scroll.setAccessibilityLabel("Credential details")
     let footerDivider = NSBox()
     footerDivider.boxType = .separator
     for view in [scroll, footerDivider, delete] {
@@ -175,12 +180,41 @@ final class CredentialDetailView: NSView {
 
   required init?(coder: NSCoder) { nil }
 
+  override func layout() {
+    if let details {
+      let compact = bounds.height < Self.compactHeight
+      let spacing: CGFloat = compact ? 10 : 17
+      let insets = NSEdgeInsets(
+        top: compact ? 14 : 26, left: 28, bottom: compact ? 10 : 22, right: 28)
+      if details.spacing != spacing || details.edgeInsets.top != insets.top {
+        details.spacing = spacing
+        details.edgeInsets = insets
+      }
+    }
+    super.layout()
+  }
+
   private func section(_ title: String, value: String, monospace: Bool = false) -> NSStackView {
     let heading = UI.label(title, size: 12, weight: .semibold, color: .secondaryLabelColor)
     let description = UI.label(value)
     description.lineBreakMode = .byCharWrapping
     if monospace { description.font = .monospacedSystemFont(ofSize: 13, weight: .regular) }
     return UI.verticalStack([heading, description], spacing: 5)
+  }
+}
+
+private final class CredentialDetailScrollView: NSScrollView {
+  override var acceptsFirstResponder: Bool { true }
+
+  // Keep the detail pane in the key-view loop with the standard keyboard setting.
+  override var canBecomeKeyView: Bool { window != nil && !isHiddenOrHasHiddenAncestor }
+
+  override func becomeFirstResponder() -> Bool { true }
+
+  override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 3, dy: 3) }
+
+  override func drawFocusRingMask() {
+    focusRingMaskBounds.fill()
   }
 }
 
