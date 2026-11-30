@@ -110,19 +110,33 @@ SECRETBROKER_CLI="$HOME/Library/Application Support/SecretBroker/bin/secretbroke
 The installer also creates a `secretbroker` symlink when `/usr/local/bin` or
 `/opt/homebrew/bin` is writable.
 
-Add a secret. SecretBroker reads the value from standard input so it does not enter shell history:
+### Try a local Secret
+
+Add a synthetic Secret for `api.example.com`. When prompted for the value,
+enter `demo-local-value` and press Return. SecretBroker reads it from standard
+input.
 
 ```bash
 "$SECRETBROKER_CLI" add \
-  --name github \
-  --scope api.github.com \
-  --env-name GH_TOKEN
+  --name example-local \
+  --scope api.example.com \
+  --env-name EXAMPLE_TOKEN
 ```
 
-SecretBroker presents one non-cookie credential kind: **Secret**. You do not
-choose between a token and an API key. Configure environment-variable names for
-`exec` delivery and, when needed, a custom header for proxy delivery. Without a
-custom header, the proxy sends `Authorization: Bearer <secret>`.
+Approve this command in the menu-bar app. It checks that the child process
+received `EXAMPLE_TOKEN` and prints a success message.
+
+```bash
+"$SECRETBROKER_CLI" exec \
+  --scope api.example.com --account example-local -- \
+  /bin/sh -c 'test -n "$EXAMPLE_TOKEN" && echo "Credential delivered"'
+```
+
+Use `--env-name` to name the variable your command reads. For proxy delivery,
+use `--header` to configure a custom header. By default the proxy sends
+`Authorization: Bearer <secret>`.
+
+### Connect an External Secret
 
 For a long-lived value stored in AWS Secrets Manager, 1Password, or another
 external system, first open **Loaders** and add the code that reads that system.
@@ -138,16 +152,28 @@ value only in daemon memory. For interpreter invocations such as `bash
 loader.sh`, `python loader.py`, or `java -jar loader.jar`, the daemon binds the
 primary code file to the approval by content hash.
 
-Alternatively, register an on-demand provider. Commands are parsed into argv
-and are not implicitly executed through a shell:
+### Try an on-demand provider
+
+Register a second credential for the same scope. This example uses
+`/usr/bin/printf` to generate a synthetic value on demand. Approve the
+registration in the menu-bar app.
 
 ```bash
 "$SECRETBROKER_CLI" provider add \
-  --name github-cli \
-  --scope api.github.com \
-  --env-name GH_TOKEN \
-  --sign-in "/opt/homebrew/bin/gh auth login" \
-  --credential "/opt/homebrew/bin/gh auth token"
+  --name example-provider \
+  --scope api.example.com \
+  --env-name EXAMPLE_TOKEN \
+  --credential "/usr/bin/printf demo-provider-value"
+```
+
+When multiple credentials match a scope, pass the credential name with
+`--account`. Use `example-provider` here and `example-local` for the Secret
+saved earlier.
+
+```bash
+"$SECRETBROKER_CLI" exec \
+  --scope api.example.com --account example-provider -- \
+  /bin/sh -c 'test -n "$EXAMPLE_TOKEN" && echo "Credential delivered"'
 ```
 
 After approval, SecretBroker runs Credential first. When Parse is configured,
@@ -157,26 +183,44 @@ opens Terminal, runs those commands in order, and retries Credential → Parse.
 
 The acquired secret lasts for one `exec` operation or one proxy grant. It is
 never returned through MCP. **Test Command** runs the same linked flow without
-saving the provider or displaying the value.
+saving the provider or displaying the value. See [Configure commands](docs/guide.md#configure-commands)
+for real sign-in and credential commands.
 
-If the GitHub CLI is installed, run an authenticated API call. `gh` reads the secret from `GH_TOKEN`:
+### Create and release a proxy grant
+
+Approve a short-lived grant for the local Secret from the first example.
 
 ```bash
-"$SECRETBROKER_CLI" exec \
-  --scope api.github.com \
-  -- gh api user
+"$SECRETBROKER_CLI" grant \
+  --scope api.example.com --account example-local --ttl 5m --max-uses 1
 ```
 
-Import a live browser session:
+Copy the value on the `grant ID:` line. Run this command, then paste the ID
+and press Return.
+
+```bash
+read -r GRANT_ID && "$SECRETBROKER_CLI" release --grant "$GRANT_ID"
+```
+
+For scripts, `grant --json` provides the ID at `grant.grantID`. The guide shows
+how to send a request [through the reverse proxy](docs/guide.md#use-the-reverse-proxy).
+
+### Import browser cookies
+
+Use the CLI with the site scope and the browser profile where you signed in.
 
 ```bash
 "$SECRETBROKER_CLI" import \
   --scope .github.com \
   --browser chrome \
-  --profile Default
+  --profile Default \
+  --name github-browser
 ```
 
-SecretBroker stores a reference to a live browser profile by default and reads current cookies for each approved request. Add `--snapshot` to freeze the imported cookies.
+Live imports read current cookies on each approved request. Add `--snapshot`
+to save the cookies present at import time. An MCP agent can also request a
+live import through `sb_request_scope`. See [Browser cookies](docs/guide.md#browser-cookies)
+for scope and profile options.
 
 ## Credential injection and authentication support
 

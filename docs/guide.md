@@ -198,17 +198,27 @@ agent.
 
 ### Browser cookies
 
+Run `secretbroker import` in Terminal. Set `--scope` to the host you need
+(`github.com` for that host or `.github.com` to include subdomains). Use the
+browser and profile where you signed in. The defaults are Chrome and the
+`Default` profile.
+
 ```bash
-secretbroker import --scope .github.com
-secretbroker import --scope .example.com --browser brave --profile "Profile 1" --name work
-secretbroker import --scope example.com --snapshot
+secretbroker import --scope .github.com --browser chrome --profile Default --name github-browser
 ```
 
-Supported browser values are `chrome`, `chromium`, `brave`, `edge`, `vivaldi`, and `arc`.
+Supported browser values are `chrome`, `chromium`, `brave`, `edge`, `vivaldi`,
+and `arc`. Quote profile folder names with spaces, such as `"Profile 1"`.
+Live imports read the current cookies on each approved request. Add
+`--snapshot` to save the cookies present at import time.
+
+If your shell cannot find `secretbroker`, use the installed CLI path shown in
+the [Quick start](../README.md#quick-start).
 
 The first import may trigger a macOS Keychain prompt for the browser's Safe Storage item. Verify the requesting binary before approving access.
 
-An agent can request an import through the approval UI:
+An agent can request a live import with the MCP tool `sb_request_scope` or the
+CLI command below. In both cases the menu-bar app asks you to approve.
 
 ```bash
 secretbroker request-scope --scope api.example.com --as example-agent
@@ -480,19 +490,34 @@ Formats:
 
 The returned path is a capability to plaintext material. Do not print, upload, or pass it to untrusted processes. SecretBroker removes the file on release, expiry, or panic.
 
+For early cleanup, create the state file with `--json` and pass its
+`grant.grantID` to `secretbroker release --grant`. The plain command writes
+only the file path to standard output.
+
 ### Use the reverse proxy
 
 ```bash
-secretbroker grant --scope api.github.com --max-uses 20 --json
+secretbroker grant --scope api.github.com --account github --max-uses 20
 ```
 
-The response contains a loopback endpoint and a short-lived proxy token. Send requests to `<endpoint>/<path>` with:
+The CLI displays a loopback endpoint, a short-lived proxy token, and a grant
+ID. Send requests to `<endpoint>/<path>` with the following header.
 
 ```text
 X-SecretBroker-Token: <proxy-token>
 ```
 
 The proxy fixes the upstream host at grant creation, strips the proxy token, injects the credential, and does not follow redirects automatically.
+
+When finished, copy the value on the `grant ID:` line. Run this command, then
+paste the ID and press Return.
+
+```bash
+read -r GRANT_ID && secretbroker release --grant "$GRANT_ID"
+```
+
+In scripts, use `grant --json` to read `proxyEndpoint`, `proxyToken`, and
+`grant.grantID`. Pass `grant.grantID` to `release --grant`.
 
 ### Run Git over HTTPS
 
@@ -505,11 +530,11 @@ The CLI supplies the token through a temporary `GIT_ASKPASS` program.
 
 ### Select an account
 
-If several credentials match one host, pass the credential name:
+Run `secretbroker list` to find credential names. If several credentials
+match one host, pass the name as `--account`. This command selects `github`.
 
 ```bash
-secretbroker exec --scope api.example.com --account work -- \
-  curl --fail --silent https://api.example.com/me
+secretbroker exec --scope api.github.com --account github -- gh api user
 ```
 
 ## Manage credentials
