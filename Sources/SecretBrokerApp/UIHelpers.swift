@@ -32,10 +32,11 @@ enum UI {
   }
 
   /// Touch ID / password prompt. `SECRETBROKER_DEV_APPROVE=1` short-circuits for dev.
-  static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
+  @discardableResult
+  static func authenticate(reason: String, completion: @escaping (Bool) -> Void) -> LAContext? {
     if Contract.devApprove {
       completion(true)
-      return
+      return nil
     }
     let ctx = LAContext()
     var err: NSError?
@@ -44,12 +45,13 @@ enum UI {
         "Touch ID or password authentication is unavailable: \(err?.localizedDescription ?? "unknown error")"
       )
       completion(false)
-      return
+      return nil
     }
     ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
       _ = ctx  // keep the context alive until the callback fires
       DispatchQueue.main.async { completion(ok) }
     }
+    return ctx
   }
 
   /// Copy to the clipboard and auto-clear after 30s (unless something else was copied).

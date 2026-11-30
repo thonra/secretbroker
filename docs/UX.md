@@ -172,7 +172,8 @@ removes temporary material, cancels active loads, and clears cached plaintext.
 - removes temporary material;
 - writes an audit event.
 
-It does not delete stored credentials.
+The app shows progress while the daemon responds, then reports the result.
+Stored credentials remain in the vault.
 
 ## Credential-use modes
 
@@ -251,18 +252,25 @@ a cached value and authentication. An on-demand command generates its value
 during an approved request, so Reveal and Copy are unavailable for that source.
 
 **Add Credential** opens the source chooser for local, external, and on-demand
-credentials. Use the CLI or MCP workflow to import a browser session.
+credentials. **Browser Import Help** in the empty manager shows the CLI import
+command, live and snapshot behavior, and the agent’s MCP entry point.
+
+When a Loader, External Secret, or on-demand command fails to save, the editor
+reopens with the draft in memory. Cancel closes the editor and discards the draft.
 
 ## Approval dialog
 
 A release request shows the requested scope, credential, delivery mode,
 broker-reported caller identity, self-reported label when present, and operation
-details. The duration control shows the options supplied by the daemon. Reuse
-depends on the matching daemon policy and exact request.
+details. When supplied, grant lifetime and maximum uses describe the issued
+grant. The separate approval duration shows the applicable reuse choice for
+the exact request and current policy. An older daemon that sends both reuse
+choices without resolving the policy offers one-time approval in the app.
 
 Choose **Approve…** to continue to Touch ID or the account password. Return
 has no approval shortcut. **Deny**, Escape, and the close button decline the
-request. The requesting call waits until approval, denial, disconnect, or timeout.
+request. The panel closes when the request expires, the daemon withdraws it,
+or the approval connection ends. Ask the requester to submit a new request.
 
 Command-provider approvals display the requested operation and the complete
 provider summary. They offer one-time approval. The provider runs only after

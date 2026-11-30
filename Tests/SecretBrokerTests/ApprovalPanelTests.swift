@@ -11,8 +11,9 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertEqual(
       ApprovalPanel.Grant.available(for: request(["once", "session"])), [.once, .session])
     XCTAssertEqual(
-      ApprovalPanel.Grant.available(for: request(["session", "window", "once"])),
-      [.once, .window, .session])
+      ApprovalPanel.Grant.available(for: request(["session", "window", "once"])), [.once])
+    XCTAssertEqual(
+      ApprovalPanel.Grant.available(for: request(["once", "window"], windowSeconds: 0)), [.once])
     XCTAssertTrue(ApprovalPanel.Grant.available(for: request(["future-grant"])).isEmpty)
   }
 
@@ -31,10 +32,12 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertTrue(ApprovalPanel.Grant.available(for: request(["session"], kind: "import")).isEmpty)
   }
 
-  private func request(_ allowedGrants: [String], kind: String = "release") -> ApprovalRequest {
+  private func request(
+    _ allowedGrants: [String], kind: String = "release", windowSeconds: Int = 30
+  ) -> ApprovalRequest {
     ApprovalRequest(
       id: "fixture", scope: "fleet.example.test", clientLabel: nil, mode: "exec",
       sensitive: true, credentialName: "Fixture", allowedGrants: allowedGrants,
-      defaultWindowSecs: 30, kind: kind)
+      defaultWindowSecs: windowSeconds, kind: kind)
   }
 }

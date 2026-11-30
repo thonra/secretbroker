@@ -27,20 +27,8 @@ enum ExternalSecretFormAction {
 
 enum ExternalSecretForm {
   static func run(
-    loaders: [ExternalLoaderMeta], initial: ExternalSecretFormResult? = nil
+    loaders: [ExternalLoaderMeta], initial: ExternalSecretFormResult? = nil, editing: Bool
   ) -> ExternalSecretFormAction {
-    guard !loaders.isEmpty else {
-      UI.info("Create a reusable Loader before connecting an External Secret.")
-      return .cancel
-    }
-    if let initial,
-      !loaders.contains(where: {
-        $0.id == initial.loaderID && $0.revision == initial.loaderRevision
-      })
-    {
-      UI.info("The selected Loader changed. Reload the External Secret before editing it.")
-      return .cancel
-    }
     NSApp.activate(ignoringOtherApps: true)
     let name = field("For example, production-payments")
     let scopes = field("api.example.com (comma-separated)")
@@ -55,6 +43,15 @@ enum ExternalSecretForm {
         meta.dependentCount == 1
           ? meta.name + " · 1 secret" : meta.name + " · \(meta.dependentCount) secrets"
       })
+    let previousLoaderIndex = initial.flatMap { draft in
+      loaders.firstIndex { $0.id == draft.loaderID && $0.revision == draft.loaderRevision }
+    }
+    let needsLoader = loaders.isEmpty || (initial != nil && previousLoaderIndex == nil)
+    if needsLoader {
+      loader.insertItem(
+        withTitle: loaders.isEmpty ? "No Loaders available" : "Choose a Loader", at: 0)
+      loader.selectItem(at: 0)
+    }
     let parseMode = NSPopUpButton()
     parseMode.addItems(withTitles: ["Use Loader Default", "No Parsing", "Custom Command"])
     let parse = field("Receives Loader stdout on stdin")
@@ -86,11 +83,7 @@ enum ExternalSecretForm {
       provider.stringValue = initial.provider
       reference.stringValue = initial.reference
       config.stringValue = initial.configurationJSON
-      if let index = loaders.firstIndex(where: {
-        $0.id == initial.loaderID && $0.revision == initial.loaderRevision
-      }) {
-        loader.selectItem(at: index)
-      }
+      if let previousLoaderIndex { loader.selectItem(at: previousLoaderIndex) }
       parseMode.selectItem(at: modeIndex(initial.parseMode))
       parse.stringValue = initial.parseCommand
       start.state = initial.loadOnStart ? .on : .off
@@ -124,23 +117,33 @@ enum ExternalSecretForm {
     scroll.documentView = grid
 
     let alert = NSAlert()
-    alert.messageText = initial == nil ? "Connect an External Secret" : "Edit External Secret"
+    alert.messageText = editing ? "Edit External Secret" : "Connect an External Secret"
     alert.informativeText =
       "Choose an approved reusable Loader. Provider, reference, and configuration are passed "
       + "to it only while loading. Loaded plaintext stays in daemon memory."
+    if needsLoader, !loaders.isEmpty {
+      alert.informativeText += " The previous Loader revision changed. Choose a Loader to review."
+    }
     alert.icon = NSImage(systemSymbolName: "externaldrive.badge.key", accessibilityDescription: nil)
     alert.accessoryView = scroll
-    alert.addButton(withTitle: initial == nil ? "Review & Connect" : "Review & Save")
+    alert.addButton(withTitle: editing ? "Review & Save" : "Review & Connect")
     alert.addButton(withTitle: "Test Connection")
     alert.addButton(withTitle: "Cancel")
+    alert.buttons[0].isEnabled = !loaders.isEmpty
+    alert.buttons[1].isEnabled = !loaders.isEmpty
     alert.buttons[2].keyEquivalent = "\u{1b}"
     alert.window.initialFirstResponder = name
-    let response = alert.runModal()
+    var response: NSApplication.ModalResponse
+    var selectedIndex: Int
+    repeat {
+      response = alert.runModal()
+      guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
+        return .cancel
+      }
+      selectedIndex = loader.indexOfSelectedItem - (needsLoader ? 1 : 0)
+      if !loaders.indices.contains(selectedIndex) { UI.info("Choose an approved Loader first.") }
+    } while !loaders.indices.contains(selectedIndex)
     _ = coordinator
-    guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
-      return .cancel
-    }
-    let selectedIndex = max(loader.indexOfSelectedItem, 0)
     let selectedLoader = loaders[selectedIndex]
     let result = ExternalSecretFormResult(
       name: trimmed(name.stringValue), scopes: splitList(scopes.stringValue),

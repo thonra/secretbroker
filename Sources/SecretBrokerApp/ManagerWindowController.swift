@@ -1,16 +1,9 @@
 import AppKit
 import SecretBrokerCore
 
-extension NSToolbarItem.Identifier {
-  fileprivate static let sbAdd = NSToolbarItem.Identifier("sb.add")
-  fileprivate static let sbRefresh = NSToolbarItem.Identifier("sb.refresh")
-  fileprivate static let sbPolicies = NSToolbarItem.Identifier("sb.policies")
-  fileprivate static let sbLoaders = NSToolbarItem.Identifier("sb.loaders")
-}
-
 /// Credential list, selected metadata, and the existing broker management actions.
 final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
-  NSWindowDelegate, NSToolbarDelegate
+  NSWindowDelegate
 {
   private let client: ApproverClient
   private var window: NSWindow!
@@ -49,13 +42,10 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     window.contentMinSize = NSSize(width: 720, height: 370)
     window.center()
 
-    let toolbar = NSToolbar(identifier: "sb.manager")
-    toolbar.delegate = self
-    toolbar.displayMode = .iconOnly
-    window.toolbar = toolbar
-    window.toolbarStyle = .unifiedCompact
-
     let content = NSView()
+    let controls = makeGlobalActions()
+    let controlsDivider = NSBox()
+    controlsDivider.boxType = .separator
     let sidebar = makeSidebar()
     let separator = NSBox()
     separator.boxType = .separator
@@ -67,24 +57,36 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     let statusDivider = NSBox()
     statusDivider.boxType = .separator
-    for view in [sidebar, separator, workspace!, statusDivider, statusLabel!] {
+    for view in [
+      controls, controlsDivider, sidebar, separator, workspace!, statusDivider, statusLabel!,
+    ] {
       view.translatesAutoresizingMaskIntoConstraints = false
       content.addSubview(view)
     }
     NSLayoutConstraint.activate([
       sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-      sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+      controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
+      controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+      controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+      controls.heightAnchor.constraint(equalToConstant: 30),
+      controlsDivider.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 6),
+      controlsDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+      controlsDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      controlsDivider.heightAnchor.constraint(equalToConstant: 1),
+      sidebar.topAnchor.constraint(equalTo: controlsDivider.bottomAnchor),
       sidebar.bottomAnchor.constraint(equalTo: statusDivider.topAnchor),
       sidebar.widthAnchor.constraint(equalToConstant: 254),
       separator.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
       separator.topAnchor.constraint(equalTo: sidebar.topAnchor),
       separator.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+      separator.widthAnchor.constraint(equalToConstant: 1),
       workspace.leadingAnchor.constraint(equalTo: separator.trailingAnchor),
       workspace.trailingAnchor.constraint(equalTo: content.trailingAnchor),
       workspace.topAnchor.constraint(equalTo: sidebar.topAnchor),
       workspace.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
       statusDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
       statusDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      statusDivider.heightAnchor.constraint(equalToConstant: 1),
       statusDivider.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -8),
       statusLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
       statusLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
@@ -139,41 +141,25 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     return sidebar
   }
 
-  // MARK: - toolbar
-
-  func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    [.sbAdd, .flexibleSpace, .sbRefresh, .sbLoaders, .sbPolicies]
+  private func makeGlobalActions() -> NSStackView {
+    let add = globalAction("Add Credential…", symbol: "plus", action: #selector(add))
+    let reload = globalAction("Reload", symbol: "arrow.clockwise", action: #selector(reloadList))
+    let loaders = globalAction("Loaders", symbol: "terminal", action: #selector(openLoaders))
+    let policies = globalAction(
+      "Policies", symbol: "slider.horizontal.3", action: #selector(openPolicies))
+    let stack = NSStackView(views: [add, NSView(), reload, loaders, policies])
+    stack.orientation = .horizontal
+    stack.alignment = .centerY
+    stack.spacing = 8
+    return stack
   }
 
-  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    toolbarDefaultItemIdentifiers(toolbar)
-  }
-
-  func toolbar(
-    _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
-    willBeInsertedIntoToolbar flag: Bool
-  ) -> NSToolbarItem? {
-    let spec: (String, String, Selector)
-    switch id {
-    case .sbAdd: spec = ("Add Credential", "plus", #selector(add))
-    case .sbRefresh: spec = ("Reload", "arrow.clockwise", #selector(reloadList))
-    case .sbPolicies: spec = ("Policies", "slider.horizontal.3", #selector(openPolicies))
-    case .sbLoaders: spec = ("Loaders", "terminal", #selector(openLoaders))
-    default: return nil
-    }
-    let (label, symbol, action) = spec
-    let item = NSToolbarItem(itemIdentifier: id)
-    item.label = label
-    item.paletteLabel = label
-    item.toolTip = label
-    item.target = self
-    item.action = action
-    let button = NSButton(title: label, target: self, action: action)
-    button.bezelStyle = .rounded
+  private func globalAction(_ title: String, symbol: String, action: Selector) -> NSButton {
+    let button = detailAction(title, action)
     button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
     button.imagePosition = .imageLeading
-    item.view = button
-    return item
+    button.toolTip = title
+    return button
   }
 
   // MARK: - data and selection
@@ -246,7 +232,8 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         symbol: "key", title: "No credentials yet",
         message:
           "Add a local secret, connect an external secret, or configure an on-demand command.",
-        action: detailAction("Add Credential…", #selector(add)))
+        action: detailAction("Add Credential…", #selector(add)),
+        help: detailAction("Browser Import Help…", #selector(showBrowserImportHelp)))
     } else {
       view = emptyWorkspace(
         symbol: "key", title: "Select a credential",
@@ -273,7 +260,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   }
 
   private func emptyWorkspace(
-    symbol: String, title: String, message: String, action: NSButton? = nil
+    symbol: String, title: String, message: String, action: NSButton? = nil, help: NSButton? = nil
   ) -> NSView {
     let heading = UI.label(title, size: 22, weight: .semibold)
     let hint = UI.label(message, color: .secondaryLabelColor)
@@ -284,6 +271,11 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     if let action {
       stack.addArrangedSubview(action)
       stack.setCustomSpacing(17, after: hint)
+    }
+    if let help {
+      help.isBordered = false
+      help.contentTintColor = .linkColor
+      stack.addArrangedSubview(help)
     }
     stack.alignment = .centerX
     let view = NSView()
@@ -299,6 +291,25 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   // MARK: - actions
 
   @objc private func reloadList() { reload() }
+
+  @objc private func showBrowserImportHelp() {
+    let alert = NSAlert()
+    alert.messageText = "Import a Browser Session"
+    alert.informativeText =
+      "Run the command in Terminal with your site’s scope, browser, and profile. "
+      + "A live import reads the profile’s current cookies on each request. "
+      + "Add --snapshot to save a copy of the current cookies. "
+      + "An MCP agent can request a live import with sb_request_scope."
+    let example = UI.label(
+      "secretbroker import --scope example.test --browser chrome --profile Default")
+    example.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    example.isSelectable = true
+    example.preferredMaxLayoutWidth = 380
+    example.frame.size = example.fittingSize
+    alert.accessoryView = example
+    alert.addButton(withTitle: "Done")
+    alert.runModal()
+  }
 
   @objc private func refreshSecret() {
     guard let credential = selected, credential.externalSecret == true else {
@@ -469,15 +480,17 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
 
   private func addExternalSecret(
     initial: ExternalSecretFormResult? = nil, updatingID: String? = nil,
-    expectedRevision: String? = nil
+    expectedRevision: String? = nil, previousLoaders: [ExternalLoaderMeta] = []
   ) {
-    let loaders = client.oneShot(RPCRequest(op: "list_external_loaders"))?.externalLoaders ?? []
-    guard !loaders.isEmpty else {
+    let loaders =
+      client.oneShot(RPCRequest(op: "list_external_loaders"))?.externalLoaders ?? previousLoaders
+    guard !loaders.isEmpty || initial != nil else {
       UI.info("Create a reusable Loader first. The Loader Manager will open now.")
       loaderWindow.show()
       return
     }
-    let action = ExternalSecretForm.run(loaders: loaders, initial: initial)
+    let action = ExternalSecretForm.run(
+      loaders: loaders, initial: initial, editing: updatingID != nil)
     let form: ExternalSecretFormResult
     let operation: String
     switch action {
@@ -489,6 +502,11 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       operation = "test_external"
     case .cancel:
       return
+    }
+    let reopen: (ManagerWindowController) -> Void = { manager in
+      manager.addExternalSecret(
+        initial: form, updatingID: updatingID, expectedRevision: expectedRevision,
+        previousLoaders: loaders)
     }
     do {
       if operation != "test_external", form.name.isEmpty || form.scopes.isEmpty {
@@ -544,23 +562,17 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
               } else {
                 UI.info("Connection test failed: \(response.error?.message ?? "unknown error")")
               }
-              self.addExternalSecret(
-                initial: form, updatingID: updatingID,
-                expectedRevision: expectedRevision)
+              reopen(self)
             }
           } catch let error as SBError {
             DispatchQueue.main.async { [weak self] in
               UI.info("Connection test failed: \(error.message)")
-              self?.addExternalSecret(
-                initial: form, updatingID: updatingID,
-                expectedRevision: expectedRevision)
+              if let self { reopen(self) }
             }
           } catch {
             DispatchQueue.main.async { [weak self] in
               UI.info("Connection test failed: the daemon became unavailable.")
-              self?.addExternalSecret(
-                initial: form, updatingID: updatingID,
-                expectedRevision: expectedRevision)
+              if let self { reopen(self) }
             }
           }
         } else {
@@ -569,7 +581,8 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
             guard let self else { return }
             self.reload()
             if response?.ok != true {
-              UI.info("Connect failed: \(response?.error?.message ?? "daemon unavailable")")
+              UI.info("Save failed: \(response?.error?.message ?? "daemon unavailable")")
+              reopen(self)
             }
           }
         }
@@ -577,16 +590,12 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     } catch let error as SBError {
       UI.info(error.message)
       DispatchQueue.main.async { [weak self] in
-        self?.addExternalSecret(
-          initial: form, updatingID: updatingID,
-          expectedRevision: expectedRevision)
+        if let self { reopen(self) }
       }
     } catch {
       UI.info("The external secret definition is invalid.")
       DispatchQueue.main.async { [weak self] in
-        self?.addExternalSecret(
-          initial: form, updatingID: updatingID,
-          expectedRevision: expectedRevision)
+        if let self { reopen(self) }
       }
     }
   }
@@ -727,7 +736,8 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
             guard let self else { return }
             self.reload()
             if response?.ok != true {
-              UI.info("Add failed: \(response?.error?.message ?? "daemon unavailable")")
+              UI.info("Save failed: \(response?.error?.message ?? "daemon unavailable")")
+              self.addCommandProvider(initial: form)
             }
           }
         }

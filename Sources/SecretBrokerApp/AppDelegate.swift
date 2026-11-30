@@ -2,17 +2,18 @@ import AppKit
 import SecretBrokerCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-  private struct ProvisioningApprovalDescriptor {
-    let title: String
-    let approveTitle: String
-    let authenticationReason: String
-    let fallbackSummary: String
-    let executesCode: Bool
-  }
-
   private var statusItem: NSStatusItem!
   private let daemon = DaemonController()
   private let client = ApproverClient()
+  private let feedbackPopover = NSPopover()
+  private var panicInProgress = false
+  private var lastPanicResult: (status: String, detail: String)?
+  private lazy var approvals = ApprovalController(
+    client: client,
+    onRequestEnded: { [weak self] title in
+      guard let self, !self.panicInProgress else { return }
+      self.showFeedback(title, detail: "Ask the requester to submit the request again.")
+    })
   private lazy var manager = ManagerWindowController(client: client)
   private lazy var providerSessions = ProviderSessionController(client: client)
 
@@ -35,8 +36,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let menu = NSMenu()
     menu.delegate = self
     statusItem.menu = menu
+    feedbackPopover.behavior = .transient
 
-    client.onRequest = { [weak self] req in self?.present(req) }
+    client.onRequest = { [weak self] request, deadline in
+      self?.approvals.enqueue(request, deadline: deadline)
+    }
+    client.onCancellation = { [weak self] cancellation in
+      self?.approvals.cancel(cancellation)
+    }
+    client.onConnectionChange = { [weak self] connected in
+      if !connected { self?.approvals.disconnect() }
+    }
     client.onProviderLaunch = { [weak self] request in
       self?.providerSessions.launch(request)
     }
@@ -61,7 +71,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(.separator())
     add(menu, "Open Credential Manager", #selector(openManager), key: "o", symbol: "macwindow")
     menu.addItem(.separator())
-    add(menu, "Revoke All Grants", #selector(runPanic), symbol: "exclamationmark.octagon")
+    if panicInProgress {
+      menu.addItem(withTitle: "Revoking all grants…", action: nil, keyEquivalent: "")
+    } else {
+      add(menu, "Revoke All Grants", #selector(runPanic), symbol: "exclamationmark.octagon")
+      if let lastPanicResult {
+        let item = menu.addItem(withTitle: lastPanicResult.status, action: nil, keyEquivalent: "")
+        let details = NSMenu()
+        for line in lastPanicResult.detail.split(whereSeparator: \.isNewline) {
+          details.addItem(withTitle: String(line), action: nil, keyEquivalent: "")
+        }
+        item.submenu = details
+      }
+    }
     add(menu, "Quit SecretBroker", #selector(quit), key: "q", symbol: "power")
   }
 
@@ -74,109 +96,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func openManager() { manager.show() }
-  @objc private func runPanic() { _ = client.oneShot(RPCRequest(op: "panic")) }
+
+  @objc private func runPanic() {
+    guard !panicInProgress else { return }
+    panicInProgress = true
+    DispatchQueue.main.async { [weak self] in
+      self?.showFeedback("Revoking all grants…", detail: "Waiting for the daemon to confirm.")
+    }
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let self else { return }
+      let response = self.client.oneShot(RPCRequest(op: "panic"))
+      DispatchQueue.main.async { [weak self] in self?.showPanicResult(response) }
+    }
+  }
+
+  private func showPanicResult(_ response: RPCResponse?) {
+    panicInProgress = false
+    guard let response, response.ok else {
+      let detail = response?.error?.message ?? "The daemon did not confirm revocation."
+      lastPanicResult = ("Last revocation failed", detail)
+      showFeedback("Revocation failed", detail: detail)
+      return
+    }
+    let detail: String
+    if let result = response.panic {
+      detail = """
+        Grants revoked: \(result.revokedGrants) (proxy: \(result.revokedProxyGrants))
+        Acquisitions cancelled: \(result.cancelledAcquisitions)
+        Cached External Secrets cleared: \(result.clearedExternalSecrets)
+        """
+    } else {
+      detail = response.message ?? "The daemon confirmed revocation."
+    }
+    lastPanicResult = ("Last revocation succeeded", detail)
+    showFeedback("Revocation complete", detail: detail)
+  }
+
+  private func showFeedback(_ title: String, detail: String) {
+    guard let button = statusItem.button else { return }
+    let heading = UI.label(title, size: 14, weight: .semibold)
+    let message = UI.label(detail, size: 12, color: .secondaryLabelColor)
+    message.preferredMaxLayoutWidth = 280
+    let content = UI.verticalStack([heading, message], spacing: 6)
+    content.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+    let controller = NSViewController()
+    controller.view = content
+    feedbackPopover.contentViewController = controller
+    feedbackPopover.contentSize = content.fittingSize
+    if !feedbackPopover.isShown {
+      feedbackPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+  }
+
   @objc private func quit() { NSApp.terminate(nil) }
-
-  // MARK: - approval panel (contract §4.2)
-
-  private func present(_ req: ApprovalRequest) {
-    NSApp.activate(ignoringOtherApps: true)
-    let scope = sanitizedDisplay(req.scope)
-
-    if req.kind != "release" {
-      guard let descriptor = provisioningDescriptor(for: req.kind, scope: scope) else {
-        client.sendDecision(ApprovalDecision(id: req.id, approved: false))
-        return
-      }
-      let panel = ApprovalPanel(
-        request: req, title: descriptor.title, approveTitle: descriptor.approveTitle,
-        summary: req.summary ?? descriptor.fallbackSummary, executesCode: descriptor.executesCode)
-      if panel.runModal() != nil {
-        UI.authenticate(reason: descriptor.authenticationReason) { [weak self] ok in
-          self?.client.sendDecision(ApprovalDecision(id: req.id, approved: ok))
-        }
-      } else {
-        client.sendDecision(ApprovalDecision(id: req.id, approved: false))
-      }
-      return
-    }
-
-    let panel = ApprovalPanel(
-      request: req, title: "Credential Access Request", approveTitle: "Approve…",
-      summary: req.summary, executesCode: false)
-    guard let grant = panel.runModal() else {
-      client.sendDecision(ApprovalDecision(id: req.id, approved: false))
-      return
-    }
-    UI.authenticate(reason: "Approve access to \(scope)") { [weak self] ok in
-      self?.client.sendDecision(
-        ok
-          ? ApprovalDecision(
-            id: req.id, approved: true, grantScope: grant.rawValue,
-            windowSecs: grant == .window ? req.defaultWindowSecs : nil)
-          : ApprovalDecision(id: req.id, approved: false))
-    }
-  }
-
-  private func provisioningDescriptor(
-    for kind: String, scope: String
-  ) -> ProvisioningApprovalDescriptor? {
-    switch kind {
-    case "import":
-      return ProvisioningApprovalDescriptor(
-        title: "Login Session Import Request", approveTitle: "Import",
-        authenticationReason: "Import the \(scope) login session",
-        fallbackSummary: "Requests the \(scope) login session.", executesCode: false)
-    case "provider-add":
-      return ProvisioningApprovalDescriptor(
-        title: "Add Command Provider?", approveTitle: "Add Provider",
-        authenticationReason: "Add the command provider for \(scope)",
-        fallbackSummary: "Requests permission to register commands for \(scope).",
-        executesCode: true)
-    case "provider-test":
-      return ProvisioningApprovalDescriptor(
-        title: "Test Command Provider?", approveTitle: "Run Test",
-        authenticationReason: "Test the unsaved command provider",
-        fallbackSummary: "Requests permission to test commands for \(scope).",
-        executesCode: true)
-    case "external-add":
-      return ProvisioningApprovalDescriptor(
-        title: "Connect External Secret?", approveTitle: "Connect",
-        authenticationReason: "Connect the external secret for \(scope)",
-        fallbackSummary: "Requests permission to connect an external secret for \(scope).",
-        executesCode: true)
-    case "external-test":
-      return ProvisioningApprovalDescriptor(
-        title: "Test External Secret Loader?", approveTitle: "Run Test",
-        authenticationReason: "Test the unsaved external secret loader",
-        fallbackSummary: "Requests permission to test an external Loader for \(scope).",
-        executesCode: true)
-    case "external-refresh":
-      return ProvisioningApprovalDescriptor(
-        title: "Refresh External Secret?", approveTitle: "Refresh",
-        authenticationReason: "Refresh the external secret for \(scope)",
-        fallbackSummary: "Requests permission to refresh the external secret for \(scope).",
-        executesCode: true)
-    case "external-update":
-      return ProvisioningApprovalDescriptor(
-        title: "Update External Secret?", approveTitle: "Update",
-        authenticationReason: "Update the external secret for \(scope)",
-        fallbackSummary: "Requests permission to update the external secret for \(scope).",
-        executesCode: true)
-    case "external-loader-add":
-      return ProvisioningApprovalDescriptor(
-        title: "Add Reusable Loader?", approveTitle: "Add Loader",
-        authenticationReason: "Add the reusable external Loader",
-        fallbackSummary: "Requests permission to add a reusable External Loader.",
-        executesCode: true)
-    case "external-loader-update":
-      return ProvisioningApprovalDescriptor(
-        title: "Update Reusable Loader?", approveTitle: "Update Loader",
-        authenticationReason: "Update the reusable external Loader",
-        fallbackSummary: "Requests permission to update a reusable External Loader.",
-        executesCode: true)
-    default:
-      return nil
-    }
-  }
 }

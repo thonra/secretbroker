@@ -7,9 +7,12 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     case once, window, session
 
     static func available(for request: ApprovalRequest) -> [Grant] {
-      allCases.filter {
-        (request.kind == "release" || $0 == .once) && request.allowedGrants.contains($0.rawValue)
+      let offered = allCases.filter { request.allowedGrants.contains($0.rawValue) }
+      // Older daemons listed both reuse modes even when policy would ignore the choice.
+      if request.kind != "release" || (offered.contains(.window) && offered.contains(.session)) {
+        return offered.filter { $0 == .once }
       }
+      return offered.filter { $0 != .window || request.defaultWindowSecs > 0 }
     }
 
     func title(windowSeconds: Int) -> String {
@@ -34,7 +37,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
   private let denyButton = NSButton(title: "Deny", target: nil, action: nil)
   private let grants: [Grant]
   private var durationPicker: NSSegmentedControl?
-  private var choice: Grant?
+  private var onDecision: ((Grant?) -> Void)?
 
   init(
     request: ApprovalRequest, title: String, approveTitle: String, summary: String?,
@@ -48,7 +51,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     panel.title = "SecretBroker Approval"
     panel.delegate = self
     panel.isReleasedWhenClosed = false
-    panel.isFloatingPanel = false
+    panel.isFloatingPanel = true
 
     let width: CGFloat = 552
     let scope = sanitizedDisplay(request.scope)
@@ -76,6 +79,13 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
         field("Credential", value: sanitizedDisplay(request.credentialName), width: width),
         at: 1)
       fields.insert(field("Delivery", value: delivery(request.mode), width: width), at: 2)
+    }
+    if let seconds = request.grantTTLSeconds, seconds > 0 {
+      fields.append(
+        field("Grant lifetime", value: Grant.window.title(windowSeconds: seconds), width: width))
+    }
+    if let uses = request.grantMaxUses, uses > 0 {
+      fields.append(field("Grant use limit", value: String(uses), width: width))
     }
 
     let details = UI.verticalStack(fields, spacing: 9)
@@ -149,6 +159,10 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       body.append(
         UI.label("Approval requires authentication.", size: 12, color: .secondaryLabelColor))
     }
+    if let deadline = request.deadline {
+      let time = DateFormatter.localizedString(from: deadline, dateStyle: .none, timeStyle: .medium)
+      body.append(UI.label("Respond by \(time).", size: 12, color: .secondaryLabelColor))
+    }
 
     denyButton.target = self
     denyButton.action = #selector(deny)
@@ -178,10 +192,15 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     panel.center()
   }
 
-  func runModal() -> Grant? {
-    NSApp.runModal(for: panel)
+  func show(onDecision: @escaping (Grant?) -> Void) {
+    self.onDecision = onDecision
+    NSApp.activate(ignoringOtherApps: true)
+    panel.makeKeyAndOrderFront(nil)
+  }
+
+  func dismiss() {
+    onDecision = nil
     panel.orderOut(nil)
-    return choice
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -190,14 +209,19 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
   }
 
   @objc private func deny() {
-    NSApp.stopModal()
+    complete(with: nil)
   }
 
   @objc private func approve() {
     let index = durationPicker?.selectedSegment ?? 0
     guard grants.indices.contains(index) else { return }
-    choice = grants[index]
-    NSApp.stopModal()
+    complete(with: grants[index])
+  }
+
+  private func complete(with grant: Grant?) {
+    let handler = onDecision
+    dismiss()
+    handler?(grant)
   }
 
   private func field(
@@ -247,7 +271,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     let reusable = grants.contains(.window) || grants.contains(.session)
     let note =
       reusable
-      ? "Approval requires authentication. Reuse depends on policy for the same request."
+      ? "Reuse applies to the same request under the current policy. Approval requires authentication."
       : "Approval requires authentication."
     return UI.verticalStack(
       [caption, options, UI.label(note, size: 12, color: .secondaryLabelColor)], spacing: 6)
