@@ -33,10 +33,20 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     }
   }
 
+  static func releaseTitle(for mode: String) -> String? {
+    switch mode {
+    case "proxy": return "Loopback Proxy Request"
+    case "exec": return "Run a Command"
+    case "state": return "Create a Plaintext State File"
+    case "raw": return "Reveal a Credential"
+    default: return nil
+    }
+  }
+
   private let panel: NSPanel
   private let denyButton = NSButton(title: "Deny", target: nil, action: nil)
   private let grants: [Grant]
-  private var durationPicker: NSSegmentedControl?
+  private var durationPicker: NSPopUpButton?
   private var onDecision: ((Grant?) -> Void)?
 
   init(
@@ -52,80 +62,85 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     panel.delegate = self
     panel.isReleasedWhenClosed = false
     panel.isFloatingPanel = true
+    panel.autorecalculatesKeyViewLoop = true
 
     let width: CGFloat = 552
     let scope = sanitizedDisplay(request.scope)
-    let titleLabel = UI.label(title, size: 22, weight: .semibold)
-    let header = NSStackView(views: [
-      UI.symbol(
-        executesCode ? "terminal.fill" : "lock.shield", size: 24, color: .controlAccentColor),
-      titleLabel,
-    ])
-    header.orientation = .horizontal
-    header.alignment = .centerY
-    header.spacing = 12
+    let isRelease = request.kind == "release"
+    let isProxy = isRelease && request.mode == "proxy"
+    let header: NSStackView
+    if isRelease, !request.credentialName.isEmpty {
+      let kind = UI.label(title, size: 12, weight: .medium, color: .secondaryLabelColor)
+      let headline = UI.label(
+        "Use \(sanitizedDisplay(request.credentialName))?", size: 26, weight: .semibold)
+      headline.preferredMaxLayoutWidth = width
+      header = UI.verticalStack([kind, headline], spacing: 5)
+    } else {
+      header = NSStackView(views: [
+        UI.symbol(
+          executesCode ? "terminal.fill" : "lock.shield", size: 22, color: .secondaryLabelColor),
+        UI.label(title, size: 23, weight: .semibold),
+      ])
+      header.orientation = .horizontal
+      header.alignment = .centerY
+      header.spacing = 10
+    }
 
-    var fields = [
-      field("Scope", value: scope, width: width, monospaced: true),
-      field(
-        request.clientIdentity == nil ? "Caller identity" : "Verified caller",
-        value: sanitizedDisplay(request.clientIdentity ?? "Unverified caller"), width: width),
-    ]
+    let target = UI.label(scope)
+    target.font = .monospacedSystemFont(ofSize: 17, weight: .medium)
+    target.lineBreakMode = .byCharWrapping
+    target.isSelectable = true
+    target.preferredMaxLayoutWidth = isProxy ? width - 24 : width
+    let scopeLabel = UI.label("Scope", size: 12, weight: .medium, color: .secondaryLabelColor)
+    target.setAccessibilityTitleUIElement(scopeLabel)
+    let destination = UI.verticalStack([scopeLabel, target], spacing: 4)
+    destination.widthAnchor.constraint(equalToConstant: isProxy ? width - 24 : width).isActive =
+      true
+
+    let caller = field(
+      request.clientIdentity == nil ? "Caller identity" : "Verified caller",
+      value: sanitizedDisplay(request.clientIdentity ?? "Unverified caller"),
+      width: width, weight: .semibold)
+    let grant = isProxy ? proxyGrant(request, destination: destination, width: width) : destination
+    var fields: [NSView] = [caller, grant]
     if let label = request.clientLabel, !label.isEmpty {
-      fields.append(field("Self-reported label", value: sanitizedDisplay(label), width: width))
-    }
-    if request.kind == "release" {
-      fields.insert(
-        field("Credential", value: sanitizedDisplay(request.credentialName), width: width),
-        at: 1)
-      fields.insert(field("Delivery", value: delivery(request.mode), width: width), at: 2)
-    }
-    let isProxy = request.mode == "proxy"
-    if let seconds = request.grantTTLSeconds, seconds > 0 {
       fields.append(
         field(
-          isProxy ? "Grant lifetime" : "Material lifetime",
-          value: Grant.window.title(windowSeconds: seconds), width: width))
+          "Self-reported label", value: sanitizedDisplay(label), width: width,
+          color: .secondaryLabelColor))
     }
-    if isProxy, let uses = request.grantMaxUses, uses > 0 {
-      fields.append(field("Grant use limit", value: String(uses), width: width))
+    if isRelease, Self.releaseTitle(for: request.mode) == nil {
+      fields.append(field("Delivery", value: sanitizedDisplay(request.mode), width: width))
     }
+    let details = UI.verticalStack(fields, spacing: 10)
+    details.setCustomSpacing(13, after: caller)
 
-    let details = UI.verticalStack(fields, spacing: 9)
     if let summary, !summary.isEmpty {
-      // The daemon sanitizes the values and supplies deliberate line breaks in its summary.
-      let operation = UI.label(summary, size: 12)
-      operation.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-      operation.lineBreakMode = .byCharWrapping
-      operation.isSelectable = true
-      operation.preferredMaxLayoutWidth = width - 24
-      operation.widthAnchor.constraint(equalToConstant: width - 24).isActive = true
-      let heading = UI.label("Operation", size: 13, weight: .semibold)
-      let operationStack = UI.verticalStack([heading, operation], spacing: 6)
-      operationStack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-      let surface = NSBox()
-      surface.boxType = .custom
-      surface.borderWidth = 0
-      surface.cornerRadius = 10
-      surface.fillColor = .labelColor.withAlphaComponent(0.055)
-      surface.contentViewMargins = .zero
-      surface.contentView = operationStack
-      surface.widthAnchor.constraint(equalToConstant: width).isActive = true
-      surface.heightAnchor.constraint(equalToConstant: operationStack.fittingSize.height).isActive =
-        true
-      details.addArrangedSubview(surface)
-      if let lastField = fields.last { details.setCustomSpacing(16, after: lastField) }
+      // Preserve the daemon's summary, including argument and recipe line breaks.
+      if isProxy, !summary.contains("\n") {
+        let operation = UI.label(summary, color: .secondaryLabelColor)
+        operation.preferredMaxLayoutWidth = width
+        details.addArrangedSubview(operation)
+      } else {
+        details.addArrangedSubview(operationDetails(summary, width: width))
+      }
+      if let lastField = fields.last { details.setCustomSpacing(13, after: lastField) }
+    }
+    if isRelease, !isProxy, let seconds = request.grantTTLSeconds, seconds > 0 {
+      details.addArrangedSubview(
+        field("Material lifetime", value: Grant.window.title(windowSeconds: seconds), width: width))
     }
     details.frame.size = details.fittingSize
     let detailsHeight = min(details.fittingSize.height, 310)
 
     var body = [header as NSView]
     if detailsHeight < details.fittingSize.height {
-      let scroll = NSScrollView()
+      let scroll = KeyboardScrollView()
       scroll.drawsBackground = false
       scroll.hasVerticalScroller = true
       scroll.autohidesScrollers = true
       scroll.scrollerStyle = .overlay
+      scroll.focusRingType = .exterior
       scroll.documentView = details
       scroll.setAccessibilityLabel("Request details")
       scroll.widthAnchor.constraint(equalToConstant: width).isActive = true
@@ -162,11 +177,6 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       body.append(
         UI.label("Approval requires authentication.", size: 12, color: .secondaryLabelColor))
     }
-    if let deadline = request.deadline {
-      let time = DateFormatter.localizedString(from: deadline, dateStyle: .none, timeStyle: .medium)
-      body.append(UI.label("Respond by \(time).", size: 12, color: .secondaryLabelColor))
-    }
-
     denyButton.target = self
     denyButton.action = #selector(deny)
     denyButton.bezelStyle = .rounded
@@ -177,12 +187,19 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     if !grants.isEmpty {
       let approve = NSButton(title: approveTitle, target: self, action: #selector(approve))
       approve.bezelStyle = .rounded
+      approve.bezelColor = .controlAccentColor
       // Leave Return unassigned. Tab and Space can still deliberately activate this button.
       approve.keyEquivalent = ""
       buttons.addArrangedSubview(approve)
     }
-    let footer = NSStackView(views: [NSView(), buttons])
+    var footerViews: [NSView] = []
+    if let deadline = request.deadline {
+      let time = DateFormatter.localizedString(from: deadline, dateStyle: .none, timeStyle: .medium)
+      footerViews.append(UI.label("Respond by \(time)", size: 12, color: .secondaryLabelColor))
+    }
+    let footer = NSStackView(views: footerViews + [NSView(), buttons])
     footer.orientation = .horizontal
+    footer.alignment = .centerY
     footer.widthAnchor.constraint(equalToConstant: width).isActive = true
     body.append(footer)
 
@@ -192,11 +209,14 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     panel.setContentSize(NSSize(width: width + 48, height: content.fittingSize.height))
     panel.defaultButtonCell = nil
     panel.initialFirstResponder = denyButton
-    panel.center()
   }
 
   func show(onDecision: @escaping (Grant?) -> Void) {
     self.onDecision = onDecision
+    if let visible = WindowPlacement.activeDisplay()?.visibleFrame {
+      panel.setFrameOrigin(
+        WindowPlacement.centeredOrigin(size: panel.frame.size, around: visible, within: visible))
+    }
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
   }
@@ -216,7 +236,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
   }
 
   @objc private func approve() {
-    let index = durationPicker?.selectedSegment ?? 0
+    let index = durationPicker?.indexOfSelectedItem ?? 0
     guard grants.indices.contains(index) else { return }
     complete(with: grants[index])
   }
@@ -228,12 +248,12 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
   }
 
   private func field(
-    _ name: String, value: String, width: CGFloat, monospaced: Bool = false
+    _ name: String, value: String, width: CGFloat, weight: NSFont.Weight = .regular,
+    color: NSColor = .labelColor
   ) -> NSStackView {
     let caption = UI.label(name, size: 12, weight: .medium, color: .secondaryLabelColor)
     caption.widthAnchor.constraint(equalToConstant: 128).isActive = true
-    let label = UI.label(value)
-    if monospaced { label.font = .monospacedSystemFont(ofSize: 13, weight: .medium) }
+    let label = UI.label(value, weight: weight, color: color)
     label.lineBreakMode = .byCharWrapping
     label.isSelectable = true
     label.setAccessibilityTitleUIElement(caption)
@@ -246,25 +266,66 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     return row
   }
 
-  private func delivery(_ mode: String) -> String {
-    switch mode {
-    case "exec": return "Run a command (exec)"
-    case "proxy": return "Loopback proxy (proxy)"
-    case "state": return "Plaintext state file (state)"
-    case "raw": return "Plaintext reveal (raw)"
-    default: return sanitizedDisplay(mode)
+  private func operationDetails(_ summary: String, width: CGFloat) -> NSView {
+    let operation = UI.label(summary, size: 12)
+    operation.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+    operation.lineBreakMode = .byCharWrapping
+    operation.isSelectable = true
+    operation.preferredMaxLayoutWidth = width - 24
+    operation.widthAnchor.constraint(equalToConstant: width - 24).isActive = true
+    return surface(
+      UI.verticalStack([UI.label("Operation", weight: .semibold), operation], spacing: 6),
+      width: width)
+  }
+
+  private func proxyGrant(_ request: ApprovalRequest, destination: NSStackView, width: CGFloat)
+    -> NSView
+  {
+    var limits: [(String, String)] = []
+    if let seconds = request.grantTTLSeconds, seconds > 0 {
+      limits.append(("Grant lifetime", Grant.window.title(windowSeconds: seconds)))
     }
+    if let uses = request.grantMaxUses, uses > 0 {
+      limits.append(("Use limit", uses == 1 ? "1 request" : "\(uses) requests"))
+    }
+    var rows: [NSView] = [destination]
+    if !limits.isEmpty {
+      let gap: CGFloat = 18
+      let columnWidth = (width - 24 - CGFloat(limits.count - 1) * gap) / CGFloat(limits.count)
+      let metrics = limits.map { name, value in
+        let caption = UI.label(name, size: 12, color: .secondaryLabelColor)
+        let label = UI.label(value, size: 15, weight: .semibold)
+        label.preferredMaxLayoutWidth = columnWidth
+        label.setAccessibilityTitleUIElement(caption)
+        let column = UI.verticalStack([caption, label], spacing: 3)
+        column.widthAnchor.constraint(equalToConstant: columnWidth).isActive = true
+        return column
+      }
+      let row = NSStackView(views: metrics)
+      row.orientation = .horizontal
+      row.alignment = .top
+      row.spacing = gap
+      rows.append(row)
+    }
+    return surface(UI.verticalStack(rows, spacing: 13), width: width)
+  }
+
+  private func surface(_ content: NSStackView, width: CGFloat) -> NSBox {
+    content.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+    let box = UI.surface()
+    box.contentView = content
+    box.widthAnchor.constraint(equalToConstant: width).isActive = true
+    box.heightAnchor.constraint(equalToConstant: content.fittingSize.height).isActive = true
+    return box
   }
 
   private func duration(windowSeconds: Int) -> NSStackView {
     let caption = UI.label(
-      "Approval duration", size: 12, weight: .medium, color: .secondaryLabelColor)
+      "Approval Reuse", size: 13, weight: .semibold)
     let options: NSView
     if grants.count > 1 {
-      let picker = NSSegmentedControl(
-        labels: grants.map { $0.title(windowSeconds: windowSeconds) },
-        trackingMode: .selectOne, target: nil, action: nil)
-      picker.selectedSegment = 0
+      let picker = NSPopUpButton()
+      picker.addItems(withTitles: grants.map { $0.title(windowSeconds: windowSeconds) })
       picker.setAccessibilityLabel(caption.stringValue)
       durationPicker = picker
       options = picker
@@ -276,7 +337,11 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       reusable
       ? "Reuse applies to the same request under the current policy. Approval requires authentication."
       : "Approval requires authentication."
+    let choice = NSStackView(views: [caption, options])
+    choice.orientation = .horizontal
+    choice.alignment = .centerY
+    choice.spacing = 10
     return UI.verticalStack(
-      [caption, options, UI.label(note, size: 12, color: .secondaryLabelColor)], spacing: 6)
+      [choice, UI.label(note, size: 12, color: .secondaryLabelColor)], spacing: 7)
   }
 }

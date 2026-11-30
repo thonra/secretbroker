@@ -41,10 +41,10 @@ enum ExternalLoaderForm {
       extensionName: nil, sample: ""),
   ]
 
+  @MainActor
   static func run(
-    initial: ExternalLoaderFormResult? = nil, editing: Bool = false
-  ) -> ExternalLoaderFormResult? {
-    NSApp.activate(ignoringOtherApps: true)
+    on parent: NSWindow, initial: ExternalLoaderFormResult? = nil, editing: Bool = false
+  ) async -> ExternalLoaderFormResult? {
     let name = field("For example, Company Vault Loader")
     let preset = NSPopUpButton()
     preset.addItems(withTitles: presets.map(\.name))
@@ -113,7 +113,7 @@ enum ExternalLoaderForm {
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = name
     _ = coordinator
-    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    guard await UI.sheet(alert, on: parent) == .alertFirstButtonReturn else { return nil }
     return ExternalLoaderFormResult(
       name: trimmed(name.stringValue), preset: preset.titleOfSelectedItem ?? "Custom",
       command: trimmed(command.stringValue), managedCode: code.string,

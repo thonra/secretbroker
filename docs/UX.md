@@ -173,9 +173,10 @@ removes temporary material, cancels active loads, and clears cached plaintext.
 - removes temporary material;
 - writes an audit event.
 
-The app shows progress while the daemon responds, then keeps the result in the
-menu. The proxy count describes the proxy material discarded as part of the
-same revocation. Stored credentials remain in the vault.
+The app shows progress while the daemon responds and keeps the result in the
+menu. When the menu-bar icon is obscured, the visible manager shows feedback
+in its status line. The proxy count describes the proxy material discarded as
+part of the same revocation. Stored credentials remain in the vault.
 
 ## Credential-use modes
 
@@ -255,21 +256,24 @@ For an External Secret, the status comes from the daemon. Reveal and Copy requir
 a cached value and authentication. An on-demand command generates its value
 during an approved request, so Reveal and Copy are unavailable for that source.
 
-**Add Credential** opens the source chooser for local, external, and on-demand
-credentials. **Browser Import Help** in the empty manager shows the CLI import
-command, live and snapshot behavior, and the agent’s MCP entry point.
+The empty manager centers **Add Credential**. With credentials present, use the
+plus button beside **Credentials**. Command-N opens the same menu for local,
+external, and on-demand credentials. Forms and confirmations open as sheets on
+the originating window. **Browser Import Help** shows the CLI import command,
+live and snapshot behavior, and the agent’s MCP entry point.
 
 When a Loader, External Secret, or on-demand command fails to save, the editor
 reopens with the draft in memory. Cancel closes the editor and discards the draft.
 
 ## Approval dialog
 
-A release request shows the requested scope, credential, delivery mode,
-broker-reported caller identity, self-reported label when present, and operation
-details. A proxy release shows the grant lifetime and maximum number of
-requests. An exec or state release shows the lifetime of the temporary
-material. The separate approval duration shows the applicable reuse choice for
-the exact request and current policy. An older daemon that sends both reuse
+Approval requests open in a separate panel centered on the active display.
+A release request leads with the credential, delivery action, and broker-reported
+caller identity, followed by the scope, self-reported label when present, and
+operation details. Each proxy grant shows the lifetime and request limit supplied
+by the daemon. Exec and state-file requests show the lifetime of temporary
+material when supplied. The separate approval reuse control applies to the
+exact request and current policy. An older daemon that sends both reuse
 choices without resolving the policy offers one-time approval in the app.
 
 Choose **Approve…** to continue to Touch ID or the account password. Return

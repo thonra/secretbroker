@@ -11,6 +11,28 @@ extension CredentialMeta {
   }
 }
 
+final class CredentialSelectionRowView: NSTableRowView {
+  override var isSelected: Bool {
+    didSet {
+      for case let cell as CredentialRowView in subviews { cell.setSelected(isSelected) }
+    }
+  }
+
+  override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+  override func didAddSubview(_ subview: NSView) {
+    super.didAddSubview(subview)
+    (subview as? CredentialRowView)?.setSelected(isSelected)
+  }
+
+  override func drawSelection(in dirtyRect: NSRect) {
+    let color: NSColor = isEmphasized ? .controlAccentColor : .secondaryLabelColor
+    color.setFill()
+    let marker = NSRect(x: 17, y: bounds.midY - 11, width: 3, height: 22)
+    NSBezierPath(roundedRect: marker, xRadius: 1.5, yRadius: 1.5).fill()
+  }
+}
+
 final class CredentialRowView: NSTableCellView {
   private let sourceLabel = NSTextField(labelWithString: "")
 
@@ -38,20 +60,16 @@ final class CredentialRowView: NSTableCellView {
     addSubview(row)
     NSLayoutConstraint.activate([
       icon.widthAnchor.constraint(equalToConstant: 20),
-      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
       row.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
   }
 
   required init?(coder: NSCoder) { nil }
 
-  override var backgroundStyle: NSView.BackgroundStyle {
-    didSet {
-      let selectedColor = NSColor.alternateSelectedControlTextColor
-      sourceLabel.textColor = backgroundStyle == .emphasized ? selectedColor : .secondaryLabelColor
-      imageView?.contentTintColor = sourceLabel.textColor
-    }
+  func setSelected(_ selected: Bool) {
+    textField?.font = .systemFont(ofSize: 13, weight: selected ? .semibold : .medium)
   }
 }
 
@@ -59,36 +77,17 @@ final class CredentialDetailView: NSView {
   private static let compactHeight: CGFloat = 350
   private var details: NSStackView?
 
-  init(credential: CredentialMeta, actions: [NSButton], delete: NSButton) {
+  init(
+    credential: CredentialMeta, valueActions: [NSButton],
+    sourceActions: [NSButton], delete: NSButton
+  ) {
     super.init(frame: .zero)
 
     let source = credential.sourcePresentation
     let name = UI.label(sanitizedDisplay(credential.name), size: 27, weight: .semibold)
     name.lineBreakMode = .byCharWrapping
-    let kind = UI.label(source.title, color: .secondaryLabelColor)
-    let title = UI.verticalStack([name, kind], spacing: 4)
-    let icon = UI.symbol(source.symbol, size: 25, color: .controlAccentColor)
-    let tile = NSBox()
-    tile.boxType = .custom
-    tile.borderWidth = 0
-    tile.cornerRadius = 13
-    tile.fillColor = .controlAccentColor.withAlphaComponent(0.12)
-    tile.addSubview(icon)
-    icon.translatesAutoresizingMaskIntoConstraints = false
-    let header = NSStackView(views: [tile, title])
-    header.orientation = .horizontal
-    header.alignment = .centerY
-    header.spacing = 15
-    NSLayoutConstraint.activate([
-      tile.widthAnchor.constraint(equalToConstant: 54),
-      tile.heightAnchor.constraint(equalToConstant: 54),
-      icon.centerXAnchor.constraint(equalTo: tile.centerXAnchor),
-      icon.centerYAnchor.constraint(equalTo: tile.centerYAnchor),
-    ])
-
-    let actionBar = NSStackView(views: actions)
-    actionBar.orientation = .horizontal
-    actionBar.spacing = 7
+    let kind = UI.label(source.title, size: 12, weight: .medium, color: .secondaryLabelColor)
+    let header = UI.verticalStack([kind, name], spacing: 4)
 
     let scopeText =
       credential.scopes.isEmpty
@@ -97,21 +96,22 @@ final class CredentialDetailView: NSView {
     let scopeSection = section(
       "Request Scopes", value: scopeText, monospace: !credential.scopes.isEmpty)
 
-    var metadata: [NSView] = []
+    let valueSection: NSStackView
     if credential.externalSecret == true {
-      metadata.append(section("External Status", value: sanitizedDisplay(credential.maskedPreview)))
+      valueSection = section(
+        "External Status", value: sanitizedDisplay(credential.maskedPreview), actions: valueActions)
     } else if credential.commandProvider == true {
       let detail =
         credential.mayRequireInteraction == true
         ? "Generated on demand. May require interactive sign-in." : "Generated on demand."
-      metadata.append(section("Value Availability", value: detail))
+      valueSection = section("Value Availability", value: detail)
     } else {
-      metadata.append(
-        section(
-          credential.live ? "Browser Profile" : "Masked Value",
-          value: sanitizedDisplay(credential.live ? credential.source : credential.maskedPreview),
-          monospace: true))
+      valueSection = section(
+        credential.live ? "Browser Profile" : "Masked Value",
+        value: sanitizedDisplay(credential.live ? credential.source : credential.maskedPreview),
+        monospace: true, actions: valueActions)
     }
+    var metadata: [NSView] = [valueSection]
     if credential.sensitive {
       let sensitive = NSStackView(views: [
         UI.symbol("lock.shield", size: 13, color: .secondaryLabelColor),
@@ -136,13 +136,19 @@ final class CredentialDetailView: NSView {
 
     let divider = NSBox()
     divider.boxType = .separator
-    let details = UI.verticalStack(
-      [header, actionBar, divider, scopeSection] + metadata, spacing: 17)
+    var sections: [NSView] = [header]
+    if !sourceActions.isEmpty { sections.append(actionRow(sourceActions)) }
+    sections += [divider, scopeSection] + metadata
+    let details = UI.verticalStack(sections, spacing: 17)
+    if !valueActions.isEmpty {
+      valueSection.widthAnchor.constraint(equalTo: details.widthAnchor, constant: -56).isActive =
+        true
+    }
     self.details = details
     let document = TopAlignedView()
     document.addSubview(details)
     details.translatesAutoresizingMaskIntoConstraints = false
-    let scroll = CredentialDetailScrollView()
+    let scroll = KeyboardScrollView()
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
@@ -194,27 +200,40 @@ final class CredentialDetailView: NSView {
     super.layout()
   }
 
-  private func section(_ title: String, value: String, monospace: Bool = false) -> NSStackView {
+  private func section(
+    _ title: String, value: String, monospace: Bool = false, actions: [NSButton] = []
+  ) -> NSStackView {
     let heading = UI.label(title, size: 12, weight: .semibold, color: .secondaryLabelColor)
     let description = UI.label(value)
     description.lineBreakMode = .byCharWrapping
     if monospace { description.font = .monospacedSystemFont(ofSize: 13, weight: .regular) }
-    return UI.verticalStack([heading, description], spacing: 5)
+    guard !actions.isEmpty else { return UI.verticalStack([heading, description], spacing: 5) }
+    description.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    for button in actions {
+      button.isBordered = false
+      button.font = .systemFont(ofSize: 12, weight: .semibold)
+    }
+    let row = NSStackView()
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 10
+    row.setViews([description], in: .leading)
+    row.setViews(actions, in: .trailing)
+    row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+    let box = UI.surface()
+    box.contentView = row
+    box.heightAnchor.constraint(equalToConstant: row.fittingSize.height).isActive = true
+    let section = UI.verticalStack([heading, box], spacing: 5)
+    box.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+    return section
   }
-}
 
-private final class CredentialDetailScrollView: NSScrollView {
-  override var acceptsFirstResponder: Bool { true }
-
-  // Keep the detail pane in the key-view loop with the standard keyboard setting.
-  override var canBecomeKeyView: Bool { window != nil && !isHiddenOrHasHiddenAncestor }
-
-  override func becomeFirstResponder() -> Bool { true }
-
-  override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 3, dy: 3) }
-
-  override func drawFocusRingMask() {
-    focusRingMaskBounds.fill()
+  private func actionRow(_ views: [NSView]) -> NSStackView {
+    let row = NSStackView(views: views)
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 8
+    return row
   }
 }
 

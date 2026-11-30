@@ -8,13 +8,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let feedbackPopover = NSPopover()
   private var panicInProgress = false
   private var lastPanicResult: (status: String, detail: String)?
+  private var lastApprovalNotice: String?
   private lazy var approvals = ApprovalController(
     client: client,
     onRequestEnded: { [weak self] title in
       guard let self, !self.panicInProgress else { return }
-      self.showFeedback(title, detail: "Ask the requester to submit the request again.")
+      let detail = "Ask the requester to submit the request again."
+      self.lastApprovalNotice = "\(title). \(detail)"
+      self.showFeedback(title, detail: detail)
     })
-  private lazy var manager = ManagerWindowController(client: client)
+  private var manager: ManagerWindowController?
   private lazy var providerSessions = ProviderSessionController(client: client)
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -39,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     feedbackPopover.behavior = .transient
 
     client.onRequest = { [weak self] request, deadline in
+      self?.lastApprovalNotice = nil
       self?.approvals.enqueue(request, deadline: deadline)
     }
     client.onCancellation = { [weak self] cancellation in
@@ -84,6 +88,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.submenu = details
       }
     }
+    if let lastApprovalNotice {
+      menu.addItem(withTitle: lastApprovalNotice, action: nil, keyEquivalent: "")
+    }
     add(menu, "Quit SecretBroker", #selector(quit), key: "q", symbol: "power")
   }
 
@@ -95,7 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if let symbol { it.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
   }
 
-  @objc private func openManager() { manager.show() }
+  @objc private func openManager() {
+    let manager = manager ?? ManagerWindowController(client: client)
+    self.manager = manager
+    manager.show()
+  }
 
   @objc private func runPanic() {
     guard !panicInProgress else { return }
@@ -133,7 +144,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   private func showFeedback(_ title: String, detail: String) {
-    guard let button = statusItem.button else { return }
+    guard let button = statusItem.button, canAnchorFeedback(to: button) else {
+      feedbackPopover.close()
+      manager?.showFeedback(title, detail: detail)
+      return
+    }
     let heading = UI.label(title, size: 14, weight: .semibold)
     let message = UI.label(detail, size: 12, color: .secondaryLabelColor)
     message.preferredMaxLayoutWidth = 280
@@ -143,9 +158,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     controller.view = content
     feedbackPopover.contentViewController = controller
     feedbackPopover.contentSize = content.fittingSize
-    if !feedbackPopover.isShown {
-      feedbackPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    feedbackPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+  }
+
+  private func canAnchorFeedback(to button: NSStatusBarButton) -> Bool {
+    guard statusItem.isVisible, !button.isHiddenOrHasHiddenAncestor,
+      let window = button.window, window.isVisible
+    else { return false }
+    let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+    guard let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) else {
+      return false
     }
+    return WindowPlacement.canAnchorMenuBarPopover(
+      to: anchor, on: screen.frame,
+      topLeft: screen.auxiliaryTopLeftArea, topRight: screen.auxiliaryTopRightArea)
   }
 
   @objc private func quit() { NSApp.terminate(nil) }
