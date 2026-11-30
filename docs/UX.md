@@ -164,6 +164,7 @@ removes temporary material, cancels active loads, and clears cached plaintext.
 
 “Revoke All Grants”:
 
+- withdraws pending approval prompts;
 - revokes active grants;
 - clears cached session and window approvals;
 - revokes proxy grants;
@@ -172,8 +173,9 @@ removes temporary material, cancels active loads, and clears cached plaintext.
 - removes temporary material;
 - writes an audit event.
 
-The app shows progress while the daemon responds, then reports the result.
-Stored credentials remain in the vault.
+The app shows progress while the daemon responds, then keeps the result in the
+menu. The proxy count describes the proxy material discarded as part of the
+same revocation. Stored credentials remain in the vault.
 
 ## Credential-use modes
 
@@ -289,15 +291,17 @@ Sensitive credentials downgrade `auto` to `each-time`. Panic clears session and 
 
 Session and window approvals apply to the exact scope, validated code
 identity/CDHash, credential content fingerprint, mode, and operation summary.
-Changing an executable build, argument, injection name, state format,
-credential value, live-cookie account, or mode requires a new approval.
+Changing an executable build, argument, injection name, state format, grant
+lifetime, use limit, credential value, live-cookie account, or mode requires a
+new approval.
 
 The authenticated client is the signed SecretBroker CLI, MCP server, or app—not an
 individual agent behind that client. Therefore identical requests made through
 the same signed binary share its session/window approval. Self-reported labels
 are display-only and do not create per-agent isolation.
 
-The default timeout is 60 seconds. A timeout returns `APPROVAL_TIMEOUT`.
+The default timeout is 60 seconds, including time in the daemon's prompt queue.
+A timeout returns `APPROVAL_TIMEOUT`.
 
 ### No connected app
 
@@ -339,8 +343,8 @@ usable cookie remains, the request fails with `CREDENTIAL_EXPIRED`.
 The MCP server publishes instructions and an authoring resource during
 initialization. Tool calls that need approval or provider interaction remain
 pending until the broker returns a decision and, when required, the Terminal
-session completes. JSON-RPC cancellation cancels the matching acquisition and
-process group.
+session completes. JSON-RPC cancellation withdraws a pending approval or
+cancels the matching acquisition and process group.
 
 The tools appear in new sessions after MCP registration:
 

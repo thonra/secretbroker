@@ -86,7 +86,8 @@ BIN=.build/debug ./smoke.sh
 ```
 
 The smoke test creates its own temporary support directory and never uses the
-production vault or Keychain item. If `swift build` fails because the local
+production vault or Keychain item. See the [local development app instructions](CONTRIBUTING.md#local-development-app)
+to open the UI in a separate debug bundle. If `swift build` fails because the local
 Command Line Tools installation has conflicting module maps, `./build.sh`
 provides a direct `swiftc` fallback:
 
@@ -371,6 +372,10 @@ secretbroker audit --since 1h
 secretbroker audit --verify
 secretbroker panic
 ```
+
+**Revoke All Grants** in the menu bar runs the same emergency revocation as
+`secretbroker panic` and displays the result. To release a single grant, use
+`secretbroker release --grant <id>`.
 
 Run `secretbroker help` for the complete command list. See [docs/guide.md](docs/guide.md) for installation, policy, troubleshooting, and uninstall instructions.
 

@@ -85,16 +85,17 @@ It does not change Codex, Claude Code, or another MCP host configuration.
 
 ## Development startup
 
-Use the project run entrypoint for an isolated unsigned development build:
+Stage an isolated unsigned development build and open its menu-bar app:
 
 ```bash
-./script/build_and_run.sh --verify
+./script/build_and_run.sh --stage
+open -n "$PWD/dist/SecretBrokerDev.app"
 ```
 
-The script stages a development app with isolated support, socket, CLI, and
-daemon paths. The app starts that daemon and the verification waits for a real
-RPC response. Opening only the staged app also starts the daemon because the
-paths are embedded in its development bundle environment.
+The debug bundle embeds worktree-specific support, socket, CLI, and daemon
+paths. The App starts its own daemon when opened and still requires Touch ID
+or the account password for approval. See the [local development app instructions](../CONTRIBUTING.md#local-development-app)
+for a CLI status check.
 
 Without a Developer ID certificate, use unsigned debug builds only in tests with
 synthetic credentials:
@@ -184,8 +185,8 @@ Browser import is live by default. SecretBroker stores the browser and profile r
 ### Approval mode
 
 - `each-time` asks on every request.
-- `session` asks once per daemon session and verified signed-client/request key.
-- `window` asks once for a configured duration.
+- `session` offers approval reuse for the daemon session.
+- `window` offers approval reuse for the configured duration.
 - `auto` skips prompts.
 
 Sensitive credentials always downgrade `auto` to `each-time`. The signed
@@ -193,6 +194,12 @@ CLI/MCP/app binary is the authenticated client. Calls from different agents
 routed through the same signed binary can reuse an otherwise identical
 session/window approval; self-reported labels do not authenticate or isolate an
 agent.
+
+Choose **Once** in the App to approve just the current request. The other
+choice, when offered, allows repeat requests with the same credential, caller,
+scope, mode, and delivery parameters. The grant lifetime and use limit apply to
+each issued grant. **Respond by** shows the current approval deadline. If the
+panel closes because a request was withdrawn or expired, submit a new request.
 
 ## Add credentials
 
@@ -588,9 +595,12 @@ secretbroker audit --verify
 secretbroker panic
 ```
 
-`panic` revokes active grants, cancels running command acquisitions and their
-process groups, clears cached approval windows, and removes temporary material.
-It does not delete stored credentials.
+Use **Revoke All Grants** in the menu bar or `secretbroker panic` in Terminal.
+The daemon withdraws pending approvals, revokes grants, cancels running
+acquisitions, clears cached approvals and External Secret values, and removes
+temporary material. Stored credentials remain in the vault. The App menu shows
+progress and keeps the result available. `secretbroker panic --json` returns the
+structured counts on current daemons.
 
 The hash chain can detect malformed or edited records in the retained file. It cannot prove that a same-user process did not delete or replace the entire log.
 

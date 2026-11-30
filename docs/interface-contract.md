@@ -222,8 +222,8 @@ example, `.example.com` and `example.com/api` both produce the policy key
 `example.com`. This host-level policy selects an approval mode; it does not
 broaden credential coverage. Session and window approval entries remain bound
 to the complete requested scope, credential fingerprint, client, delivery mode,
-and operation summary. `policy rm` removes an exact stored key, so callers must
-pass the normalized host, such as `example.com`.
+and effective request parameters. `policy rm` removes an exact stored key, so
+callers must pass the normalized host, such as `example.com`.
 
 Approval modes:
 
@@ -243,15 +243,26 @@ The daemon checks cached session or window approval before opening a dialog. Oth
   "scope": "api.github.com",
   "clientLabel": "github-agent",
   "clientIdentity": "com.secretbroker.mcp (secretbroker-mcp)",
-  "mode": "exec",
+  "mode": "proxy",
   "sensitive": true,
   "credentialName": "work",
-  "allowedGrants": ["once", "window", "session"],
+  "allowedGrants": ["once", "window"],
   "defaultWindowSecs": 300,
   "kind": "release",
-  "summary": "Command: gh api user"
+  "summary": "Create a scope-locked loopback reverse-proxy grant.",
+  "deadline": "2026-12-01T00:00:00Z",
+  "grantTTLSeconds": 30,
+  "grantMaxUses": 3
 }
 ```
+
+For a release, `scope` is canonical and `grantTTLSeconds` and `grantMaxUses` are
+the effective limits of each issued grant. Provisioning prompts omit the grant
+limits. `allowedGrants` starts with `once` and includes `session` or `window`
+only when that policy applies. `defaultWindowSecs` is the offered approval
+reuse window, or zero when `window` is unavailable. The optional `deadline`
+includes time spent waiting for the daemon's single prompt slot. Older daemons
+can omit the deadline and grant limits.
 
 The UI marks `clientLabel` as self-reported and displays `clientIdentity`
 separately. Control characters in command arguments and labels are escaped
@@ -260,9 +271,9 @@ executable, arguments, and requested environment-variable names. Commands whose
 displayed form exceeds 1,024 UTF-8 bytes are rejected. Other release modes
 describe the state file or proxy operation. Session and window approvals are
 cached for the exact requested scope, validated code signature/CDHash,
-credential ID and content fingerprint, mode, and summary. A changed command,
-binary build, token value, or live-cookie account prompts again. Credential,
-scope, and policy edits clear cached windows.
+credential identity and fingerprint, mode, and effective request parameters.
+A changed command, delivery limit, binary build, token value, or live-cookie
+account prompts again. Credential, scope, and policy edits clear cached windows.
 
 The cache identity represents the signed SecretBroker client binary. Multiple
 agents or invocations routed through the same signed CLI/MCP binary share a
@@ -279,6 +290,23 @@ The app replies:
   "windowSecs": 300
 }
 ```
+
+An approved decision outside the offered reuse options applies once. For an
+offered `window`, the daemon caps `windowSecs` at the policy duration. A
+nonpositive duration applies once.
+
+The daemon retires a pending approval when it times out, its requester
+disconnects, or emergency revocation cancels it. If the approval connection
+is open, the daemon sends a frame to close the matching prompt. The daemon
+discards any later decision for that ID.
+
+```json
+{"op":"approval_cancelled","id":"ap_...","reason":"timeout"}
+```
+
+`reason` is `timeout` for the approval deadline or `cancelled` for withdrawal.
+The App closes the matching prompt and discards pending authentication when
+it receives the event or loses the approval connection.
 
 Import requests use `kind: "import"`, always prompt, and allow only one-time approval.
 
@@ -446,6 +474,10 @@ configuration revision. A Test ID cannot resume Refresh, and a Refresh ID cannot
 resume Test. Delayed provisioning resumes recheck the cache freshness and stale
 deadline before delivery. Manual Refresh returns failure when it merely retains
 a permitted stale value.
+
+After successful foreground authentication, the daemon retries the
+non-interactive load once. If it still requires authentication, the request
+fails with a diagnostic.
 
 Startup, scheduled, demand, manual, test, cancellation, timeout, and
 configuration-change terminal states are recorded in the audit log. Background
@@ -665,6 +697,30 @@ release
 
 Run `secretbroker help` for parameters.
 
+`release` takes a `grantID` and revokes that grant. The CLI accepts the ID with
+`secretbroker release --grant <id>`. The grant receipt shows the ID in human
+output and under `grant.grantID` in JSON.
+
+`panic` withdraws pending approvals, clears approval reuse, revokes grants,
+cancels active acquisitions, clears cached External Secret values, and removes
+temporary material. A successful response includes a human-readable `message`
+and may include the following `panic` object.
+
+```json
+{
+  "revokedGrants": 2,
+  "revokedProxyGrants": 1,
+  "cancelledAcquisitions": 1,
+  "clearedExternalSecrets": 0
+}
+```
+
+`revokedGrants` counts revoked grant records across all delivery modes.
+`revokedProxyGrants` describes active proxy material records discarded during
+the same operation. `cancelledAcquisitions` includes Command Provider and
+External Secret request jobs. `clearedExternalSecrets` counts cached values
+cleared from memory. Older daemons return a `message` without the object.
+
 ## MCP
 
 The server speaks JSON-RPC 2.0 over standard input/output. Standard output contains protocol frames only.
@@ -700,8 +756,10 @@ Returns `exit_code`, `stdout`, `stderr`, and `grant_id`. Output capture runs con
 If the selected credential is a Command Provider or External Secret, `sb_exec` and `sb_grant`
 transparently keep the JSON-RPC tool call pending, report no secret-bearing
 intermediate response, and resume after the user finishes the Terminal session.
-`notifications/cancelled` and `$/cancelRequest` cancel the acquisition and its
-process group. MCP stdout remains JSON-RPC-only throughout the flow.
+`notifications/cancelled` and `$/cancelRequest` withdraw a pending approval,
+including the initial prompt before acquisition starts. If an acquisition is in
+progress, cancellation also cancels the acquisition and its process group.
+MCP stdout remains JSON-RPC-only throughout the flow.
 
 `sb_get_state_file`
 

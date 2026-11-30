@@ -9,7 +9,7 @@ MIN_SYSTEM_VERSION="13.0"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNTIME_DIR="$ROOT_DIR/.build/codex-run"
 SUPPORT_DIR="$RUNTIME_DIR/support"
-SOCKET_PATH="$SUPPORT_DIR/secretbrokerd.sock"
+SOCKET_PATH="$RUNTIME_DIR/sb.sock"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
@@ -54,12 +54,14 @@ stop_previous() {
 }
 
 build_and_stage() {
+  local dev_approve="${1:-1}"
   cd "$ROOT_DIR"
   swift build
   local build_dir
   build_dir="$(swift build --show-bin-path)"
 
   mkdir -p "$APP_MACOS" "$RUNTIME_DIR/bin" "$SUPPORT_DIR"
+  chmod 700 "$RUNTIME_DIR" "$SUPPORT_DIR"
   cp "$build_dir/SecretBrokerApp" "$APP_BINARY"
   cp "$build_dir/secretbrokerd" "$RUNTIME_DIR/bin/secretbrokerd"
   cp "$build_dir/secretbroker" "$RUNTIME_DIR/bin/secretbroker"
@@ -83,7 +85,7 @@ build_and_stage() {
     <key>SECRETBROKER_SOCK</key><string>$SOCKET_PATH</string>
     <key>SECRETBROKER_CLI</key><string>$RUNTIME_DIR/bin/secretbroker</string>
     <key>SECRETBROKER_DAEMON</key><string>$RUNTIME_DIR/bin/secretbrokerd</string>
-    <key>SECRETBROKER_DEV_APPROVE</key><string>1</string>
+    <key>SECRETBROKER_DEV_APPROVE</key><string>$dev_approve</string>
     <key>SECRETBROKER_DEV_FILEKEY</key><string>1</string>
     <key>SECRETBROKER_DEV_ALLOW_UNSIGNED</key><string>1</string>
   </dict>
@@ -95,6 +97,12 @@ PLIST
 open_app() {
   /usr/bin/open -n "$APP_BUNDLE"
 }
+
+if [[ "$MODE" == "--stage" || "$MODE" == "stage" ]]; then
+  build_and_stage 0
+  printf '%s\n' "$APP_BUNDLE"
+  exit 0
+fi
 
 stop_previous
 build_and_stage
@@ -143,7 +151,7 @@ case "$MODE" in
     echo "$daemon_pid" >"$DAEMON_PID_FILE"
     ;;
   *)
-    echo "usage: $0 [run|--debug|--logs|--telemetry|--verify]" >&2
+    echo "usage: $0 [run|--stage|--debug|--logs|--telemetry|--verify]" >&2
     exit 2
     ;;
 esac

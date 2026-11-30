@@ -336,7 +336,7 @@ final class Broker {
     var r = RPCResponse(ok: true, requestID: rid)
     r.panic = result
     r.message =
-      "revoked \(result.revokedGrants) grant(s) + \(result.revokedProxyGrants) proxy grant(s), "
+      "revoked \(result.revokedGrants) grant(s), discarded \(result.revokedProxyGrants) active proxy record(s), "
       + "cancelled \(result.cancelledAcquisitions) acquisition(s), cleared "
       + "\(result.clearedExternalSecrets) external secret(s), shredded material"
     return r
