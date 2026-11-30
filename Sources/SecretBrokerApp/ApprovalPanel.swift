@@ -80,11 +80,14 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
         at: 1)
       fields.insert(field("Delivery", value: delivery(request.mode), width: width), at: 2)
     }
+    let isProxy = request.mode == "proxy"
     if let seconds = request.grantTTLSeconds, seconds > 0 {
       fields.append(
-        field("Grant lifetime", value: Grant.window.title(windowSeconds: seconds), width: width))
+        field(
+          isProxy ? "Grant lifetime" : "Material lifetime",
+          value: Grant.window.title(windowSeconds: seconds), width: width))
     }
-    if let uses = request.grantMaxUses, uses > 0 {
+    if isProxy, let uses = request.grantMaxUses, uses > 0 {
       fields.append(field("Grant use limit", value: String(uses), width: width))
     }
 

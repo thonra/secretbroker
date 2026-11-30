@@ -1456,7 +1456,8 @@ final class Broker {
         policyWindowSecs: policy.window ?? 300, requestSummary: summary + detail,
         reason:
           "Release '\(scope.raw)' to \(identityDisplay) (self-reported label: \(label), \(mode.rawValue))",
-        grantTTLSeconds: options.ttl, grantMaxUses: options.maxUses, app: app,
+        grantTTLSeconds: options.ttl, proxyMaxUses: mode == .proxy ? options.maxUses : nil,
+        app: app,
         validate: validate)
       try requireApproval(
         decision, client: client, scope: scope.raw, mode: mode,

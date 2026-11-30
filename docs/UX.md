@@ -266,8 +266,9 @@ reopens with the draft in memory. Cancel closes the editor and discards the draf
 
 A release request shows the requested scope, credential, delivery mode,
 broker-reported caller identity, self-reported label when present, and operation
-details. When supplied, grant lifetime and maximum uses describe the issued
-grant. The separate approval duration shows the applicable reuse choice for
+details. A proxy release shows the grant lifetime and maximum number of
+requests. An exec or state release shows the lifetime of the temporary
+material. The separate approval duration shows the applicable reuse choice for
 the exact request and current policy. An older daemon that sends both reuse
 choices without resolving the policy offers one-time approval in the app.
 

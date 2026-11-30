@@ -148,8 +148,9 @@ public struct ApprovalRequest: Codable, Sendable {
   public var summary: String?  // human-readable detail (e.g. cookie names being imported)
   /// Daemon's approval deadline. Older daemons omit it.
   public var deadline: Date?
-  /// Effective release limits. Provisioning and older daemons omit them.
+  /// Lifetime of the grant or its material. Provisioning and older daemons omit it.
   public var grantTTLSeconds: Int?
+  /// Maximum requests through a proxy grant. Other modes omit it.
   public var grantMaxUses: Int?
   public init(
     id: String, scope: String, clientLabel: String?, mode: String,

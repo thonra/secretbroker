@@ -256,9 +256,11 @@ The daemon checks cached session or window approval before opening a dialog. Oth
 }
 ```
 
-For a release, `scope` is canonical and `grantTTLSeconds` and `grantMaxUses` are
-the effective limits of each issued grant. Provisioning prompts omit the grant
-limits. `allowedGrants` starts with `once` and includes `session` or `window`
+For a release, `scope` is canonical and `grantTTLSeconds` is the lifetime of
+the grant or its temporary material. A running child process can outlive its
+temporary material. `grantMaxUses` is present for proxy releases and caps requests through
+that proxy grant. Provisioning prompts omit both fields. `allowedGrants`
+starts with `once` and includes `session` or `window`
 only when that policy applies. `defaultWindowSecs` is the offered approval
 reuse window, or zero when `window` is unavailable. The optional `deadline`
 includes time spent waiting for the daemon's single prompt slot. Older daemons

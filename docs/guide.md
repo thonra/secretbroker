@@ -197,9 +197,11 @@ agent.
 
 Choose **Once** in the App to approve just the current request. The other
 choice, when offered, allows repeat requests with the same credential, caller,
-scope, mode, and delivery parameters. The grant lifetime and use limit apply to
-each issued grant. **Respond by** shows the current approval deadline. If the
-panel closes because a request was withdrawn or expired, submit a new request.
+scope, mode, and delivery parameters. Each proxy grant has its own lifetime
+and request limit. For exec and state, the App shows how long the broker keeps
+the temporary material. **Respond by** shows the current approval deadline.
+If the panel closes because a request was withdrawn or expired, submit a new
+request.
 
 ## Add credentials
 

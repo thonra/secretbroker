@@ -109,6 +109,8 @@ def run(directory):
                 try:
                     prompt = approver.read()
                     assert prompt["op"] == "approval_request"
+                    if request["op"] == "state":
+                        assert "grantTTLSeconds" in prompt and "grantMaxUses" not in prompt
                     decision(prompt)
                     return channel.read()
                 finally:

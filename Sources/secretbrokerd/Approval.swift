@@ -66,7 +66,7 @@ final class Approval {
     identityDisplay: String, mode: PolicyMode, requestMode: String, sensitive: Bool,
     credentialName: String, credentialFingerprint: String, requestFingerprint: String,
     policyWindowSecs: Int, requestSummary: String, reason: String,
-    grantTTLSeconds: Int, grantMaxUses: Int, app: AppRequirement = .none,
+    grantTTLSeconds: Int, proxyMaxUses: Int?, app: AppRequirement = .none,
     validate: () throws -> Void
   ) throws -> Decision {
     try context.check()
@@ -87,7 +87,7 @@ final class Approval {
       sensitive: sensitive, credentialName: credentialName, allowedGrants: allowed,
       defaultWindowSecs: effective == .window ? policyWindowSecs : 0,
       summary: requestSummary, clientIdentity: identityDisplay,
-      grantTTLSeconds: grantTTLSeconds, grantMaxUses: grantMaxUses)
+      grantTTLSeconds: grantTTLSeconds, grantMaxUses: proxyMaxUses)
     var cached: Decision?
     let response = try prompt(
       context, request: request, reason: reason, app: app,
