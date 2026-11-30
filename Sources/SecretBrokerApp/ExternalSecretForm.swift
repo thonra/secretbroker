@@ -26,10 +26,11 @@ enum ExternalSecretFormAction {
 }
 
 enum ExternalSecretForm {
+  @MainActor
   static func run(
-    loaders: [ExternalLoaderMeta], initial: ExternalSecretFormResult? = nil, editing: Bool
-  ) -> ExternalSecretFormAction {
-    NSApp.activate(ignoringOtherApps: true)
+    on parent: NSWindow, loaders: [ExternalLoaderMeta],
+    initial: ExternalSecretFormResult? = nil, editing: Bool
+  ) async -> ExternalSecretFormAction {
     let name = field("For example, production-payments")
     let scopes = field("api.example.com (comma-separated)")
     let env = field("For example, SERVICE_TOKEN")
@@ -136,12 +137,14 @@ enum ExternalSecretForm {
     var response: NSApplication.ModalResponse
     var selectedIndex: Int
     repeat {
-      response = alert.runModal()
+      response = await UI.sheet(alert, on: parent)
       guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
         return .cancel
       }
       selectedIndex = loader.indexOfSelectedItem - (needsLoader ? 1 : 0)
-      if !loaders.indices.contains(selectedIndex) { UI.info("Choose an approved Loader first.") }
+      if !loaders.indices.contains(selectedIndex) {
+        await UI.info("Choose an approved Loader first.", on: parent)
+      }
     } while !loaders.indices.contains(selectedIndex)
     _ = coordinator
     let selectedLoader = loaders[selectedIndex]

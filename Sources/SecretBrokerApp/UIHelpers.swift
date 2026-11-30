@@ -33,7 +33,9 @@ enum UI {
 
   /// Touch ID / password prompt. `SECRETBROKER_DEV_APPROVE=1` short-circuits for dev.
   @discardableResult
-  static func authenticate(reason: String, completion: @escaping (Bool) -> Void) -> LAContext? {
+  static func authenticate(
+    reason: String, on window: NSWindow? = nil, completion: @escaping (Bool) -> Void
+  ) -> LAContext? {
     if Contract.devApprove {
       completion(true)
       return nil
@@ -41,9 +43,9 @@ enum UI {
     let ctx = LAContext()
     var err: NSError?
     guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
-      info(
+      let message =
         "Touch ID or password authentication is unavailable: \(err?.localizedDescription ?? "unknown error")"
-      )
+      if let window { notify(message, on: window) } else { info(message) }
       completion(false)
       return nil
     }
@@ -65,8 +67,8 @@ enum UI {
     }
   }
 
-  static func showValue(_ value: String, name: String) {
-    NSApp.activate(ignoringOtherApps: true)
+  @MainActor
+  static func showValue(_ value: String, name: String, on window: NSWindow) async {
     let alert = NSAlert()
     alert.icon = NSImage(systemSymbolName: "eye.fill", accessibilityDescription: nil)
     alert.messageText = "Credential Value — \(name)"
@@ -83,26 +85,48 @@ enum UI {
     alert.accessoryView = field
     alert.addButton(withTitle: "Copy")
     alert.addButton(withTitle: "Close")
-    if alert.runModal() == .alertFirstButtonReturn { copyToPasteboard(value) }
+    if await sheet(alert, on: window) == .alertFirstButtonReturn { copyToPasteboard(value) }
+  }
+
+  @MainActor
+  static func sheet(_ alert: NSAlert, on window: NSWindow) async -> NSApplication.ModalResponse {
+    guard window.isVisible, !window.isMiniaturized else { return .cancel }
+    return await alert.beginSheetModal(for: window)
+  }
+
+  @MainActor
+  static func info(_ message: String, on window: NSWindow) async {
+    _ = await sheet(infoAlert(message), on: window)
+  }
+
+  static func notify(_ message: String, on window: NSWindow) {
+    guard window.isVisible, !window.isMiniaturized else { return }
+    infoAlert(message).beginSheetModal(for: window)
   }
 
   static func info(_ message: String) {
     NSApp.activate(ignoringOtherApps: true)
+    infoAlert(message).runModal()
+  }
+
+  private static func infoAlert(_ message: String) -> NSAlert {
     let alert = NSAlert()
     alert.messageText = "SecretBroker"
     alert.informativeText = message
     alert.addButton(withTitle: "OK")
-    alert.runModal()
+    return alert
   }
 
-  static func confirm(_ message: String, informative: String, destructive: String) -> Bool {
-    NSApp.activate(ignoringOtherApps: true)
+  @MainActor
+  static func confirm(
+    _ message: String, informative: String, destructive: String, on window: NSWindow
+  ) async -> Bool {
     let alert = NSAlert()
     alert.messageText = message
     alert.informativeText = informative
     alert.alertStyle = .warning
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: destructive).hasDestructiveAction = true
-    return alert.runModal() == .alertSecondButtonReturn
+    return await sheet(alert, on: window) == .alertSecondButtonReturn
   }
 }

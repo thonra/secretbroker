@@ -189,11 +189,14 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     panel.setContentSize(NSSize(width: width + 48, height: content.fittingSize.height))
     panel.defaultButtonCell = nil
     panel.initialFirstResponder = denyButton
-    panel.center()
   }
 
   func show(onDecision: @escaping (Grant?) -> Void) {
     self.onDecision = onDecision
+    if let visible = WindowPlacement.activeDisplay()?.visibleFrame {
+      panel.setFrameOrigin(
+        WindowPlacement.centeredOrigin(size: panel.frame.size, around: visible, within: visible))
+    }
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
   }

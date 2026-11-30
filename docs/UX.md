@@ -172,7 +172,9 @@ removes temporary material, cancels active loads, and clears cached plaintext.
 - removes temporary material;
 - writes an audit event.
 
-The app shows progress while the daemon responds, then reports the result.
+The app shows progress while the daemon responds, then reports the result. When
+the menu-bar icon is obscured, the visible manager shows feedback in its status
+line and the menu keeps the result.
 Stored credentials remain in the vault.
 
 ## Credential-use modes
@@ -253,8 +255,9 @@ For an External Secret, the status comes from the daemon. Reveal and Copy requir
 a cached value and authentication. An on-demand command generates its value
 during an approved request, so Reveal and Copy are unavailable for that source.
 
-**Add Credential** opens the source chooser for local, external, and on-demand
-credentials. **Browser Import Help** in the empty manager shows the CLI import
+**Add Credential** opens a menu at the button for local, external, and on-demand
+credentials. Forms and confirmations open as sheets on the originating
+window. **Browser Import Help** in the empty manager shows the CLI import
 command, live and snapshot behavior, and the agent’s MCP entry point.
 
 When a Loader, External Secret, or on-demand command fails to save, the editor
@@ -262,6 +265,7 @@ reopens with the draft in memory. Cancel closes the editor and discards the draf
 
 ## Approval dialog
 
+Approval requests open in a separate panel centered on the active display.
 A release request shows the requested scope, credential, delivery mode,
 broker-reported caller identity, self-reported label when present, and operation
 details. When supplied, grant lifetime and maximum uses describe the issued
