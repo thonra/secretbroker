@@ -137,16 +137,19 @@ form reopens with its current values.
 
 ### Import browser cookies
 
-Browser import asks for a scope, browser, profile, and optional name. Live import stores a browser/profile reference. Snapshot import stores the current decrypted cookies.
+Use the CLI or request a live import through MCP. The empty Credential Manager
+offers **Browser Import Help…**, which explains both entries. Live import stores
+a browser/profile reference. Snapshot import stores the current cookies. See
+[Browser cookies](guide.md#browser-cookies).
 
 Agent-initiated import always prompts. The dialog displays:
 
 - the daemon-verified code identity and separately marked self-reported label;
 - browser and profile;
 - requested scope;
-- cookie count and names.
+- the cookie count and a preview of up to eight names.
 
-The agent receives names and count, not values.
+The agent receives the imported cookie names and a summary.
 
 ### Reveal and copy
 
@@ -173,46 +176,37 @@ removes temporary material, cancels active loads, and clears cached plaintext.
 - removes temporary material;
 - writes an audit event.
 
-The app shows progress while the daemon responds and keeps the result in the
-menu. When the menu-bar icon is obscured, the visible manager shows feedback
-in its status line. The proxy count describes the proxy material discarded as
-part of the same revocation. Stored credentials remain in the vault.
+The app shows progress near the menu-bar icon and keeps the result in the menu.
+When the icon is obscured, an open manager shows feedback in its status line.
+See [emergency revocation](guide.md#audit-and-emergency-revocation) for what
+remains accessible after panic.
 
 ## Credential-use modes
 
 ### Exec
 
-The CLI or MCP server requests approval, receives temporary material, and starts a child process.
-
-For cookies, SecretBroker creates a private Netscape cookie jar. For non-cookie
-secrets, it adds `SECRETBROKER_TOKEN` and configured environment-variable names.
-
-When the child command is curl, Cookie credentials add a private `--cookie`
-argument. Secret credentials do not add `Authorization` or another HTTP header;
-use the reverse proxy for automatic header injection.
-
-The child process is trusted code from SecretBroker's perspective. It can read and expose injected values. The MCP server removes exact known values from captured stdout and stderr, caps each stream at 4 MiB, and marks truncated output. Encoding or transforming a value may bypass redaction.
+**Run a Command** shows the requested executable and arguments for `exec`. The
+Git wrapper asks for an exec grant with the command `git`, so review the actual
+Git arguments in the invoking command. See [command delivery](guide.md#run-a-command)
+and [Git over HTTPS](guide.md#run-git-over-https).
 
 ### State file
 
-SecretBroker creates a Playwright state file, Netscape cookie jar, or cookie-header file and returns the path.
-
-The file uses owner-only permissions and expires with the grant. Any same-user process that reads the file while it exists can access its contents.
+**Create a Plaintext State File** shows the requested format and material
+lifetime. Pass the resulting path to a trusted browser or cookie consumer.
+See [browser state](guide.md#create-browser-state).
 
 ### Reverse proxy
 
-SecretBroker returns a loopback endpoint and proxy token. The caller sends requests to that endpoint. The proxy:
-
-- validates the token and grant;
-- fixes the upstream host at grant creation;
-- strips client-provided cookie, authorization, and proxy-token headers;
-- injects the selected credential;
-- refuses automatic redirect following;
-- decrements the remaining-use count.
+**Loopback Proxy Request** shows the destination scope, grant lifetime, and
+use limit. The caller receives a local endpoint and proxy token. See
+[proxy usage](guide.md#use-the-reverse-proxy).
 
 ### Raw output
 
-The CLI raw path is disabled by default. The app reveal path intentionally displays plaintext after user authentication and daemon-side caller verification. MCP does not register a raw tool.
+The CLI raw path is disabled by default and uses fresh daemon-side
+authentication when enabled. The app's authenticated Reveal and Copy actions
+are separate. See the [raw CLI contract](interface-contract.md#raw).
 
 ### On-demand command provider
 
@@ -256,11 +250,10 @@ For an External Secret, the status comes from the daemon. Reveal and Copy requir
 a cached value and authentication. An on-demand command generates its value
 during an approved request, so Reveal and Copy are unavailable for that source.
 
-The empty manager centers **Add Credential**. With credentials present, use the
-plus button beside **Credentials**. Command-N opens the same menu for local,
-external, and on-demand credentials. Forms and confirmations open as sheets on
-the originating window. **Browser Import Help** shows the CLI import command,
-live and snapshot behavior, and the agent’s MCP entry point.
+Use **Add Credential…** in an empty manager or **+** beside **Credentials**
+when credentials exist. Command-N opens the add menu. Forms and confirmations
+open as sheets on the originating window. **Loaders** manages reusable External
+Loaders and **Policies** opens approval settings.
 
 When a Loader, External Secret, or on-demand command fails to save, the editor
 reopens with the draft in memory. Cancel closes the editor and discards the draft.
@@ -270,11 +263,10 @@ reopens with the draft in memory. Cancel closes the editor and discards the draf
 Approval requests open in a separate panel centered on the active display.
 A release request leads with the credential, delivery action, and broker-reported
 caller identity, followed by the scope, self-reported label when present, and
-operation details. Each proxy grant shows the lifetime and request limit supplied
-by the daemon. Exec and state-file requests show the lifetime of temporary
-material when supplied. The separate approval reuse control applies to the
-exact request and current policy. An older daemon that sends both reuse
-choices without resolving the policy offers one-time approval in the app.
+operation details and delivery limits. **Approval Reuse** controls future
+matching requests. **Respond by** shows the deadline for the current prompt
+when the daemon supplies it. If an older daemon offers both reuse modes in one
+prompt, the app uses **Once**.
 
 Choose **Approve…** to continue to Touch ID or the account password. Return
 has no approval shortcut. **Deny**, Escape, and the close button decline the
@@ -287,28 +279,9 @@ the approval succeeds.
 
 ### Approval modes
 
-| Mode | Behavior |
-|---|---|
-| `each-time` | Prompt for every request |
-| `session` | Reuse approval for the daemon session |
-| `window` | Reuse approval until a fixed time |
-| `auto` | Skip the prompt |
-
-Sensitive credentials downgrade `auto` to `each-time`. Panic clears session and window state.
-
-Session and window approvals apply to the exact scope, validated code
-identity/CDHash, credential content fingerprint, mode, and operation summary.
-Changing an executable build, argument, injection name, state format, grant
-lifetime, use limit, credential value, live-cookie account, or mode requires a
-new approval.
-
-The authenticated client is the signed SecretBroker CLI, MCP server, or app—not an
-individual agent behind that client. Therefore identical requests made through
-the same signed binary share its session/window approval. Self-reported labels
-are display-only and do not create per-agent isolation.
-
-The default timeout is 60 seconds, including time in the daemon's prompt queue.
-A timeout returns `APPROVAL_TIMEOUT`.
+The default is **Once**. The app offers **This Session** or the configured
+duration when a matching policy permits reuse. See [approval modes](guide.md#approval-mode)
+for cache identity, grant lifetime, and timeout behavior.
 
 ### No connected app
 

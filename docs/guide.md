@@ -115,7 +115,7 @@ their debug behavior with real credentials.
 
 ### Codex CLI
 
-Register the MCP server:
+Register the MCP server in the host you use:
 
 ```bash
 codex mcp add secretbroker -- \
@@ -135,7 +135,7 @@ claude mcp add -s user secretbroker -- \
 claude mcp list
 ```
 
-Start a new Claude Code session after registration. MCP servers are discovered when a session starts.
+Start a new Claude Code session after registration. See the [MCP tool reference](interface-contract.md#mcp) for tool arguments and results.
 
 ## Concepts
 
@@ -149,7 +149,11 @@ github.com
 github.com/api
 ```
 
-`github.com` matches that host. `.github.com` includes subdomains. `github.com/api` adds a path prefix.
+`github.com` matches that host. `.github.com` includes subdomains.
+`github.com/api` adds a path prefix. The broker uses the requested scope to
+select a credential. A proxy grant also enforces that destination and path for
+each forwarded request. A command started by `exec` can make its own network
+requests.
 
 Scopes do not accept schemes, remote ports, query strings, fragments, user information, or whitespace. Loopback scopes may include a port for local testing. Use the exact destination host, such as `api.github.com`.
 
@@ -160,9 +164,12 @@ SecretBroker manages two credential material kinds:
 - **Cookies**: stored cookies or a reference to a live browser profile.
 - **Secret**: any non-cookie value, including a token or API key.
 
-You do not choose between a token and an API key. For a secret, environment
-variable names control `exec` delivery. The optional proxy header controls
-proxy delivery; without one, the proxy sends `Authorization: Bearer <secret>`.
+For a Secret, environment variable names control `exec` delivery. Set a proxy
+header for an API key such as `X-API-Key`. With that field blank, the proxy
+sends `Authorization: Bearer <secret>`. For other authentication schemes,
+use a trusted command or SDK that reads the injected value. SecretBroker has
+no built-in adapter for structured passwords, SSH keys, client certificates,
+TOTP, or request signing such as AWS SigV4.
 
 The wire contract still encodes Secret as `token`. Existing `token` and
 `api-key` vault entries and legacy CLI `--type` arguments remain valid and
@@ -184,24 +191,25 @@ Browser import is live by default. SecretBroker stores the browser and profile r
 
 ### Approval mode
 
-- `each-time` asks on every request.
-- `session` offers approval reuse for the daemon session.
-- `window` offers approval reuse for the configured duration.
-- `auto` skips prompts.
+The default `each-time` policy prompts for every request. In the approval
+panel, **Once** authorizes the current request. A `session` policy also offers
+**This Session** until the daemon exits, and a `window` policy offers its
+configured duration starting when you approve. Set the policy under
+[Configure policies](#configure-policies). Credentials added through the
+supported flows are sensitive, so `auto` falls back to `each-time`.
+Command Providers and on-demand External Secret loads require one-time approval.
 
-Sensitive credentials always downgrade `auto` to `each-time`. The signed
-CLI/MCP/app binary is the authenticated client. Calls from different agents
-routed through the same signed binary can reuse an otherwise identical
-session/window approval; self-reported labels do not authenticate or isolate an
-agent.
+Reuse applies to matching requests from the same signed client build for the
+same credential, scope, mode, and operation parameters. Agents routed through
+the same signed CLI or MCP binary can share a matching approval. The displayed
+client label is self-reported.
 
-Choose **Once** in the App to approve just the current request. The other
-choice, when offered, allows repeat requests with the same credential, caller,
-scope, mode, and delivery parameters. Each proxy grant has its own lifetime
-and request limit. For exec and state, the App shows how long the broker keeps
-the temporary material. **Respond by** shows the current approval deadline.
-If the panel closes because a request was withdrawn or expired, submit a new
-request.
+**Approval Reuse** governs whether a later request can mint a new grant without
+another prompt. Each grant has its own lifetime and, for the proxy, a request
+limit. Exec and state prompts show the lifetime of broker-managed files.
+**Respond by** is the deadline for the current approval, 60 seconds by default
+including time in the approval queue. If the panel closes because the request
+was withdrawn or expired, submit a new request.
 
 ## Add credentials
 
@@ -233,12 +241,15 @@ CLI command below. In both cases the menu-bar app asks you to approve.
 secretbroker request-scope --scope api.example.com --as example-agent
 ```
 
-The approval panel displays the cookie names and count. The requesting agent does not receive cookie values.
+The panel shows the cookie count and a preview of up to eight names. The
+requester receives the imported names and a summary.
 
 ### Enter a secret
 
-In the app, choose **Add → Enter a Secret**. The CLI reads the value from
-standard input:
+In the menu bar, choose **Open Credential Manager**. Use **Add Credential…**
+or the **+** beside **Credentials**, then choose **Enter a Secret** and enter
+the value in the secure field. The CLI reads a line from standard input and
+echoes typed input in Terminal. These commands prompt for the value:
 
 ```bash
 secretbroker add --name github \
@@ -279,7 +290,8 @@ affected Secret and scope in one approval. After approval, SecretBroker clears
 all affected caches, revokes their grants, and advances the Loader and Secret
 revisions in one encrypted-registry write.
 
-Then choose **Add → Connect an External Secret**. The form asks for:
+Then open the add menu in Credential Manager and choose **Connect an
+External Secret**. The form asks for the following fields.
 
 - a name, one or more scopes, and optional environment/header injection settings;
 - a provider label and provider-specific reference;
@@ -409,9 +421,9 @@ secretbroker provider add \
   --timeout 10m
 ```
 
-You can also choose **Add → Configure On-Demand Commands** in the menu-bar app. This
-creates a Command Provider. Enter one Sign-in command per line, one Credential
-command, and an optional Parse command.
+In Credential Manager, open the add menu and choose **Configure On-Demand
+Commands**. Enter one Sign-in command per line, one Credential command, and an
+optional Parse command.
 SecretBroker parses each line into an executable and arguments; it does not add
 a shell. Use an explicit `/bin/zsh -lc '…'` only when the command needs shell
 syntax. The legacy `--interactive` and `--capture` options remain aliases for
@@ -442,11 +454,10 @@ approval; session, window, and auto policies do not apply. Registration and use
 require a current SecretBroker app because the approver must display the full
 recipe. A legacy or headless approver fails closed.
 
-For `exec`, the plaintext exists in helper and daemon request memory and in the
-approved child process. For `grant`, it remains in broker memory for the grant
-lifetime. SecretBroker never stores a provider value in the vault or returns it
-through MCP. Provider commands run as the current macOS user and are not
-sandboxed.
+The provider value stays out of the vault. `exec` delivers it to the child
+process and `grant` keeps it in broker memory for the proxy. Provider commands
+run with the current macOS user's permissions. See [delivery options](#use-credentials)
+for what a calling agent receives.
 
 Add or remove scopes later:
 
@@ -472,9 +483,11 @@ secretbroker exec --scope api.openai.com --env OPENAI_API_KEY -- \
   python3 generate.py
 ```
 
-For cookie credentials, SecretBroker creates a temporary Netscape cookie jar
-and adds `--cookie` when the command is curl. For non-cookie secrets, it sets
-`SECRETBROKER_TOKEN` and any configured environment-variable names.
+The CLI or `sb_exec` starts one child process per request. The child gets a
+temporary Netscape jar in `COOKIE_JAR`, populated for Cookie credentials.
+SecretBroker passes that jar to curl with `--cookie`. For a Secret the child
+also gets `SECRETBROKER_TOKEN`, its legacy alias, and configured or requested
+environment-variable names.
 
 The `--` marker ends SecretBroker options; everything after it is the child
 process argv. A bare `exec -- curl ...` authenticates automatically only with a
@@ -483,7 +496,13 @@ construct an `Authorization` header. For a Secret-backed HTTP request, use
 `grant`, or run a trusted script that reads the injected environment variable
 and constructs the request.
 
-The approved child process is not sandboxed. It can read injected values and make arbitrary network requests. Approve only commands you trust.
+The child runs with your macOS user's permissions. The default five-minute
+grant TTL controls cleanup of broker-owned files, with a periodic sweep after
+expiry. It sets no time limit on the process. CLI stdout and stderr go to the
+calling terminal or tool. `sb_exec` returns the exit code and captured output,
+including any upstream data the command prints. It replaces exact known
+credential values where possible. Sensitive response data and transformed
+values may still reach the host and model.
 
 ### Create browser state
 
@@ -497,11 +516,14 @@ Formats:
 - `netscape`: curl/wget cookie jar;
 - `header`: a file containing one `Cookie:` header.
 
-The returned path is a capability to plaintext material. Do not print, upload, or pass it to untrusted processes. SecretBroker removes the file on release, expiry, or panic.
+Pass the returned path to a trusted browser or cookie consumer. It points
+to an owner-only plaintext file. The default is Playwright format with a five-minute TTL. Playwright state
+contains cookies only. A local Secret produces empty cookie state.
 
-For early cleanup, create the state file with `--json` and pass its
-`grant.grantID` to `secretbroker release --grant`. The plain command writes
-only the file path to standard output.
+The CLI prints only the path by default. For early cleanup, use `--json` and
+pass `grant.grantID` to `secretbroker release --grant`. The expiry sweep or
+panic also removes broker-managed files. A consumer can read the file
+repeatedly while it exists and may retain a copy after cleanup.
 
 ### Use the reverse proxy
 
@@ -509,14 +531,31 @@ only the file path to standard output.
 secretbroker grant --scope api.github.com --account github --max-uses 20
 ```
 
-The CLI displays a loopback endpoint, a short-lived proxy token, and a grant
-ID. Send requests to `<endpoint>/<path>` with the following header.
+The CLI prints a loopback endpoint, a proxy token, and a grant ID. Paste the
+endpoint and then the proxy token into this shell example. With the GitHub
+credential from [Enter a secret](#enter-a-secret), the proxy forwards the call
+to `https://api.github.com/user`. Run the example in Bash.
 
-```text
-X-SecretBroker-Token: <proxy-token>
+```bash
+read -r PROXY_ENDPOINT
+read -rs PROXY_TOKEN
+curl --fail --silent --show-error \
+  --header "X-SecretBroker-Token: $PROXY_TOKEN" "$PROXY_ENDPOINT/user"
+unset PROXY_TOKEN
 ```
 
-The proxy fixes the upstream host at grant creation, strips the proxy token, injects the credential, and does not follow redirects automatically.
+The proxy authenticates the local request with the proxy token, then forwards
+it to the fixed upstream host and approved path with the selected credential.
+The proxy token stays local. The caller receives the upstream response,
+including any sensitive data the upstream returns. Treat results sent to an
+agent's HTTP tool as data that can enter the model context. Redirects return to
+the caller for handling. The proxy handles HTTP requests. WebSockets are
+unsupported.
+
+The defaults are five minutes and one request per grant. The proxy consumes
+one use when it admits a request, before it contacts the upstream. The limit
+counts requests even if the upstream fails. One request can perform any
+operation the approved endpoint and credential permit.
 
 When finished, copy the value on the `grant ID:` line. Run this command, then
 paste the ID and press Return.
@@ -535,7 +574,12 @@ secretbroker git --scope github.com -- \
   clone https://github.com/owner/repository.git
 ```
 
-The CLI supplies the token through a temporary `GIT_ASKPASS` program.
+Use a Secret containing a token the Git server accepts. The CLI requests
+`exec` approval for the generic command `git`, sets the token in Git's
+environment, and uses a temporary `GIT_ASKPASS` program. The approval panel
+shows `git`; check the remote URL and arguments in the invoking command before
+approving. The scope selects the credential. Git itself handles the remote
+connection.
 
 ### Select an account
 
@@ -560,13 +604,16 @@ secretbroker scopes
 secretbroker whoami
 ```
 
-Raw CLI output is disabled by default. A release build honors
-`SECRETBROKER_ALLOW_RAW=1`, but the request still requires a trusted signed caller
-and fresh daemon-side user authentication. The command writes plaintext to
-standard output and records raw exposure in the audit log. Leave the variable
-unset for routine use.
+`secretbroker get --scope <scope> --raw` writes plaintext to stdout. It is
+disabled by default. The running daemon must have `SECRETBROKER_ALLOW_RAW=1`
+in its environment, and the request requires a trusted signed caller and fresh
+daemon-side authentication. The audit log records plaintext exposure. Keep the
+setting disabled for routine use. See the [raw CLI contract](interface-contract.md#raw)
+for supported credential sources.
 
 ## Configure policies
+
+Open **Policies** in Credential Manager, or use the CLI:
 
 ```bash
 secretbroker policy set api.github.com \
@@ -600,9 +647,15 @@ secretbroker panic
 Use **Revoke All Grants** in the menu bar or `secretbroker panic` in Terminal.
 The daemon withdraws pending approvals, revokes grants, cancels running
 acquisitions, clears cached approvals and External Secret values, and removes
-temporary material. Stored credentials remain in the vault. The App menu shows
-progress and keeps the result available. `secretbroker panic --json` returns the
-structured counts on current daemons.
+temporary material. Stored credentials and policy settings remain available
+for future requests. The app keeps the result in its menu. Use
+`secretbroker panic --json` for structured counts.
+
+Revocation stops new requests through the affected proxy grant. A request
+already admitted can finish. Release and panic remove broker-managed files
+and leave already-running exec or Git processes, copied files, and material
+already delivered to a caller or upstream outside the broker's control. If a
+credential escaped, revoke or rotate it at the upstream service.
 
 The hash chain can detect malformed or edited records in the retained file. It cannot prove that a same-user process did not delete or replace the entire log.
 

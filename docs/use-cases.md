@@ -29,7 +29,7 @@ Run a trusted CLI that reads the configured variable:
 secretbroker exec --scope api.github.com -- gh api user
 ```
 
-Or through MCP:
+Or call `sb_exec` through MCP with these arguments:
 
 ```json
 {
@@ -196,7 +196,8 @@ Create short-lived Playwright state:
 STATE_PATH=$(secretbroker state --scope .example.com --format playwright)
 ```
 
-Use the path in a trusted automation process and release or revoke it as soon as possible. The state currently contains cookies but not localStorage.
+Pass the path to a trusted browser process. To release the file early, use the
+[JSON state receipt](guide.md#create-browser-state) to get the grant ID.
 
 ## Many requests to one host
 
@@ -206,9 +207,9 @@ Create a proxy grant:
 secretbroker grant --scope api.github.com --max-uses 100 --ttl 5m --json
 ```
 
-Send each request to the returned loopback endpoint with the returned `X-SecretBroker-Token`. The proxy fixes the upstream origin and refuses expired or exhausted grants.
-
-This mode avoids giving the caller a token value directly, but the proxy token is still a short-lived bearer capability.
+Send each request to the loopback endpoint with the returned proxy token in
+`X-SecretBroker-Token`. The token authorizes that local proxy only. See
+[proxy usage](guide.md#use-the-reverse-proxy) for request syntax and limits.
 
 ## Protected download with browser cookies
 
@@ -253,16 +254,14 @@ secretbroker git --scope github.com -- \
   clone https://github.com/owner/private-repository.git
 ```
 
-The Git wrapper uses `GIT_ASKPASS` and disables interactive credential helpers.
+The approval displays the generic command `git`. Review the remote and arguments in the invoking command. See [Git over HTTPS](guide.md#run-git-over-https).
 
 ## Human reveal and copy
 
 Use the menu-bar credential manager. Reveal and copy require user authentication, and copied values clear after 30 seconds when unchanged.
 
-Raw CLI access is disabled by default. A release build can enable it with
-`SECRETBROKER_ALLOW_RAW=1`, but every request still requires a trusted signed caller
-and fresh daemon-side user authentication. Raw output writes plaintext to
-standard output and records the exposure in the audit log.
+The [raw CLI operation](interface-contract.md#raw) is disabled by default and
+writes plaintext to stdout when enabled and authenticated.
 
 ## Rotating browser sessions
 
@@ -276,11 +275,9 @@ When the site rotates cookies, the next approved operation reads the current dat
 
 ## Scheduled jobs with interactive approval
 
-SecretBroker currently marks every credential as sensitive, so it downgrades
-`auto` policies to `each-time`. Unattended credential release is therefore not
-available.
-
-A bounded recurring job can reuse an identical approval during a short window:
+Credentials added through the supported flows are sensitive, so an `auto`
+policy falls back to `each-time`. A recurring job can reuse a matching
+approval during a configured window:
 
 ```bash
 secretbroker policy set logs.example.internal \
@@ -289,10 +286,9 @@ secretbroker policy set logs.example.internal \
   --window 5m
 ```
 
-The first matching request prompts the user. Later requests during the window
-must use the same signed CLI build, scope, credential content, delivery mode,
-and operation summary. Self-reported labels do not select the policy or isolate
-individual jobs.
+On the first matching request, choose the configured duration in **Approval
+Reuse**, then approve. Later matching requests can issue new grants until
+the [approval window](guide.md#approval-mode) expires.
 
 ## Multiple accounts on one site
 
