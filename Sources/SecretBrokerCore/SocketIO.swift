@@ -56,7 +56,10 @@ public func sbSetSocketTimeouts(_ fd: Int32, seconds: Int?) -> Bool {
   let send = withUnsafePointer(to: value) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, $0, size)
   }
-  return receive == 0 && send == 0
+  var enabled: Int32 = 1
+  let noSIGPIPE = setsockopt(
+    fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
+  return receive == 0 && send == 0 && noSIGPIPE == 0
 }
 
 /// Connect to a unix-domain socket as a client. Returns the connected fd.

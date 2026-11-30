@@ -2,195 +2,198 @@ import Foundation
 import SecretBrokerCore
 import SecretBrokerVault
 
-/// Approval engine (contract §4.2).
-///
-/// Primary path: delegate to the connected menu-bar app, which shows the panel
-/// and performs Touch ID in a real UI context, then returns the user's choice
-/// (once / N-minutes / session). Window/session grants are cached here so
-/// repeat requests inside the window skip the panel.
-///
-/// Fallback path (no app connected): the daemon raises Touch ID itself — the
-/// original MVP behavior, kept so the daemon still works headless/standalone.
+/// Resolves cached and interactive approvals while the broker owns state.
 final class Approval {
   struct Decision {
     let issuedVia: String
-    /// "approved" | "denied" | "timeout"
     let outcome: String
     static func approved(_ via: String) -> Decision { .init(issuedVia: via, outcome: "approved") }
     static let denied = Decision(issuedVia: "each-time", outcome: "denied")
     static let timeout = Decision(issuedVia: "each-time", outcome: "timeout")
   }
 
+  enum AppRequirement {
+    case none, commandProvider, externalSecret, externalLoader
+
+    var capabilities: Set<String> {
+      switch self {
+      case .none: return []
+      case .commandProvider: return [Contract.commandProviderCapability]
+      case .externalSecret:
+        return [Contract.externalSecretCapability, Contract.externalLoaderLibraryCapability]
+      case .externalLoader: return [Contract.externalLoaderLibraryCapability]
+      }
+    }
+
+    var error: SBError {
+      let subject: String
+      switch self {
+      case .none: subject = "this operation"
+      case .commandProvider: subject = "command providers"
+      case .externalSecret: subject = "external secrets"
+      case .externalLoader: subject = "external loaders"
+      }
+      return SBError(.policyForbidden, "\(subject) require an updated SecretBroker app")
+    }
+  }
+
   private enum WindowState {
     case session
     case until(Date)
   }
-  private var windows: [String: WindowState] = [:]
-  private let lock = NSLock()
 
+  private struct WindowKey: Hashable {
+    let scope: String
+    let identity: String
+    let mode: String
+    let credentialFingerprint: String
+    let requestFingerprint: String
+  }
+
+  private var windows: [WindowKey: WindowState] = [:]
   private let registry: ApproverRegistry
-  private let timeoutSecs: Int
 
-  init(registry: ApproverRegistry, timeoutSecs: Int = Contract.approvalTimeoutSecs) {
-    self.registry = registry
-    self.timeoutSecs = timeoutSecs
-  }
+  init(registry: ApproverRegistry) { self.registry = registry }
 
-  var commandProviderUIAvailable: Bool { registry.supportsCommandProviders }
-  var externalSecretUIAvailable: Bool {
-    registry.supportsExternalSecrets && registry.supportsExternalLoaderLibrary
+  func needsApp(_ requirement: AppRequirement) throws {
+    guard let approver = registry.active(),
+      requirement.capabilities.isSubset(of: approver.capabilities)
+    else { throw requirement.error }
   }
-  var externalLoaderLibraryUIAvailable: Bool { registry.supportsExternalLoaderLibrary }
 
   func decide(
-    scopeDisplay: String, label: String, identityKey: String, identityDisplay: String,
-    mode: PolicyMode, requestMode: String, sensitive: Bool, credentialName: String,
-    credentialFingerprint: String,
+    _ context: BrokerState.Request, scopeDisplay: String, label: String, identityKey: String,
+    identityDisplay: String, mode: PolicyMode, requestMode: String, sensitive: Bool,
+    credentialName: String, credentialFingerprint: String, requestFingerprint: String,
     policyWindowSecs: Int, requestSummary: String, reason: String,
-    allowReusable: Bool = true, requireApp: Bool = false
+    grantTTLSeconds: Int, grantMaxUses: Int, app: AppRequirement = .none,
+    validate: () throws -> Void
   ) throws -> Decision {
-    // Sensitive credentials can never run under `auto` (contract §8).
+    try context.check()
     let effective: PolicyMode =
-      !allowReusable || (sensitive && mode == .auto) ? .eachTime : mode
-    let key =
-      "\(scopeDisplay)|\(identityKey)|\(requestMode)|\(credentialName)"
-      + "|\(credentialFingerprint)|\(requestSummary)"
+      (sensitive && mode == .auto) || (mode == .window && policyWindowSecs <= 0)
+      ? .eachTime : mode
+    let key = WindowKey(
+      scope: scopeDisplay, identity: identityKey, mode: requestMode,
+      credentialFingerprint: credentialFingerprint, requestFingerprint: requestFingerprint)
+    if effective == .auto { return .approved("auto") }
+    if let decision = cachedDecision(key: key, mode: effective) { return decision }
 
-    // Cached windows short-circuit the panel.
-    switch effective {
-    case .auto:
-      return .approved("auto")
-    case .session:
-      if case .session? = window(key) { return .approved("session") }
-    case .window:
-      if case .until(let exp)? = window(key), exp > Date() { return .approved("window") }
-    case .eachTime:
-      break
-    }
-
-    // Delegate to the app if one is connected.
-    if let approver = registry.active() {
-      if requireApp && !approver.supportsCommandProviders {
-        throw SBError(
-          .policyForbidden,
-          "command providers require an updated SecretBroker app to display the recipe")
+    var allowed = ["once"]
+    if effective == .session { allowed.append("session") }
+    if effective == .window { allowed.append("window") }
+    let request = ApprovalRequest(
+      id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label, mode: requestMode,
+      sensitive: sensitive, credentialName: credentialName, allowedGrants: allowed,
+      defaultWindowSecs: effective == .window ? policyWindowSecs : 0,
+      summary: requestSummary, clientIdentity: identityDisplay,
+      grantTTLSeconds: grantTTLSeconds, grantMaxUses: grantMaxUses)
+    var cached: Decision?
+    let response = try prompt(
+      context, request: request, reason: reason, app: app,
+      headlessGrantScope: effective.rawValue,
+      validate: {
+        try validate()
+        if cached == nil { cached = self.cachedDecision(key: key, mode: effective) }
+      },
+      skipPrompt: { cached != nil })
+    if cached != nil {
+      guard let current = cachedDecision(key: key, mode: effective) else {
+        throw SBError(.approvalDenied, "cached approval was cleared")
       }
-      let req = ApprovalRequest(
-        id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label,
-        mode: requestMode, sensitive: sensitive,
-        credentialName: credentialName,
-        allowedGrants: allowReusable ? ["once", "window", "session"] : ["once"],
-        defaultWindowSecs: policyWindowSecs,
-        summary: requestSummary, clientIdentity: identityDisplay)
-      guard let dec = approver.ask(req, timeoutSecs: timeoutSecs) else { return .timeout }
-      guard dec.approved else { return .denied }
-      switch allowReusable ? dec.grantScope : "once" {
-      case "session":
-        setWindow(key, .session)
-        return .approved("session")
-      case "window":
-        setWindow(
-          key, .until(Date().addingTimeInterval(TimeInterval(dec.windowSecs ?? policyWindowSecs))))
-        return .approved("window")
-      default:
-        return .approved("each-time")
-      }
+      return current
     }
-
-    if requireApp {
-      throw SBError(
-        .policyForbidden,
-        "command providers require the SecretBroker app to display the approved recipe")
-    }
-
-    // Headless fallback: daemon-side Touch ID.
-    guard try Biometry.authenticate(reason: reason) else { return .denied }
-    switch effective {
-    case .session:
-      setWindow(key, .session)
+    guard let response else { return .timeout }
+    guard response.approved else { return .denied }
+    let option = allowed.contains(response.grantScope) ? response.grantScope : "once"
+    switch option {
+    case "session":
+      windows[key] = .session
       return .approved("session")
-    case .window:
-      setWindow(key, .until(Date().addingTimeInterval(TimeInterval(policyWindowSecs))))
+    case "window":
+      let seconds = min(response.windowSecs ?? policyWindowSecs, policyWindowSecs)
+      guard seconds > 0 else { return .approved("each-time") }
+      windows[key] = .until(Date().addingTimeInterval(TimeInterval(seconds)))
       return .approved("window")
     default:
       return .approved("each-time")
     }
   }
 
-  /// Provisioning approval (importing a browser login). ALWAYS prompts — never
-  /// cached, never auto — because it grants standing access, not a one-time release.
-  func decideImport(
-    scopeDisplay: String, label: String, identityDisplay: String,
-    summary: String, reason: String
-  ) throws
-    -> Decision
-  {
-    try decideProvisioning(
-      scopeDisplay: scopeDisplay, label: label, identityDisplay: identityDisplay,
-      mode: "import", credentialName: scopeDisplay, kind: "import",
-      summary: summary, reason: reason)
-  }
-
-  /// High-risk provisioning changes and command tests always use a fresh,
-  /// explicitly typed approval. Command providers require the capable app so
-  /// the complete recipe is visible; they never fall back to a generic
-  /// headless biometric prompt.
   func decideProvisioning(
-    scopeDisplay: String, label: String, identityDisplay: String,
-    mode: String, credentialName: String, kind: String,
-    summary: String, reason: String
+    _ context: BrokerState.Request, scopeDisplay: String, label: String, identityDisplay: String,
+    mode: String, credentialName: String, kind: String, summary: String, reason: String,
+    app: AppRequirement = .none, validate: () throws -> Void = {}
   ) throws -> Decision {
-    if let approver = registry.active() {
-      if (kind == "provider-add" || kind == "provider-test")
-        && !approver.supportsCommandProviders
-      {
-        throw SBError(
-          .policyForbidden,
-          "command providers require an updated SecretBroker app to review the recipe")
-      }
-      if kind.hasPrefix("external-") && !kind.hasPrefix("external-loader-")
-        && !approver.supportsExternalSecrets
-      {
-        throw SBError(
-          .policyForbidden,
-          "external secrets require an updated SecretBroker app to review the loader")
-      }
-      if kind.hasPrefix("external-loader-") && !approver.supportsExternalLoaderLibrary {
-        throw SBError(
-          .policyForbidden,
-          "external loaders require an updated SecretBroker app to review the definition")
-      }
-      let req = ApprovalRequest(
-        id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label,
-        mode: mode, sensitive: true, credentialName: credentialName,
-        allowedGrants: ["once"], defaultWindowSecs: 0,
-        kind: kind, summary: summary, clientIdentity: identityDisplay)
-      guard let dec = approver.ask(req, timeoutSecs: timeoutSecs) else { return .timeout }
-      return dec.approved ? .approved(kind) : .denied
+    let request = ApprovalRequest(
+      id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label, mode: mode,
+      sensitive: true, credentialName: credentialName, allowedGrants: ["once"],
+      defaultWindowSecs: 0, kind: kind, summary: summary, clientIdentity: identityDisplay)
+    guard
+      let decision = try prompt(
+        context, request: request, reason: reason, app: app, validate: validate)
+    else { return .timeout }
+    return decision.approved ? .approved(kind) : .denied
+  }
+
+  func authenticate(
+    _ context: BrokerState.Request, reason: String, validate: () throws -> Void = {}
+  ) throws -> Bool {
+    guard
+      let result = try context.prompt(
+        validate: validate,
+        { prompt in
+          try Self.authenticate(prompt, reason: reason)
+        })
+    else {
+      throw SBError(.approvalTimeout, "approval timed out")
     }
-    guard kind == "import" else {
-      throw SBError(
-        .policyForbidden,
-        "this operation requires an updated SecretBroker app to review executable code")
+    return result
+  }
+
+  func reset() { windows.removeAll() }
+
+  private func cachedDecision(key: WindowKey, mode: PolicyMode) -> Decision? {
+    switch windows[key] {
+    case .session? where mode == .session: return .approved("session")
+    case .until(let expires)? where mode == .window:
+      if expires > Date() { return .approved("window") }
+      windows[key] = nil
+      return nil
+    default: return nil
     }
-    return (try Biometry.authenticate(reason: reason)) ? .approved("import") : .denied
   }
 
-  func reset() {
-    lock.lock()
-    windows.removeAll()
-    lock.unlock()
+  private func prompt(
+    _ context: BrokerState.Request, request: ApprovalRequest, reason: String,
+    app requirement: AppRequirement, headlessGrantScope: String = "once",
+    validate: () throws -> Void, skipPrompt: () -> Bool = { false }
+  ) throws -> ApprovalDecision? {
+    var usedApprover: Approver?
+    let response: ApprovalDecision? = try context.prompt(validate: validate) { prompt in
+      if skipPrompt() { return nil }
+      if let approver = registry.active() {
+        guard requirement.capabilities.isSubset(of: approver.capabilities) else {
+          throw requirement.error
+        }
+        usedApprover = approver
+        var request = request
+        request.deadline = prompt.deadline
+        return approver.ask(request, prompt: prompt)
+      }
+      guard requirement == .none else { throw requirement.error }
+      guard let approved = try Self.authenticate(prompt, reason: reason) else { return nil }
+      return ApprovalDecision(id: request.id, approved: approved, grantScope: headlessGrantScope)
+    }
+    if response != nil, let usedApprover, registry.active() !== usedApprover {
+      throw SBError(.approvalDenied, "approval connection changed")
+    }
+    return response
   }
 
-  private func window(_ key: String) -> WindowState? {
-    lock.lock()
-    defer { lock.unlock() }
-    return windows[key]
-  }
-
-  private func setWindow(_ key: String, _ state: WindowState) {
-    lock.lock()
-    windows[key] = state
-    lock.unlock()
+  private static func authenticate(_ prompt: BrokerState.Prompt, reason: String) throws -> Bool? {
+    let approved = try Biometry.authenticate(
+      reason: reason, cancelled: { prompt.cancelled || prompt.expired })
+    return prompt.expired ? nil : approved
   }
 }

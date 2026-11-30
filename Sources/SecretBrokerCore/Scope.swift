@@ -116,6 +116,11 @@ public struct Scope: Codable, Sendable, Equatable {
 
   /// True when `requestPath` is equal to or below this scope's path prefix.
   public func contains(path requestPath: String) -> Bool {
+    Self.pathPrefix(pathPrefix, contains: requestPath)
+  }
+
+  /// Match paths that have already been parsed for their respective callers.
+  public static func pathPrefix(_ pathPrefix: String, contains requestPath: String) -> Bool {
     guard pathPrefix != "/" else { return requestPath.hasPrefix("/") }
     guard requestPath.hasPrefix(pathPrefix) else { return false }
     guard requestPath.count > pathPrefix.count else { return true }

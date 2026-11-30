@@ -146,11 +146,17 @@ public struct ApprovalRequest: Codable, Sendable {
   /// external-add, or external-loader-update.
   public var kind: String
   public var summary: String?  // human-readable detail (e.g. cookie names being imported)
+  /// Daemon's approval deadline. Older daemons omit it.
+  public var deadline: Date?
+  /// Effective release limits. Provisioning and older daemons omit them.
+  public var grantTTLSeconds: Int?
+  public var grantMaxUses: Int?
   public init(
     id: String, scope: String, clientLabel: String?, mode: String,
     sensitive: Bool, credentialName: String,
     allowedGrants: [String], defaultWindowSecs: Int,
-    kind: String = "release", summary: String? = nil, clientIdentity: String? = nil
+    kind: String = "release", summary: String? = nil, clientIdentity: String? = nil,
+    deadline: Date? = nil, grantTTLSeconds: Int? = nil, grantMaxUses: Int? = nil
   ) {
     self.id = id
     self.scope = scope
@@ -163,6 +169,21 @@ public struct ApprovalRequest: Codable, Sendable {
     self.defaultWindowSecs = defaultWindowSecs
     self.kind = kind
     self.summary = summary
+    self.deadline = deadline
+    self.grantTTLSeconds = grantTTLSeconds
+    self.grantMaxUses = grantMaxUses
+  }
+}
+
+/// Daemon → app push: close the approval with this ID. No decision is accepted.
+public struct ApprovalCancelled: Codable, Sendable {
+  public var op: String = "approval_cancelled"
+  public var id: String
+  public var reason: String  // timeout | cancelled
+
+  public init(id: String, reason: String) {
+    self.id = id
+    self.reason = reason
   }
 }
 
@@ -277,6 +298,7 @@ public struct RPCResponse: Codable, Sendable {
   public var externalLoader: ExternalLoaderDefinition?
   public var externalLoaders: [ExternalLoaderMeta]?
   public var externalRecordRevision: String?
+  public var panic: PanicResult?
 
   public var message: String?  // human-friendly note for management ops
 
@@ -289,5 +311,24 @@ public struct RPCResponse: Codable, Sendable {
     var r = RPCResponse(ok: false, requestID: requestID)
     r.error = error
     return r
+  }
+}
+
+public struct PanicResult: Codable, Sendable {
+  /// Number of grant records revoked, including proxy grant records.
+  public var revokedGrants: Int
+  /// Number of active proxy material records discarded.
+  public var revokedProxyGrants: Int
+  public var cancelledAcquisitions: Int
+  public var clearedExternalSecrets: Int
+
+  public init(
+    revokedGrants: Int, revokedProxyGrants: Int, cancelledAcquisitions: Int,
+    clearedExternalSecrets: Int
+  ) {
+    self.revokedGrants = revokedGrants
+    self.revokedProxyGrants = revokedProxyGrants
+    self.cancelledAcquisitions = cancelledAcquisitions
+    self.clearedExternalSecrets = clearedExternalSecrets
   }
 }

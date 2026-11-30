@@ -747,7 +747,7 @@ public struct ClientIdentity: Codable, Sendable {
   }
 }
 
-public struct Policy: Codable, Sendable {
+public struct Policy: Codable, Sendable, Equatable {
   public var scope: String
   public var clientLabel: String  // "*" or a specific label
   public var mode: PolicyMode

@@ -43,15 +43,10 @@ do {
       var byte: UInt8 = 0
       while read(STDIN_FILENO, &byte, 1) > 0 {}
       log("owner app exited; shutting down app-bound daemon")
-      let cancelled = acquisitions.cancelAll(message: "owner app exited")
-      let externalCleared = externalSecrets.clearAll(message: "owner app exited")
-      if cancelled > 0 || externalCleared.activeFlights > 0 {
-        // Command cancellation escalates TERM to KILL after one second. Keep
-        // the daemon alive long enough to reap stubborn provider descendants.
+      if broker.shutdown() {
+        // Allow cancellation to escalate from TERM to KILL for running providers.
         Thread.sleep(forTimeInterval: 1.2)
       }
-      _ = proxyStore.revokeAll()
-      MaterialWriter.shredAll()
       unlink(Contract.socketPath)
       exit(0)
     }

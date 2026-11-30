@@ -32,6 +32,7 @@ jobs:
           ./test-protocol.sh
           ./test-command-provider.sh
           ./test-external-secret.sh
+          python3 scripts/test-broker-lifecycle.py
           ./test-app-lifecycle.sh
       - name: Check English-only source and documentation
         run: |
