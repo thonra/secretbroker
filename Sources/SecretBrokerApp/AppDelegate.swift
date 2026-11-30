@@ -82,32 +82,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func present(_ req: ApprovalRequest) {
     NSApp.activate(ignoringOtherApps: true)
     let scope = sanitizedDisplay(req.scope)
-    let clientIdentity = sanitizedDisplay(req.clientIdentity ?? "Unverified caller")
-    let clientLabel = sanitizedDisplay(req.clientLabel ?? "none")
-    // The daemon builds this multiline text from fields it has already
-    // sanitized. Preserve its deliberate line breaks.
-    let summary = req.summary
 
     if req.kind != "release" {
       guard let descriptor = provisioningDescriptor(for: req.kind, scope: scope) else {
         client.sendDecision(ApprovalDecision(id: req.id, approved: false))
         return
       }
-      let a = NSAlert()
-      a.icon = NSImage(
-        systemSymbolName: descriptor.executesCode ? "terminal.fill" : "person.badge.key.fill",
-        accessibilityDescription: nil)
-      a.messageText = descriptor.title
-      a.informativeText =
-        "Verified caller: \(clientIdentity)\nSelf-reported label: \(clientLabel)\n"
-        + (summary ?? descriptor.fallbackSummary)
-      if descriptor.executesCode {
-        a.informativeText +=
-          "\n⚠️ This approved code runs as your macOS user and is not sandboxed."
-      }
-      a.addButton(withTitle: descriptor.approveTitle)
-      a.addButton(withTitle: "Deny")
-      if a.runModal() == .alertFirstButtonReturn {
+      let panel = ApprovalPanel(
+        request: req, title: descriptor.title, approveTitle: descriptor.approveTitle,
+        summary: req.summary ?? descriptor.fallbackSummary, executesCode: descriptor.executesCode)
+      if panel.runModal() != nil {
         UI.authenticate(reason: descriptor.authenticationReason) { [weak self] ok in
           self?.client.sendDecision(ApprovalDecision(id: req.id, approved: ok))
         }
@@ -117,40 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       return
     }
 
-    let alert = NSAlert()
-    alert.icon = NSImage(
-      systemSymbolName: req.sensitive ? "lock.shield.fill" : "lock.shield",
-      accessibilityDescription: nil)
-    alert.messageText = "Access request for \(scope)"
-    var text =
-      "Verified caller: \(clientIdentity)\n"
-      + "Self-reported label: \(clientLabel)\n"
-      + "Credential: \(sanitizedDisplay(req.credentialName))"
-      + " · Mode: \(sanitizedDisplay(req.mode))"
-    if let summary, !summary.isEmpty {
-      text += "\n\(summary)"
-    }
-    if req.sensitive {
-      text += "\n⚠️ Sensitive credential — approve only if you initiated this request."
-    }
-    alert.informativeText = text
-    alert.addButton(withTitle: "Approve Once")
-    let reusable = req.allowedGrants.contains("window") || req.allowedGrants.contains("session")
-    if reusable {
-      alert.addButton(withTitle: "Approve for \(max(1, req.defaultWindowSecs / 60)) Minutes")
-      alert.addButton(withTitle: "Approve for Session")
-    }
-    alert.addButton(withTitle: "Deny")
-
-    let grantScope: String
-    let response = alert.runModal()
-    if response == .alertFirstButtonReturn {
-      grantScope = "once"
-    } else if reusable && response == .alertSecondButtonReturn {
-      grantScope = "window"
-    } else if reusable && response == .alertThirdButtonReturn {
-      grantScope = "session"
-    } else {
+    let panel = ApprovalPanel(
+      request: req, title: "Credential Access Request", approveTitle: "Approve…",
+      summary: req.summary, executesCode: false)
+    guard let grant = panel.runModal() else {
       client.sendDecision(ApprovalDecision(id: req.id, approved: false))
       return
     }
@@ -158,8 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       self?.client.sendDecision(
         ok
           ? ApprovalDecision(
-            id: req.id, approved: true, grantScope: grantScope,
-            windowSecs: grantScope == "window" ? req.defaultWindowSecs : nil)
+            id: req.id, approved: true, grantScope: grant.rawValue,
+            windowSecs: grant == .window ? req.defaultWindowSecs : nil)
           : ApprovalDecision(id: req.id, approved: false))
     }
   }

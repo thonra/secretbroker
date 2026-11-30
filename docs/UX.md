@@ -242,24 +242,31 @@ daemon in the background and resumes the exact approved operation after the
 value is ready. An agent should simply wait while the user completes Terminal;
 it never receives the acquired value or needs to recreate the provider recipe.
 
+## Credential Manager
+
+Choose **Open Credential Manager** from the menu bar and select a credential in the
+sidebar. The detail pane shows its request scopes, source, and available actions.
+For an External Secret, the status comes from the daemon. Reveal and Copy require
+a cached value and authentication. An on-demand command generates its value
+during an approved request, so Reveal and Copy are unavailable for that source.
+
+**Add Credential** opens the source chooser for local, external, and on-demand
+credentials. Use the CLI or MCP workflow to import a browser session.
+
 ## Approval dialog
 
-A release request displays:
+A release request shows the requested scope, credential, delivery mode,
+broker-reported caller identity, self-reported label when present, and operation
+details. The duration control shows the options supplied by the daemon. Reuse
+depends on the matching daemon policy and exact request.
 
-```text
-“client-label” wants to access api.example.com
-Credential: work · Mode: exec
-Command: curl --fail --silent https://api.example.com/user
-Sensitive credential — approve only if you initiated this request.
-
-[Approve Once] [Approve for 5 Minutes] [Approve for Session] [Deny]
-```
-
-The app asks for Touch ID or the account password after the user selects an approval option. The requesting call waits until approval, denial, disconnect, or timeout.
+Choose **Approve…** to continue to Touch ID or the account password. Return
+has no approval shortcut. **Deny**, Escape, and the close button decline the
+request. The requesting call waits until approval, denial, disconnect, or timeout.
 
 Command-provider approvals display the requested operation and the complete
-provider summary. They offer only **Approve Once** and **Deny**. The provider
-never runs before this approval succeeds.
+provider summary. They offer one-time approval. The provider runs only after
+the approval succeeds.
 
 ### Approval modes
 

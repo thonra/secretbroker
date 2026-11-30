@@ -4,6 +4,33 @@ import SecretBrokerCore
 
 /// Shared UI helpers used by both the approval panel and the manager window.
 enum UI {
+  static func verticalStack(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+    let stack = NSStackView(views: views)
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = spacing
+    return stack
+  }
+
+  static func label(
+    _ text: String, size: CGFloat = 13, weight: NSFont.Weight = .regular,
+    color: NSColor = .labelColor
+  ) -> NSTextField {
+    let label = NSTextField(wrappingLabelWithString: text)
+    label.font = .systemFont(ofSize: size, weight: weight)
+    label.textColor = color
+    return label
+  }
+
+  static func symbol(_ name: String, size: CGFloat, color: NSColor) -> NSImageView {
+    let view = NSImageView()
+    view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+      .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+    view.contentTintColor = color
+    view.setAccessibilityElement(false)
+    return view
+  }
+
   /// Touch ID / password prompt. `SECRETBROKER_DEV_APPROVE=1` short-circuits for dev.
   static func authenticate(reason: String, completion: @escaping (Bool) -> Void) {
     if Contract.devApprove {
@@ -72,8 +99,8 @@ enum UI {
     alert.messageText = message
     alert.informativeText = informative
     alert.alertStyle = .warning
-    alert.addButton(withTitle: destructive)
     alert.addButton(withTitle: "Cancel")
-    return alert.runModal() == .alertFirstButtonReturn
+    alert.addButton(withTitle: destructive).hasDestructiveAction = true
+    return alert.runModal() == .alertSecondButtonReturn
   }
 }
