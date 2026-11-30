@@ -62,7 +62,9 @@ final class ApprovalController {
       let reason: String
       if request.kind == "release" {
         panel = ApprovalPanel(
-          request: request, title: "Credential Access Request", approveTitle: "Approve…",
+          request: request,
+          title: ApprovalPanel.releaseTitle(for: request.mode) ?? "Credential Access Request",
+          approveTitle: "Approve…",
           summary: request.summary, executesCode: false)
         reason = "Approve access to \(scope)"
       } else if let descriptor = provisioningDescriptor(for: request.kind, scope: scope) {

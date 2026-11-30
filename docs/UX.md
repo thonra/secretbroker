@@ -255,10 +255,11 @@ For an External Secret, the status comes from the daemon. Reveal and Copy requir
 a cached value and authentication. An on-demand command generates its value
 during an approved request, so Reveal and Copy are unavailable for that source.
 
-**Add Credential** opens a menu at the button for local, external, and on-demand
-credentials. Forms and confirmations open as sheets on the originating
-window. **Browser Import Help** in the empty manager shows the CLI import
-command, live and snapshot behavior, and the agent’s MCP entry point.
+The empty manager centers **Add Credential**. With credentials present, use the
+plus button beside **Credentials**. Command-N opens the same menu for local,
+external, and on-demand credentials. Forms and confirmations open as sheets on
+the originating window. **Browser Import Help** shows the CLI import command,
+live and snapshot behavior, and the agent’s MCP entry point.
 
 When a Loader, External Secret, or on-demand command fails to save, the editor
 reopens with the draft in memory. Cancel closes the editor and discards the draft.
@@ -266,10 +267,11 @@ reopens with the draft in memory. Cancel closes the editor and discards the draf
 ## Approval dialog
 
 Approval requests open in a separate panel centered on the active display.
-A release request shows the requested scope, credential, delivery mode,
-broker-reported caller identity, self-reported label when present, and operation
-details. When supplied, grant lifetime and maximum uses describe the issued
-grant. The separate approval duration shows the applicable reuse choice for
+A release request leads with the credential, delivery action, and broker-reported
+caller identity, followed by the scope, self-reported label when present, and
+operation details. The daemon supplies the effective lifetime and use limit for
+a proxy grant. Exec and state-file requests can show material lifetime.
+The separate approval reuse control shows the applicable choice for
 the exact request and current policy. An older daemon that sends both reuse
 choices without resolving the policy offers one-time approval in the app.
 

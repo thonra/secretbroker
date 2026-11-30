@@ -31,6 +31,22 @@ enum UI {
     return view
   }
 
+  static func surface() -> NSBox {
+    let box = NSBox()
+    box.boxType = .custom
+    box.borderWidth = 0
+    box.cornerRadius = 7
+    box.fillColor = NSColor(name: nil) { appearance in
+      var color = NSColor.labelColor
+      appearance.performAsCurrentDrawingAppearance {
+        color = NSColor.labelColor.usingColorSpace(.sRGB) ?? .labelColor
+      }
+      return color.withAlphaComponent(0.055)
+    }
+    box.contentViewMargins = .zero
+    return box
+  }
+
   /// Touch ID / password prompt. `SECRETBROKER_DEV_APPROVE=1` short-circuits for dev.
   @discardableResult
   static func authenticate(
@@ -128,5 +144,20 @@ enum UI {
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: destructive).hasDestructiveAction = true
     return await sheet(alert, on: window) == .alertSecondButtonReturn
+  }
+}
+
+final class KeyboardScrollView: NSScrollView {
+  override var acceptsFirstResponder: Bool { true }
+
+  // Keep the scroll area in the key-view loop with the standard keyboard setting.
+  override var canBecomeKeyView: Bool { window != nil && !isHiddenOrHasHiddenAncestor }
+
+  override func becomeFirstResponder() -> Bool { true }
+
+  override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: 3, dy: 3) }
+
+  override func drawFocusRingMask() {
+    focusRingMaskBounds.fill()
   }
 }

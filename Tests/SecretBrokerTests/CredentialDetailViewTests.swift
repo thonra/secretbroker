@@ -34,26 +34,60 @@ final class CredentialDetailViewTests: XCTestCase {
     }
   }
 
+  func testValueActionsShareTheMaskedValueRow() async throws {
+    try await MainActor.run {
+      let (window, scroll, _) = try makeDetail(scopes: ["api.fleet.example.test"])
+      let document = try XCTUnwrap(scroll.documentView)
+      let views = descendants(of: document)
+      let value = try XCTUnwrap(
+        views.compactMap { $0 as? NSTextField }.first { $0.stringValue == "••••2026" })
+      let valueFrame = value.convert(value.bounds, to: window.contentView)
+      for name in ["Reveal", "Copy"] {
+        let button = try XCTUnwrap(
+          views.compactMap { $0 as? NSButton }.first { $0.title == name })
+        let frame = button.convert(button.bounds, to: window.contentView)
+        XCTAssertEqual(frame.midY, valueFrame.midY, accuracy: 1)
+        XCTAssertGreaterThan(frame.minX, valueFrame.maxX)
+      }
+    }
+  }
+
+  func testSelectionCanPrecedeCellAttachment() async {
+    await MainActor.run {
+      let row = CredentialSelectionRowView()
+      row.isSelected = true
+      let cell = CredentialRowView(credential: makeCredential(scopes: ["api.fleet.example.test"]))
+      row.addSubview(cell)
+      XCTAssertEqual(cell.textField?.font, .systemFont(ofSize: 13, weight: .semibold))
+      row.isSelected = false
+      XCTAssertEqual(cell.textField?.font, .systemFont(ofSize: 13, weight: .medium))
+    }
+  }
+
   @MainActor
   private func makeDetail(scopes: [String]) throws -> (NSWindow, NSScrollView, NSButton) {
     _ = NSApplication.shared
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 465, height: 297), styleMask: .titled,
       backing: .buffered, defer: false)
-    let credential = CredentialMeta(
-      from: CredentialSet(
-        id: "fixture", name: "Fleet Status API", type: .token, scopes: scopes,
-        source: "manual", sensitive: true, createdAt: Date(), tokenValue: "fictional-2026"))
     let reveal = NSButton(title: "Reveal", target: nil, action: nil)
     let copy = NSButton(title: "Copy", target: nil, action: nil)
     let delete = NSButton(title: "Delete Credential…", target: nil, action: nil)
     for button in [reveal, copy, delete] { button.bezelStyle = .rounded }
     delete.isBordered = false
     let view = CredentialDetailView(
-      credential: credential, actions: [reveal, copy], delete: delete)
+      credential: makeCredential(scopes: scopes), valueActions: [reveal, copy],
+      sourceActions: [], delete: delete)
     window.contentView = view
     view.layoutSubtreeIfNeeded()
     return (window, try XCTUnwrap(view.subviews.compactMap { $0 as? NSScrollView }.first), delete)
+  }
+
+  private func makeCredential(scopes: [String]) -> CredentialMeta {
+    CredentialMeta(
+      from: CredentialSet(
+        id: "fixture", name: "Fleet Status API", type: .token, scopes: scopes,
+        source: "manual", sensitive: true, createdAt: Date(), tokenValue: "fictional-2026"))
   }
 
   @MainActor

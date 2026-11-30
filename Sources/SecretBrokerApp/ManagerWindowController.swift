@@ -5,10 +5,14 @@ import SecretBrokerCore
 final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   NSWindowDelegate
 {
+  private static let sidebarWidth: CGFloat = 226
+
   private let client: ApproverClient
   private var window: NSWindow!
   private var table: NSTableView!
   private var statusLabel: NSTextField!
+  private var sidebar: NSView!
+  private var sidebarWidthConstraint: NSLayoutConstraint!
   private var workspace: NSView!
   private var workspaceContent: NSView?
   private var listLoaded = false
@@ -51,12 +55,13 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     window.center()
 
     let content = NSView()
-    let controls = makeGlobalActions()
-    let controlsDivider = NSBox()
-    controlsDivider.boxType = .separator
-    let sidebar = makeSidebar()
-    let separator = NSBox()
-    separator.boxType = .separator
+    let tools = NSTitlebarAccessoryViewController()
+    tools.layoutAttribute = .right
+    tools.view = makeGlobalActions()
+    tools.view.frame.size = tools.view.fittingSize
+    window.addTitlebarAccessoryViewController(tools)
+    sidebar = makeSidebar()
+    sidebarWidthConstraint = sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth)
     workspace = NSView()
     statusLabel = NSTextField(labelWithString: "")
     statusLabel.lineBreakMode = .byTruncatingTail
@@ -65,30 +70,16 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     let statusDivider = NSBox()
     statusDivider.boxType = .separator
-    for view in [
-      controls, controlsDivider, sidebar, separator, workspace!, statusDivider, statusLabel!,
-    ] {
+    for view in [sidebar!, workspace!, statusDivider, statusLabel!] {
       view.translatesAutoresizingMaskIntoConstraints = false
       content.addSubview(view)
     }
     NSLayoutConstraint.activate([
       sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-      controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
-      controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-      controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-      controls.heightAnchor.constraint(equalToConstant: 30),
-      controlsDivider.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 6),
-      controlsDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-      controlsDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-      controlsDivider.heightAnchor.constraint(equalToConstant: 1),
-      sidebar.topAnchor.constraint(equalTo: controlsDivider.bottomAnchor),
+      sidebar.topAnchor.constraint(equalTo: content.topAnchor),
       sidebar.bottomAnchor.constraint(equalTo: statusDivider.topAnchor),
-      sidebar.widthAnchor.constraint(equalToConstant: 254),
-      separator.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-      separator.topAnchor.constraint(equalTo: sidebar.topAnchor),
-      separator.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
-      separator.widthAnchor.constraint(equalToConstant: 1),
-      workspace.leadingAnchor.constraint(equalTo: separator.trailingAnchor),
+      sidebarWidthConstraint,
+      workspace.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
       workspace.trailingAnchor.constraint(equalTo: content.trailingAnchor),
       workspace.topAnchor.constraint(equalTo: sidebar.topAnchor),
       workspace.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
@@ -105,17 +96,21 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   }
 
   private func makeSidebar() -> NSView {
-    let sidebar = NSVisualEffectView()
-    sidebar.material = .sidebar
-    sidebar.blendingMode = .withinWindow
-    sidebar.state = .followsWindowActiveState
+    let sidebar = NSView()
 
     let heading = UI.label("Credentials", size: 13, weight: .semibold, color: .secondaryLabelColor)
+    let sidebarAdd = addButton()
+    sidebarAdd.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+    sidebarAdd.imagePosition = .imageOnly
+    sidebarAdd.isBordered = false
+    sidebarAdd.contentTintColor = .secondaryLabelColor
+    sidebarAdd.setAccessibilityLabel("Add Credential")
 
     table = NSTableView()
     table.headerView = nil
-    table.style = .inset
+    table.style = .plain
     table.backgroundColor = .clear
+    table.usesAlternatingRowBackgroundColors = false
     table.rowHeight = 50
     table.intercellSpacing = NSSize(width: 0, height: 4)
     table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
@@ -134,13 +129,17 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     scroll.autohidesScrollers = true
     scroll.documentView = table
 
-    for view in [heading, scroll] {
+    for view in [heading, sidebarAdd, scroll] {
       view.translatesAutoresizingMaskIntoConstraints = false
       sidebar.addSubview(view)
     }
     NSLayoutConstraint.activate([
       heading.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 17),
       heading.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
+      sidebarAdd.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
+      sidebarAdd.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -16),
+      sidebarAdd.widthAnchor.constraint(equalToConstant: 28),
+      sidebarAdd.heightAnchor.constraint(equalToConstant: 24),
       scroll.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 9),
       scroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
@@ -150,15 +149,15 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   }
 
   private func makeGlobalActions() -> NSStackView {
-    let add = globalAction("Add Credential…", symbol: "plus", action: #selector(add(_:)))
     let reload = globalAction("Reload", symbol: "arrow.clockwise", action: #selector(reloadList))
     let loaders = globalAction("Loaders", symbol: "terminal", action: #selector(openLoaders))
     let policies = globalAction(
       "Policies", symbol: "slider.horizontal.3", action: #selector(openPolicies))
-    let stack = NSStackView(views: [add, NSView(), reload, loaders, policies])
+    let stack = NSStackView(views: [reload, loaders, policies])
     stack.orientation = .horizontal
     stack.alignment = .centerY
-    stack.spacing = 8
+    stack.spacing = 13
+    stack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 14)
     return stack
   }
 
@@ -166,6 +165,9 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     let button = detailAction(title, action)
     button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
     button.imagePosition = .imageLeading
+    button.isBordered = false
+    button.contentTintColor = .secondaryLabelColor
+    button.font = .systemFont(ofSize: 12, weight: .medium)
     button.toolTip = title
     return button
   }
@@ -210,38 +212,49 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     CredentialRowView(credential: rows[row])
   }
 
+  func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+    CredentialSelectionRowView()
+  }
+
   private func updateWorkspace() {
+    let isEmpty = listLoaded && rows.isEmpty
+    sidebar.isHidden = isEmpty
+    sidebarWidthConstraint.constant = isEmpty ? 0 : Self.sidebarWidth
     let view: NSView
     if let credential = selected {
-      let actions =
-        [
-          detailAction("Reveal", #selector(reveal), enabled: canReveal(credential)),
-          detailAction("Copy", #selector(copyVal), enabled: canReveal(credential)),
-        ]
-        + (credential.externalSecret == true
-          ? [
-            detailAction("Refresh Secret…", #selector(refreshSecret)),
-            detailAction("Edit…", #selector(edit)),
-          ]
-          : [])
+      let valueActions =
+        canReveal(credential)
+        ? [detailAction("Reveal", #selector(reveal)), detailAction("Copy", #selector(copyVal))]
+        : []
+      let sourceActions =
+        credential.externalSecret == true
+        ? [
+          detailAction("Refresh Secret…", #selector(refreshSecret)),
+          detailAction("Edit…", #selector(edit)),
+        ] : []
       let delete = detailAction("Delete Credential…", #selector(remove))
       delete.hasDestructiveAction = true
       delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
       delete.imagePosition = .imageLeading
       delete.isBordered = false
-      delete.contentTintColor = .systemRed
-      view = CredentialDetailView(credential: credential, actions: actions, delete: delete)
+      delete.contentTintColor = .secondaryLabelColor
+      delete.font = .systemFont(ofSize: 12)
+      view = CredentialDetailView(
+        credential: credential, valueActions: valueActions, sourceActions: sourceActions,
+        delete: delete)
     } else if !listLoaded {
       view = emptyWorkspace(
         symbol: "exclamationmark.circle", title: "Credentials couldn’t be loaded",
         message: "Reload the list to try connecting to the daemon again.",
         action: detailAction("Reload", #selector(reloadList)))
-    } else if rows.isEmpty {
+    } else if isEmpty {
+      let add = addButton()
+      add.bezelColor = .controlAccentColor
       view = emptyWorkspace(
         symbol: "key", title: "No credentials yet",
         message:
           "Add a local secret, connect an external secret, or configure an on-demand command.",
-        action: detailAction("Add Credential…", #selector(add(_:))),
+        action: add,
         help: detailAction("Browser Import Help…", #selector(showBrowserImportHelp)))
     } else {
       view = emptyWorkspace(
@@ -261,10 +274,17 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     ])
   }
 
-  private func detailAction(_ title: String, _ action: Selector, enabled: Bool = true) -> NSButton {
+  private func detailAction(_ title: String, _ action: Selector) -> NSButton {
     let button = NSButton(title: title, target: self, action: action)
     button.bezelStyle = .rounded
-    button.isEnabled = enabled
+    return button
+  }
+
+  private func addButton() -> NSButton {
+    let button = detailAction("Add Credential…", #selector(add(_:)))
+    button.keyEquivalent = "n"
+    button.keyEquivalentModifierMask = .command
+    button.toolTip = "Add Credential (⌘N)"
     return button
   }
 
@@ -276,14 +296,14 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     hint.alignment = .center
     hint.preferredMaxLayoutWidth = 290
     let stack = UI.verticalStack(
-      [UI.symbol(symbol, size: 36, color: .controlAccentColor), heading, hint], spacing: 11)
+      [UI.symbol(symbol, size: 32, color: .secondaryLabelColor), heading, hint], spacing: 11)
     if let action {
       stack.addArrangedSubview(action)
       stack.setCustomSpacing(17, after: hint)
     }
     if let help {
       help.isBordered = false
-      help.contentTintColor = .linkColor
+      help.contentTintColor = .secondaryLabelColor
       stack.addArrangedSubview(help)
     }
     stack.alignment = .centerX
