@@ -48,16 +48,10 @@ The shell tests use isolated temporary directories. They must leave the user's r
 
 `swift test` requires a complete Xcode installation with XCTest. The portable `secretbroker-check` executable runs the same core checks on Command Line Tools installations that do not bundle XCTest.
 
-## Release credentials
+## Releases
 
-The tag-based release workflow expects these GitHub Actions secrets:
-
-- `APPLE_CERTIFICATE_BASE64`: Base64-encoded Developer ID Application `.p12`;
-- `APPLE_CERTIFICATE_PASSWORD`: password for that `.p12`;
-- `APPLE_SIGNING_IDENTITY`: complete Developer ID Application identity;
-- `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD`: notarization credentials.
-
-Only maintainers responsible for releases should access these values. Rotate them after suspected exposure and never place them in issues, logs, repository files, or pull-request workflows.
+See [Releasing SecretBroker](docs/releasing.md) for the signing environment,
+release permissions, credential rotation, and certificate-free packaging check.
 
 ## Code style
 
