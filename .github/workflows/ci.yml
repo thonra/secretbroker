@@ -12,7 +12,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - name: Show toolchain
         run: swift --version
       - name: Build
@@ -33,6 +35,8 @@ jobs:
           ./test-command-provider.sh
           ./test-external-secret.sh
           ./test-app-lifecycle.sh
+      - name: Rehearse universal macOS packaging
+        run: ./release.sh --dry-run 0.1.0
       - name: Check English-only source and documentation
         run: |
           if rg --pcre2 '\p{sc=Han}' Sources Tests docs README.md CONTRIBUTING.md SECURITY.md; then

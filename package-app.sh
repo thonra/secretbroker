@@ -7,6 +7,8 @@
 #   version defaults to SECRETBROKER_VERSION or "0.1.0".
 set -euo pipefail
 cd "$(dirname "$0")"
+# shellcheck source=scripts/sign-package.sh
+source ./scripts/sign-package.sh
 
 ID="${1:--}"
 VERSION="${2:-${SECRETBROKER_VERSION:-${KEYBROKER_VERSION:-0.1.0}}}"
@@ -20,12 +22,19 @@ if [[ ! "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
-CONF=release
-echo ">> building release"
-/usr/bin/swift build -c "$CONF" >/dev/null
-BIN=".build/$CONF"
-
-APP="dist/SecretBroker.app"
+if [[ "$#" -eq 4 ]]; then
+  BIN="$3"
+  APP="$4"
+else
+  if [[ "$#" -gt 2 ]]; then
+    echo "Provide both a prebuilt binary directory and an app output path." >&2
+    exit 2
+  fi
+  echo ">> building release"
+  /usr/bin/swift build -c release >/dev/null
+  BIN=".build/release"
+  APP="dist/SecretBroker.app"
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN/SecretBrokerApp" "$APP/Contents/MacOS/SecretBroker"
@@ -47,30 +56,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-echo ">> signing (identity: $ID)"
-if [[ "$ID" == "-" ]]; then
-  SIGNING_OPTIONS=(--timestamp=none)
-else
-  SIGNING_OPTIONS=(--options runtime --timestamp)
-fi
-codesign --force --sign "$ID" "${SIGNING_OPTIONS[@]}" --identifier com.secretbroker.app "$APP"
-codesign --force --sign "$ID" "${SIGNING_OPTIONS[@]}" --identifier com.secretbroker.daemon "$BIN/secretbrokerd"
-codesign --force --sign "$ID" "${SIGNING_OPTIONS[@]}" --identifier com.secretbroker.mcp "$BIN/secretbroker-mcp"
-codesign --force --sign "$ID" "${SIGNING_OPTIONS[@]}" --identifier com.secretbroker.cli "$BIN/secretbroker"
-
-echo ">> verifying signatures"
-codesign --verify --deep --strict --verbose=2 "$APP"
-codesign --verify --strict --verbose=2 "$BIN/secretbrokerd"
-codesign --verify --strict --verbose=2 "$BIN/secretbroker-mcp"
-codesign --verify --strict --verbose=2 "$BIN/secretbroker"
+echo ">> signing and verifying app and tools"
+sign_package "$ID" "$APP" "$BIN"
 codesign -dvv "$APP" 2>&1 | grep -E 'Identifier|TeamIdentifier|Signature|Authority' || true
 
 echo
 echo ">> done. artifacts:"
-echo "   app     : $PWD/$APP"
-echo "   daemon  : $PWD/$BIN/secretbrokerd"
-echo "   mcp     : $PWD/$BIN/secretbroker-mcp"
-echo "   cli     : $PWD/$BIN/secretbroker"
+echo "   app     : $APP"
+echo "   daemon  : $BIN/secretbrokerd"
+echo "   mcp     : $BIN/secretbroker-mcp"
+echo "   cli     : $BIN/secretbroker"
 echo
 TEAM_ID="$(codesign -dvvv "$APP" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2; exit}' || true)"
 if [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then

@@ -425,16 +425,9 @@ work only in debug builds. Never use them with production credentials.
 
 ## Distribution
 
-For maintainers, `release.sh` builds a versioned archive, applies hardened-runtime Developer ID signatures, submits it to Apple's notary service, saves the notarization log, staples the app ticket, verifies signatures, and writes a SHA-256 checksum. It refuses to create a release without both signing and notarization credentials.
-
-```bash
-xcrun notarytool store-credentials secretbroker-notary
-SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
-SECRETBROKER_NOTARY_PROFILE=secretbroker-notary \
-./release.sh 0.1.0
-```
-
-The tag-based release workflow requires the Apple secrets documented in [CONTRIBUTING.md](CONTRIBUTING.md). Never distribute the ad-hoc signed output from `package-app.sh` as a publisher-verified build.
+The macOS release ZIP includes the menu-bar app and the three command-line
+tools for Apple Silicon and Intel Macs. See [Releasing SecretBroker](docs/releasing.md)
+for repository setup, local packaging rehearsals, and release verification.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, test expectations, and commit rules.
 

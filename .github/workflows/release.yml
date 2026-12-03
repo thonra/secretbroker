@@ -2,31 +2,69 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  source:
+    if: github.repository == 'thonra/secretbroker' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a protected version tag from main
+        id: tag
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+        run: |
+          set -euo pipefail
+          [[ "$DEFAULT_BRANCH" == main && "$GITHUB_REF_PROTECTED" == true ]] || {
+            echo "Configure and use a protected release tag on main." >&2
+            exit 1
+          }
+          [[ "$RELEASE_ENABLED" == true ]] || {
+            echo "Complete the release setup in docs/releasing.md first." >&2
+            exit 1
+          }
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "Expected a stable version tag vMAJOR.MINOR.PATCH." >&2
+            exit 1
+          }
+          commit="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          test "$commit" = "$(git rev-parse "${GITHUB_REF}^{commit}")"
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+          git diff --exit-code "$commit" refs/remotes/origin/main -- \
+            .github/workflows/release.yml release.sh package-app.sh scripts/sign-package.sh scripts/sign-ci-release.sh
+          printf 'version=%s\ncommit=%s\n' "${GITHUB_REF_NAME#v}" "$commit" >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: source
     runs-on: macos-15
     timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Validate version tag
-        id: version
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Tag must use v<semantic-version>."
-            exit 1
-          fi
-          echo "value=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Verify release source
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Build and test release source
         run: |
           swift test
           swift run secretbroker-check
@@ -40,53 +78,192 @@ jobs:
           ./test-command-provider.sh
           ./test-external-secret.sh
           ./test-app-lifecycle.sh
-
-      - name: Import Developer ID certificate
+      - name: Assemble universal macOS package
         env:
-          CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          certificate="$RUNNER_TEMP/developer-id.p12"
-          keychain="$RUNNER_TEMP/secretbroker-signing.keychain-db"
-          keychain_password="$(uuidgen)"
-          printf '%s' "$CERTIFICATE_BASE64" | /usr/bin/base64 -D > "$certificate"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$certificate" \
-            -P "$CERTIFICATE_PASSWORD" \
-            -A \
-            -T /usr/bin/codesign \
-            -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
-          security list-keychains -d user -s "$keychain"
-          security default-keychain -d user -s "$keychain"
+          VERSION: ${{ needs.source.outputs.version }}
+        run: ./release.sh --prepare "$VERSION" "$RUNNER_TEMP/package.zip"
+      - name: Upload the package for signing
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
-      - name: Configure notarization credentials
+  sign:
+    needs: [source, build]
+    runs-on: macos-15
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    environment: release-signing
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Download package from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/unsigned
+      - name: Sign and notarize with Developer ID
         env:
+          VERSION: ${{ needs.source.outputs.version }}
+          SECRETBROKER_RELEASE_TEAM_ID: ${{ vars.RELEASE_APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          xcrun notarytool store-credentials secretbroker-ci \
-            --apple-id "$APPLE_ID" \
-            --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_APP_PASSWORD"
+        run: bash scripts/sign-ci-release.sh "$VERSION" "$RUNNER_TEMP/unsigned/package.zip" "$RUNNER_TEMP/signed"
+      - name: Upload signed candidates
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
-      - name: Build, sign, and notarize
+  verify:
+    needs: [source, sign]
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Download signed candidates from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the distributed ZIP on a fresh runner
         env:
-          SECRETBROKER_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          SECRETBROKER_NOTARY_PROFILE: secretbroker-ci
-        run: ./release.sh "${{ steps.version.outputs.value }}"
+          VERSION: ${{ needs.source.outputs.version }}
+          SECRETBROKER_RELEASE_TEAM_ID: ${{ vars.RELEASE_APPLE_TEAM_ID }}
+        run: ./release.sh --verify "$VERSION" "$RUNNER_TEMP/candidate"
+      - name: Upload only verified release files
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verified-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/candidate/SecretBroker-${{ needs.source.outputs.version }}-macOS.zip
+            ${{ runner.temp }}/candidate/SecretBroker-${{ needs.source.outputs.version }}-macOS.zip.sha256
+            ${{ runner.temp }}/candidate/SecretBroker-${{ needs.source.outputs.version }}-notarization.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
-      - name: Publish release
+  publish:
+    needs: [source, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    environment: release-publish
+    steps:
+      - name: Download verified files by artifact ID from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+      - name: Upload the complete draft and publish
+        working-directory: ${{ runner.temp }}/verified
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.value }}
+          VERSION: ${{ needs.source.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.source.outputs.commit }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "dist/SecretBroker-$VERSION-macOS.zip" \
-            "dist/SecretBroker-$VERSION-macOS.zip.sha256" \
-            "dist/SecretBroker-$VERSION-notarization.json" \
-            --generate-notes \
-            --verify-tag
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          repo="repos/$GITHUB_REPOSITORY"
+          zip="SecretBroker-$VERSION-macOS.zip"
+          files=("$zip" "$zip.sha256" "SecretBroker-$VERSION-notarization.json")
+          zip_hash="$(sha256sum <"$zip" | cut -d' ' -f1)"
+          [[ "$(cat "$zip.sha256")" == "$zip_hash  $zip" ]]
+          jq -e '.status == "Accepted"' "${files[2]}" >/dev/null
+          marker="<!-- SecretBroker release run $GITHUB_RUN_ID commit $RELEASE_COMMIT archive $zip_hash -->"
+
+          expected_assets="$(
+            for file in "${files[@]}"; do
+              digest="$(sha256sum <"$file" | cut -d' ' -f1)"
+              jq -cn --arg name "$file" --arg digest "sha256:$digest" '{($name): $digest}'
+            done | jq -cs add
+          )"
+
+          require_tag_target() {
+            [[ "$(gh api "$repo/commits/$tag" --jq .sha)" == "$RELEASE_COMMIT" ]]
+          }
+
+          read_release() {
+            gh api --paginate --slurp "$repo/releases?per_page=100" |
+              jq -ec --arg tag "$tag" '
+                [.[][] | select(.tag_name == $tag)] |
+                if length > 1 then error("Multiple releases for the tag") else .[0] // {} end
+              '
+          }
+
+          require_owned_release() {
+            jq -e --arg marker "$marker" --arg tag "$tag" \
+              '.tag_name == $tag and (.body | split("\n") | index($marker) != null)' >/dev/null
+          }
+
+          read_assets() {
+            gh api --paginate --slurp "$repo/releases/$1/assets?per_page=100" | jq -c 'add'
+          }
+
+          require_matching_assets() {
+            jq -e --argjson expected "$expected_assets" --argjson complete "$1" '
+              all(.[]; . as $asset | $asset.state == "uploaded" and
+                ($expected | has($asset.name)) and $asset.digest == $expected[$asset.name]) and
+              (if $complete then length == ($expected | length) else true end)
+            ' >/dev/null
+          }
+
+          require_tag_target
+          release="$(read_release)"
+          if [[ "$release" == '{}' ]]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "SecretBroker $VERSION" --generate-notes --notes "$marker"
+            release="$(read_release)"
+          fi
+          if ! require_owned_release <<<"$release"; then
+            echo "A release already exists for $tag outside this verified run." >&2
+            exit 1
+          fi
+          id="$(jq -er .id <<<"$release")"
+          assets="$(read_assets "$id")"
+          if [[ "$(jq -r .draft <<<"$release")" == false ]]; then
+            require_matching_assets true <<<"$assets"
+            echo "The verified release is already public."
+            exit 0
+          fi
+          require_matching_assets false <<<"$assets"
+          for file in "${files[@]}"; do
+            if ! jq -e --arg name "$file" 'any(.[]; .name == $name)' <<<"$assets" >/dev/null; then
+              gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          assets="$(read_assets "$id")"
+          require_matching_assets true <<<"$assets"
+          require_tag_target
+          release="$(gh api "$repo/releases/$id")"
+          require_owned_release <<<"$release"
+          jq -e '.draft == true' <<<"$release" >/dev/null
+          gh api --method PATCH "$repo/releases/$id" -F draft=false |
+            jq -er 'select(.draft == false) | .html_url'
