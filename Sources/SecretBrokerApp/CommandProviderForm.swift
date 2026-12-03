@@ -52,7 +52,9 @@ enum CommandProviderForm {
     interactiveScroll.widthAnchor.constraint(equalToConstant: 400).isActive = true
     interactiveScroll.heightAnchor.constraint(equalToConstant: 70).isActive = true
 
-    for field in [name, scopes, env, header, capture, parse, directory, timeout] {
+    let fields = [name, scopes, env, header, capture, parse, directory, timeout]
+    UI.sizeFormFields(fields)
+    for field in fields {
       field.translatesAutoresizingMaskIntoConstraints = false
       field.widthAnchor.constraint(equalToConstant: 400).isActive = true
     }
@@ -88,25 +90,14 @@ enum CommandProviderForm {
     grid.columnSpacing = 10
     grid.column(at: 0).xPlacement = .trailing
     grid.row(at: 4).yPlacement = .top
-    grid.layoutSubtreeIfNeeded()
-    grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
-
-    let alert = NSAlert()
-    alert.messageText = "Configure On-Demand Commands"
-    alert.informativeText =
-      "Commands are stored as argv and run as your macOS user. Put sign-in commands one per line. "
-      + "The credential command runs privately; an optional parse command reads its stdout from "
-      + "stdin and must print only the final secret. Test Command exercises Credential → Parse, "
-      + "then Sign-in and retry if needed, without saving or displaying the secret. Name and "
-      + "scopes are required only when adding."
-    alert.icon = NSImage(systemSymbolName: "terminal.fill", accessibilityDescription: nil)
-    alert.accessoryView = grid
-    alert.addButton(withTitle: "Review & Add")
-    alert.addButton(withTitle: "Test Command")
-    alert.addButton(withTitle: "Cancel")
-    alert.buttons[2].keyEquivalent = "\u{1b}"
-    alert.window.initialFirstResponder = name
-    let response = await UI.sheet(alert, on: parent)
+    let guide =
+      "Commands are stored as argv and run as your macOS user. Enter one sign-in command per line. "
+      + "The credential command runs privately. If set, the parse command reads its output and "
+      + "prints only the secret. Test Command may run sign-in and retry. It never saves or shows the secret. "
+      + "Name and scopes are required to add."
+    let response = await FormSheet.run(
+      on: parent, title: "Configure On-Demand Commands", message: guide, grid: grid,
+      initial: name, actions: .init(primary: "Review & Add", secondary: "Test Command"))
     guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
       return .cancel
     }

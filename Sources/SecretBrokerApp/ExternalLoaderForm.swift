@@ -55,6 +55,7 @@ enum ExternalLoaderForm {
     parse.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
     let directory = field("Optional absolute working directory")
     let timeout = field("60s (5s to 5m)")
+    UI.sizeFormFields([name, command, artifacts, parse, directory, timeout])
     let code = NSTextView(frame: NSRect(x: 0, y: 0, width: 430, height: 120))
     code.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
     code.isRichText = false
@@ -70,6 +71,7 @@ enum ExternalLoaderForm {
     let coordinator = PresetCoordinator(
       popup: preset, command: command, code: code, codeScroll: codeScroll,
       codeLabel: codeLabel)
+    defer { withExtendedLifetime(coordinator) {} }
     preset.target = coordinator
     preset.action = #selector(PresetCoordinator.presetChanged)
 
@@ -99,21 +101,14 @@ enum ExternalLoaderForm {
     grid.columnSpacing = 10
     grid.column(at: 0).xPlacement = .trailing
     grid.row(at: 3).yPlacement = .top
-    grid.layoutSubtreeIfNeeded()
-    grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
-
-    let alert = NSAlert()
-    alert.messageText = editing ? "Edit Reusable Loader" : "Add Reusable Loader"
-    alert.informativeText =
+    let guide =
       "A Loader is approved user code shared by External Secrets. It runs as your macOS user. "
       + "Secret-specific provider, reference, and configuration arrive through environment variables."
-    alert.icon = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)
-    alert.accessoryView = grid
-    alert.addButton(withTitle: editing ? "Review & Save" : "Review & Add")
-    alert.addButton(withTitle: "Cancel")
-    alert.window.initialFirstResponder = name
-    _ = coordinator
-    guard await UI.sheet(alert, on: parent) == .alertFirstButtonReturn else { return nil }
+    let response = await FormSheet.run(
+      on: parent, title: editing ? "Edit Reusable Loader" : "Add Reusable Loader", message: guide,
+      grid: grid, initial: name, actions: .init(primary: editing ? "Review & Save" : "Review & Add")
+    )
+    guard response == .alertFirstButtonReturn else { return nil }
     return ExternalLoaderFormResult(
       name: trimmed(name.stringValue), preset: preset.titleOfSelectedItem ?? "Custom",
       command: trimmed(command.stringValue), managedCode: code.string,

@@ -270,8 +270,10 @@ requester receives the imported names and a summary.
 
 In the menu bar, choose **Open Credential Manager**. Use **Add Credential…**
 or the **+** beside **Credentials**, then choose **Enter a Secret** and enter
-the value in the secure field. The CLI reads a line from standard input and
-echoes typed input in Terminal. These commands prompt for the value:
+the name and value. The **Value** field masks the secret. Separate multiple
+scopes with commas. Open **Advanced** to set environment variable names for
+approved commands or a custom proxy header. The CLI reads a line from standard
+input and echoes typed input in Terminal. These commands prompt for the value:
 
 ```bash
 secretbroker add --name github \
