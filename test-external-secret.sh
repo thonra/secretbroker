@@ -562,13 +562,18 @@ STALE_ID="$STALE_ID" /usr/bin/python3 - "$SECRETBROKER_HOME/audit.log" <<'PY'
 import json, os, sys
 with open(sys.argv[1]) as stream:
     events = [json.loads(line) for line in stream if line.strip()]
-results = [
-    event["result"] for event in events
+refresh_events = [
+    event for event in events
     if event.get("credentialSetID") == os.environ["STALE_ID"]
     and event.get("mode") == "external-refresh"
 ]
-assert "STARTED" in results
-assert any(result != "STARTED" for result in results)
+started = next(event for event in refresh_events if event["result"] == "STARTED")
+terminal = next(event for event in refresh_events if event["result"] == "CREDENTIAL_EXPIRED")
+assert started["requestID"] == terminal["requestID"]
+assert started["scope"] == terminal["scope"] == "stale.external.example"
+assert started["issuedVia"] == terminal["issuedVia"]
+assert terminal["decision"] == "failed" and not terminal["rawExposure"]
+assert "stale-cache-value" not in json.dumps(events)
 PY
 echo "PASS: refresh/test IDs are purpose-bound and manual refresh reports retained stale data"
 echo "PASS: external refresh emitted both start and terminal audit events"

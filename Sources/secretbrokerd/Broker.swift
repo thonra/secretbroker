@@ -34,7 +34,7 @@ final class Broker {
   private var storedRevisions: [String: UUID] = [:]
   private let resolver = CredentialResolver()
   private let acquisitions: AcquisitionManager
-  private let externalSecrets: ExternalSecretManager
+  private let externalLoaderManager: ExternalSecretManager
   private let proxyPort: Int
   private let proxyStore: ProxyGrantStore
 
@@ -42,7 +42,7 @@ final class Broker {
     vault: Vault, externalStore: ExternalSecretStore, policies: PolicyStore,
     audit: AuditLog, registry: ApproverRegistry, proxyPort: Int,
     proxyStore: ProxyGrantStore, acquisitions: AcquisitionManager,
-    externalSecrets: ExternalSecretManager
+    externalLoaderManager: ExternalSecretManager
   ) {
     self.vault = vault
     self.externalStore = externalStore
@@ -50,7 +50,7 @@ final class Broker {
     self.audit = audit
     self.approval = Approval(registry: registry)
     self.acquisitions = acquisitions
-    self.externalSecrets = externalSecrets
+    self.externalLoaderManager = externalLoaderManager
     self.proxyPort = proxyPort
     self.proxyStore = proxyStore
     startReaper()
@@ -93,7 +93,7 @@ final class Broker {
         else { return false }
         if trigger == .startup { return record.source.refresh.loadOnStart }
         return record.source.refresh.intervalSeconds != nil
-          && externalSecrets.runtimeInfo(for: record).nextRefreshAt.map { $0 <= now } == true
+          && externalLoaderManager.runtimeInfo(for: record).nextRefreshAt.map { $0 <= now } == true
       }
       guard due else { continue }
       do {
@@ -102,7 +102,7 @@ final class Broker {
           guard !context.isCancelled,
             externalStore.record(id: record.id)?.revision == record.revision
           else { return }
-          externalSecrets.refreshInBackground(recipe: recipe, trigger: trigger)
+          externalLoaderManager.refreshInBackground(recipe: recipe, trigger: trigger)
         }
       } catch {
         log("external secret '\(record.id)' could not be prepared for refresh")
@@ -246,7 +246,7 @@ final class Broker {
       server: Contract.serverName, contract: Contract.version,
       vaultState: "unlocked", credentialCount: vault.count + externalStore.count,
       activeGrants: grants.activeCount,
-      activeAcquisitions: acquisitions.activeCount + externalSecrets.activeCount)
+      activeAcquisitions: acquisitions.activeCount + externalLoaderManager.activeCount)
     return r
   }
 
@@ -271,7 +271,7 @@ final class Broker {
       }
     }
     for record in externalStore.all {
-      let state = externalSecrets.runtimeInfo(for: record).state
+      let state = externalLoaderManager.runtimeInfo(for: record).state
       for scope in record.scopes {
         infos.append(
           ScopeInfo(
@@ -290,7 +290,7 @@ final class Broker {
     r.credentials =
       vault.all.map(CredentialMeta.init(from:))
       + externalStore.all.map {
-        CredentialMeta(from: $0, runtime: externalSecrets.runtimeInfo(for: $0))
+        CredentialMeta(from: $0, runtime: externalLoaderManager.runtimeInfo(for: $0))
       }
     return r
   }
@@ -356,7 +356,7 @@ final class Broker {
     let ids = grants.revokeAll()
     let proxyRevoked = proxyStore.revokeAll()
     let acquisitionsCancelled = acquisitions.cancelAll(message: message)
-    let externalCleared = externalSecrets.clearAll(message: message)
+    let externalCleared = externalLoaderManager.clearAll(message: message)
     MaterialWriter.shredAll()
     return (
       PanicResult(
@@ -775,7 +775,7 @@ final class Broker {
     // write fails, the old configuration remains stored but no old plaintext
     // or grant is silently restored.
     for record in dependents {
-      externalSecrets.clear(id: record.id, message: "external loader changed")
+      externalLoaderManager.clear(id: record.id, message: "external loader changed")
       revokeCredentialGrants(record.id)
     }
     let affected = try externalStore.updateLoader(
@@ -796,7 +796,7 @@ final class Broker {
       if record.source.refresh.loadOnStart,
         let recipe = try? resolveExternalRecord(record)
       {
-        externalSecrets.refreshInBackground(recipe: recipe, trigger: .manual)
+        externalLoaderManager.refreshInBackground(recipe: recipe, trigger: .manual)
       }
     }
     var response = RPCResponse(ok: true, requestID: rid)
@@ -948,7 +948,7 @@ final class Broker {
     try requireManagementApproval(
       decision, client: client, scope: prepared.firstScope, mode: "external-update",
       credentialID: record.id, rid: rid)
-    externalSecrets.clear(id: record.id)
+    externalLoaderManager.clear(id: record.id)
     revokeCredentialGrants(record.id)
     try externalStore.updateRecord(record, expectedRevision: expectedRevision)
     approval.reset()
@@ -957,12 +957,12 @@ final class Broker {
       decision: "approved", issuedVia: decision.issuedVia, grantID: nil,
       credentialSetID: record.id, rawExposure: false, result: "OK", requestID: rid)
     if record.source.refresh.loadOnStart {
-      externalSecrets.refreshInBackground(recipe: prepared.recipe, trigger: .manual)
+      externalLoaderManager.refreshInBackground(recipe: prepared.recipe, trigger: .manual)
     }
     var response = RPCResponse(ok: true, requestID: rid)
     response.externalRecordRevision = record.revision
     response.credentials = [
-      CredentialMeta(from: record, runtime: externalSecrets.runtimeInfo(for: record))
+      CredentialMeta(from: record, runtime: externalLoaderManager.runtimeInfo(for: record))
     ]
     response.message = "updated external secret '\(record.name)'"
     return response
@@ -988,7 +988,7 @@ final class Broker {
     response.externalSource = record.source
     response.externalRecordRevision = record.revision
     response.credentials = [
-      CredentialMeta(from: record, runtime: externalSecrets.runtimeInfo(for: record))
+      CredentialMeta(from: record, runtime: externalLoaderManager.runtimeInfo(for: record))
     ]
     return response
   }
@@ -1019,12 +1019,12 @@ final class Broker {
       decision: "approved", issuedVia: decision.issuedVia, grantID: nil,
       credentialSetID: record.id, rawExposure: false, result: "OK", requestID: rid)
     if record.source.refresh.loadOnStart {
-      externalSecrets.refreshInBackground(recipe: prepared.recipe, trigger: .startup)
+      externalLoaderManager.refreshInBackground(recipe: prepared.recipe, trigger: .startup)
     }
     var response = RPCResponse(ok: true, requestID: rid)
     response.externalRecordRevision = record.revision
     response.credentials = [
-      CredentialMeta(from: record, runtime: externalSecrets.runtimeInfo(for: record))
+      CredentialMeta(from: record, runtime: externalLoaderManager.runtimeInfo(for: record))
     ]
     response.message = "connected external secret '\(record.name)'"
     return response
@@ -1048,7 +1048,7 @@ final class Broker {
       decision, client: client, scope: "-", mode: "external-test",
       credentialID: prepared.record.id, rid: rid)
     var response = RPCResponse(ok: true, requestID: rid)
-    response.acquisition = externalSecrets.start(
+    response.acquisition = externalLoaderManager.start(
       recipe: prepared.recipe, scope: "-",
       requestFingerprint: prepared.recipe.fingerprint, requestID: rid,
       client: client, issuedVia: decision.issuedVia, purpose: .test,
@@ -1079,7 +1079,7 @@ final class Broker {
       decision, client: client, scope: record.scopes.first ?? "-",
       mode: "external-refresh", credentialID: record.id, rid: rid)
     var response = RPCResponse(ok: true, requestID: rid)
-    response.acquisition = externalSecrets.start(
+    response.acquisition = externalLoaderManager.start(
       recipe: recipe, scope: record.scopes.first ?? "-",
       requestFingerprint: recipe.fingerprint, requestID: rid, client: client,
       issuedVia: decision.issuedVia, purpose: .refresh, trigger: .manual)
@@ -1105,7 +1105,7 @@ final class Broker {
     } else {
       expectedCredentialID = nil
     }
-    switch try externalSecrets.consumeOperation(
+    switch try externalLoaderManager.consumeOperation(
       id: id, client: client, expectedPurpose: purpose,
       expectedCredentialID: expectedCredentialID)
     {
@@ -1530,7 +1530,7 @@ final class Broker {
         source: recipe.fingerprint, revision: nil, policy: policy)
       if let acquisitionID = req.acquisitionID {
         try context.check()
-        switch try externalSecrets.consume(
+        switch try externalLoaderManager.consume(
           id: acquisitionID, client: client, credentialID: record.id,
           revision: record.revision, requestFingerprint: fingerprint)
         {
@@ -1540,12 +1540,12 @@ final class Broker {
             prepareProvision(options, resolver.withToken(recipe, token: secret), issuedVia))
         }
       }
-      if let secret = externalSecrets.cachedValue(for: record) {
+      if let secret = externalLoaderManager.cachedValue(for: record) {
         let resolved = resolver.withToken(recipe, token: secret)
         let decision = try decide(
           sourceFingerprint: resolved.fingerprint, requestFingerprint: fingerprint, sensitive: true,
           app: .externalSecret)
-        guard externalSecrets.cachedValue(for: record) == secret else {
+        guard externalLoaderManager.cachedValue(for: record) == secret else {
           throw SBError(.credentialExpired, "external secret changed or expired during approval")
         }
         return .ready(prepareProvision(options, resolved, decision.issuedVia))
@@ -1559,7 +1559,7 @@ final class Broker {
         sourceFingerprint: recipe.fingerprint, requestFingerprint: fingerprint, sensitive: true,
         forceOnce: true, app: .externalSecret, detail: "\nExternal loader:\n" + recipe.summary)
       return .acquisition(
-        externalSecrets.start(
+        externalLoaderManager.start(
           recipe: recipe, scope: scope.raw, requestFingerprint: fingerprint,
           requestID: rid, client: client, issuedVia: decision.issuedVia))
     }
@@ -1791,7 +1791,7 @@ final class Broker {
     let selected = try selectProvisioningCredential(
       scope: scope, scopeStr: scopeStr, account: req.account)
     if case .external(let record) = selected {
-      guard externalSecrets.cachedValue(for: record) != nil else {
+      guard externalLoaderManager.cachedValue(for: record) != nil else {
         throw SBError(
           .credentialExpired,
           "external secret is not loaded; refresh it in the SecretBroker app")
@@ -1805,7 +1805,7 @@ final class Broker {
       else {
         throw SBError(.approvalDenied, "approval denied")
       }
-      guard let value = externalSecrets.cachedValue(for: record) else {
+      guard let value = externalLoaderManager.cachedValue(for: record) else {
         throw SBError(.credentialExpired, "external secret is no longer loaded")
       }
       audit.append(
@@ -1890,7 +1890,7 @@ final class Broker {
             try requireExternalRevision(external)
           })
       else { throw SBError(.approvalDenied, "reveal approval denied") }
-      guard let value = externalSecrets.cachedValue(for: external) else {
+      guard let value = externalLoaderManager.cachedValue(for: external) else {
         throw SBError(
           .credentialExpired,
           "external secret is not loaded; use Refresh Secret first")
@@ -1963,7 +1963,7 @@ final class Broker {
       storedRevisions[id] = nil
       approval.reset()
       _ = acquisitions.cancel(credentialID: id, message: "credential was removed")
-      externalSecrets.clear(id: id, message: "external secret was removed")
+      externalLoaderManager.clear(id: id, message: "external secret was removed")
       revokeCredentialGrants(id)
     }
     audit.append(
@@ -2011,7 +2011,7 @@ final class Broker {
     var response = RPCResponse(ok: true, requestID: rid)
     response.acquisition =
       id.hasPrefix("xl_")
-      ? try externalSecrets.status(id: id, client: client)
+      ? try externalLoaderManager.status(id: id, client: client)
       : try acquisitions.status(id: id, client: client)
     return response
   }
@@ -2027,7 +2027,7 @@ final class Broker {
     var response = RPCResponse(ok: true, requestID: rid)
     response.acquisition =
       id.hasPrefix("xl_")
-      ? try externalSecrets.cancel(id: id, client: client, message: message)
+      ? try externalLoaderManager.cancel(id: id, client: client, message: message)
       : try acquisitions.cancel(id: id, client: client, message: message)
     return response
   }

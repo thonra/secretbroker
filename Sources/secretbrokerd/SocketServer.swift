@@ -10,18 +10,18 @@ final class SocketServer {
   private let broker: Broker
   private let registry: ApproverRegistry
   private let acquisitions: AcquisitionManager
-  private let externalSecrets: ExternalSecretManager
+  private let externalLoaderManager: ExternalSecretManager
   private var listenFD: Int32 = -1
 
   init(
     path: String, broker: Broker, registry: ApproverRegistry,
-    acquisitions: AcquisitionManager, externalSecrets: ExternalSecretManager
+    acquisitions: AcquisitionManager, externalLoaderManager: ExternalSecretManager
   ) {
     self.path = path
     self.broker = broker
     self.registry = registry
     self.acquisitions = acquisitions
-    self.externalSecrets = externalSecrets
+    self.externalLoaderManager = externalLoaderManager
   }
 
   func run() throws {
@@ -96,7 +96,7 @@ final class SocketServer {
         return
       }
       if hello.acquisitionID.hasPrefix("xl_") {
-        externalSecrets.acceptHelper(fd: fd, hello: hello, client: identity)
+        externalLoaderManager.acceptHelper(fd: fd, hello: hello, client: identity)
       } else {
         acquisitions.acceptHelper(fd: fd, hello: hello, client: identity)
       }

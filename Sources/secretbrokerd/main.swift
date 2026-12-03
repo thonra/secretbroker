@@ -26,17 +26,17 @@ do {
   let audit = try AuditLog()
   let registry = ApproverRegistry()
   let acquisitions = AcquisitionManager(registry: registry, audit: audit)
-  let externalSecrets = ExternalSecretManager(registry: registry, audit: audit)
+  let externalLoaderManager = ExternalSecretManager(registry: registry, audit: audit)
   let proxyStore = ProxyGrantStore()
   let proxy = ProxyServer(store: proxyStore)
   try proxy.start()
   let broker = Broker(
     vault: vault, externalStore: externalStore, policies: policies, audit: audit,
     registry: registry, proxyPort: proxy.port, proxyStore: proxyStore,
-    acquisitions: acquisitions, externalSecrets: externalSecrets)
+    acquisitions: acquisitions, externalLoaderManager: externalLoaderManager)
   let server = SocketServer(
     path: Contract.socketPath, broker: broker, registry: registry,
-    acquisitions: acquisitions, externalSecrets: externalSecrets)
+    acquisitions: acquisitions, externalLoaderManager: externalLoaderManager)
   broker.startExternalSecretLifecycle()
   if Contract.appBoundDaemon {
     Thread.detachNewThread {

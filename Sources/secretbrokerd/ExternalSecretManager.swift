@@ -904,13 +904,16 @@ final class ExternalSecretManager {
       return
     }
     job.terminalAudited = true
+    let state = job.state
+    let errorCode = job.error?.code
     lock.unlock()
+    // Record request metadata and status codes. Loader output stays in the cache.
     audit.append(
       client: job.client, scope: job.scope, mode: auditMode(job),
-      decision: job.state == .ready ? "approved" : job.state.rawValue,
+      decision: state == .ready ? "approved" : state.rawValue,
       issuedVia: job.issuedVia, grantID: nil,
       credentialSetID: job.recipe.record.id, rawExposure: false,
-      result: job.state == .ready ? "OK" : (job.error?.code.rawValue ?? "FAILED"),
+      result: state == .ready ? "OK" : (errorCode?.rawValue ?? "FAILED"),
       requestID: job.requestID)
   }
 
