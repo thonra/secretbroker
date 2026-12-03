@@ -26,30 +26,38 @@ covers a different ZIP from the public checksum. [Apple's notarization workflow]
 
 Configure these controls in `thonra/secretbroker` after merging the workflow.
 
-1. Protect `main` with required pull requests, review and the CI
-   `build-and-test` check. Restrict direct pushes and protect changes to release
-   tooling. Keep Actions' default workflow token permissions read-only. Disable
-   write tokens and secrets for fork pull requests.
-2. Create two active tag rulesets for `v*`. Restrict creation in the first
+1. Protect `main` with required pull requests and the CI `build-and-test`
+   check. Restrict direct pushes and block force pushes and deletion. A sole
+   maintainer can leave the required approval count at zero and review changes
+   before merging. Require independent review when another authorized
+   maintainer can review. Keep Actions' default workflow token permissions
+   read-only. Disable write tokens and secrets for fork pull requests.
+2. Create the `release-signing` and `release-publish` Actions environments.
+   In each, choose **Selected branches and tags**, add a **tag** rule for
+   `v*`, set required reviewers, and disable administrator bypass. Also add a
+   **branch** rule for `main` to `release-signing` for the manual verification
+   workflow. Keep `release-publish` limited to tags and free of Apple
+   credentials.
+3. With one maintainer, add that account as a required reviewer and leave
+   **Prevent self-review** off so the maintainer can approve through **Review
+   deployments**. Turn it on when another authorized reviewer can approve.
+   The signing reviewer should confirm the workflow, ref and commit that
+   passed the source gate. The publishing reviewer should confirm verification
+   passed for the same run.
+4. Set the credentials below and set the repository Actions variable
+   `RELEASE_APPLE_TEAM_ID` to the public 10-character Apple Developer Team ID.
+   Run [manual signing verification](#verify-signing-on-github) before enabling
+   tag releases.
+5. Create two active tag rulesets for `v*`. Restrict creation in the first
    ruleset to the smallest available release-maintainer role or allowlist. On
    a personal repository, use the repository administrator role if named teams
    are unavailable. Restrict updates and deletions in the second ruleset with
    no bypass actors. Confirm both rulesets apply before creating a release tag.
-3. Enable **Release immutability** in the repository's general settings.
+6. Enable **Release immutability** in the repository's general settings.
    Immutability protects the tag and assets when the draft is published. Drafts
    remain editable during upload and recovery.
-4. Create the `release-signing` and `release-publish` Actions environments.
-   In each, select deployment branches and tags, add a **tag** rule for `v*`,
-   set required reviewers, enable **Prevent self-review**, and disable
-   administrator bypass. Ensure an eligible reviewer distinct from the person
-   initiating the release is available. The signing reviewer should confirm
-   the tag and source gate. The publishing reviewer should confirm that the
-   verification job passed for that same run. Keep `release-publish` free of
-   Apple credentials.
-5. Set up the credentials below and set the repository Actions variable
-   `RELEASE_APPLE_TEAM_ID` to the public 10-character Apple Developer Team ID.
-   Set repository Actions variable `RELEASE_ENABLED` to `true` after checking
-   all controls. Clear it to pause new release runs.
+7. Set the repository Actions variable `RELEASE_ENABLED` to `true` after
+   checking all controls. Clear it to pause new tag releases.
 
 [GitHub tag rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) · [Protection rules for environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) · [Immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#preventing-changes-to-releases)
 
@@ -68,39 +76,73 @@ Use the **Environment secrets** for `release-signing`.
 
 | Name | Source |
 | --- | --- |
-| `APPLE_CERTIFICATE_BASE64` | Base64 of a password-protected `.p12` containing the Developer ID Application certificate and its private key |
-| `APPLE_CERTIFICATE_PASSWORD` | Password protecting the `.p12` export |
-| `APPLE_ID` | Apple account authorized to notarize for the release team |
-| `APPLE_APP_PASSWORD` | App-specific password for that account |
+| `CSC_LINK` | Base64 of the password-protected Developer ID Application `.p12` with its private key |
+| `CSC_KEY_PASSWORD` | Password protecting the `.p12` export |
+| `APPLE_API_KEY_BASE64` | Base64 of the App Store Connect Team API key `.p8` |
+| `APPLE_API_KEY_ID` | Key ID for that Team API key |
+| `APPLE_API_ISSUER` | Issuer UUID for the App Store Connect Team API key |
 
-Export one valid Developer ID Application identity for the release team
-directly from its secure store. Confirm the export includes the private key.
-The signing job selects the identity from the temporary keychain using the
-configured Team ID. To set the certificate secret from a trusted macOS
-terminal, pipe the encoded file into GitHub CLI.
+These names and formats match the public Orca fork signing script. For
+`CSC_LINK`, supply the base64 bytes of the `.p12` file. The signing job rejects
+URLs, paths, and data URIs. It selects the identity for `RELEASE_APPLE_TEAM_ID`
+from its temporary keychain. If the export omits the Developer ID G2
+intermediate, it checks the bundled public Apple certificate against the
+pinned SHA-256 and system trust before importing it. Use a **Team** key
+authorized for notarization for the same Apple team. `notarytool` stores the
+validated profile in the temporary keychain after reading the temporary
+`.p8` file. The signing step removes the export, key file, and keychain.
+[Orca fork signing script](https://github.com/thonra/orca/blob/6ce59fb6b341c1aef8fe36c7824e702e23779870/config/scripts/desktop-distribution/macos/fork-mac-release-signing.sh) · [Apple PKI](https://www.apple.com/certificateauthority/) · [Apple Team API notarization](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool)
+
+GitHub's secrets API exposes names and metadata only. To reuse the same
+credentials, obtain the original files and values from your secure store and
+enter them separately in the target repository's `release-signing`
+environment. On a trusted macOS terminal, pipe each file as base64 into
+GitHub CLI.
 
 ```bash
 /usr/bin/base64 -i /secure/path/developer-id.p12 |
-  gh secret set APPLE_CERTIFICATE_BASE64 --env release-signing --repo thonra/secretbroker
+  gh secret set CSC_LINK --env release-signing --repo thonra/secretbroker
+/usr/bin/base64 -i /secure/path/AuthKey_EXAMPLE.p8 |
+  gh secret set APPLE_API_KEY_BASE64 --env release-signing --repo thonra/secretbroker
 ```
 
 Use the GitHub UI or `gh secret set NAME --env release-signing --repo thonra/secretbroker`
 with its prompt for the other values. Keep these values out of repository-wide
 and organization-wide Actions secrets visible to SecretBroker. Remove any
 legacy copies scoped to this repository after confirming the replacement
-environment. GitHub's secrets API returns names and metadata. Retrieve any
-approved credential reuse directly from the original secure store. The fork
-requires no workflow, token, or bridge to supply SecretBroker secrets.
+environment. The fork requires no workflow, token, or bridge to supply
+SecretBroker secrets.
 [GitHub runner keychains](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) · [GitHub Actions secrets API](https://docs.github.com/en/rest/actions/secrets)
 
 Before expiration, issue a replacement Developer ID Application certificate,
-export its `.p12`, and update both export secrets together. Rotate the
-app-specific password by issuing a new one, replacing the environment secret,
-and revoking the old password. Verify the replacement with an authorized local
-signed build before the next production tag. For suspected exposure, pause
+export its `.p12`, and update both export secrets together. To rotate the API
+key, replace the `.p8`, Key ID and issuer as a set. Run manual signing
+verification before the next production tag and revoke the retired key after
+any other authorized users have migrated. For suspected exposure, pause
 releases, cancel active signing runs, and revoke the affected Apple credential
 before provisioning its replacement. A team change also requires updating
 `RELEASE_APPLE_TEAM_ID`.
+
+## Verify signing on GitHub
+
+After the workflow is on protected `main` and `release-signing` is configured,
+open **Actions → Verify macOS Signing → Run workflow** and select `main`.
+Enter a numeric test bundle version in `MAJOR.MINOR.PATCH` format, such as
+`0.0.1`. You can also start the same workflow with GitHub CLI.
+
+```bash
+gh workflow run release-rehearsal.yml --repo thonra/secretbroker --ref main -f version=0.0.1
+```
+
+Open the resulting run. Once the protected-source check passes, review the
+requested commit and version and approve **release-signing** through **Review
+deployments**. The runner builds, signs, notarizes, staples, and checks the
+final ZIP using the release scripts. It deletes the temporary credentials
+before running the distribution checks. Record the run URL and the summary's
+verified commit, test version, and ZIP SHA-256. The signing log also reports
+Apple's submission ID. The runner removes the test ZIP after verification
+and leaves only logs and summary evidence. The workflow uses read-only
+permissions and requires no version tag or `RELEASE_ENABLED` variable.
 
 ## Rehearse and validate
 
@@ -116,10 +158,12 @@ check the bundle, Mach-O slices, and signatures. It uses a temporary directory
 and makes no Apple or GitHub release requests.
 
 For an authorized local signing test, use your local Developer ID Application
-identity and a `notarytool` profile stored with the appropriate Apple account.
+identity and a `notarytool` profile for the same Apple team.
 
 ```bash
-xcrun notarytool store-credentials secretbroker-local
+xcrun notarytool store-credentials secretbroker-local \
+  --key /secure/path/AuthKey_EXAMPLE.p8 --key-id ABCDEF1234 \
+  --issuer 00000000-0000-0000-0000-000000000000
 SECRETBROKER_SIGNING_IDENTITY='Developer ID Application: Example (ABCDE12345)' \
 SECRETBROKER_RELEASE_TEAM_ID=ABCDE12345 \
 SECRETBROKER_NOTARY_PROFILE=secretbroker-local \

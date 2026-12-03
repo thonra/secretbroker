@@ -1,0 +1,83 @@
+name: Verify macOS Signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Test bundle version (MAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: macos-signing-verification
+  cancel-in-progress: false
+
+jobs:
+  source:
+    if: github.repository == 'thonra/secretbroker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+    steps:
+      - name: Require protected main and a test version
+        id: validate
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$DEFAULT_BRANCH" == main && "$GITHUB_REF" == refs/heads/main && "$GITHUB_REF_PROTECTED" == true ]] || {
+            echo "Dispatch signing verification from the protected default branch main." >&2
+            exit 1
+          }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "Expected a numeric test bundle version MAJOR.MINOR.PATCH." >&2
+            exit 1
+          }
+          printf 'version=%s\n' "$VERSION" >>"$GITHUB_OUTPUT"
+
+  verify:
+    needs: source
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    environment: release-signing
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      SECRETBROKER_RELEASE_TEAM_ID: ${{ vars.RELEASE_APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Assemble the universal package
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/secretbroker-rehearsal"
+          mkdir -m 700 "$directory"
+          ./release.sh --prepare "$VERSION" "$directory/package.zip"
+      - name: Sign and notarize the test package
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          directory="$RUNNER_TEMP/secretbroker-rehearsal"
+          bash scripts/sign-ci-release.sh "$VERSION" "$directory/package.zip" "$directory/signed"
+      - name: Verify the final ZIP and record evidence
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/secretbroker-rehearsal/signed"
+          ./release.sh --verify "$VERSION" "$output"
+          read -r digest _ <"$output/SecretBroker-$VERSION-macOS.zip.sha256"
+          printf '### macOS signing verification passed\n\nCommit `%s`\n\nTest version `%s`\n\nZIP SHA-256 `%s`\n' \
+            "$GITHUB_SHA" "$VERSION" "$digest" >>"$GITHUB_STEP_SUMMARY"
+      - name: Remove test packages
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/secretbroker-rehearsal"

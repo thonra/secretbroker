@@ -39,6 +39,8 @@ jobs:
         env:
           LC_ALL: en_US.UTF-8
         run: ./release.sh --dry-run 0.1.0
+      - name: Test signing inputs and rehearsal permissions
+        run: python3 scripts/test-release-signing.py
       - name: Check English-only source and documentation
         run: |
           if rg --pcre2 '\p{sc=Han}' Sources Tests docs README.md CONTRIBUTING.md SECURITY.md; then
