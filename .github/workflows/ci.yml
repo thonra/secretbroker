@@ -36,6 +36,8 @@ jobs:
           ./test-external-secret.sh
           ./test-app-lifecycle.sh
       - name: Rehearse universal macOS packaging
+        env:
+          LC_ALL: en_US.UTF-8
         run: ./release.sh --dry-run 0.1.0
       - name: Check English-only source and documentation
         run: |

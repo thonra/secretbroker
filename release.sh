@@ -24,10 +24,10 @@ check_layout() {
   for entries in "$root" "$root/bin" "$app" "$app/Contents" "$app/Contents/MacOS"; do
     [[ -d "$entries" && ! -L "$entries" ]] || die "Expected directory: $entries"
   done
-  [[ "$(ls -A "$root")" == $'SecretBroker.app\nbin' ]] || die "Unexpected release contents."
-  [[ "$(ls -A "$root/bin")" == $'secretbroker\nsecretbroker-mcp\nsecretbrokerd' ]] ||
+  [[ "$(LC_ALL=C ls -A "$root")" == $'SecretBroker.app\nbin' ]] || die "Unexpected release contents."
+  [[ "$(LC_ALL=C ls -A "$root/bin")" == $'secretbroker\nsecretbroker-mcp\nsecretbrokerd' ]] ||
     die "Unexpected standalone tools."
-  [[ "$(ls -A "$app/Contents/MacOS")" == "SecretBroker" ]] || die "Unexpected app executables."
+  [[ "$(LC_ALL=C ls -A "$app/Contents/MacOS")" == "SecretBroker" ]] || die "Unexpected app executables."
 
   plist="$app/Contents/Info.plist"
   [[ -f "$plist" && ! -L "$plist" ]] || die "Missing app metadata."
