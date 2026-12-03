@@ -126,6 +126,7 @@ final class AcquisitionManager {
     expireIfNeeded(job)
     lock.lock()
     defer { lock.unlock() }
+    guard jobs[id] === job else { throw SBError(.scopeNotFound, "unknown acquisition") }
     if client.role != .app || job.purpose == .commandTest { job.lastClientActivity = Date() }
     return job.info
   }
@@ -138,13 +139,14 @@ final class AcquisitionManager {
     expireIfNeeded(job)
     lock.lock()
     defer { lock.unlock() }
-    job.lastClientActivity = Date()
+    guard jobs[id] === job else { throw SBError(.scopeNotFound, "unknown acquisition") }
     guard job.purpose == .provision,
       job.recipe.credential.id == credentialID,
       job.requestFingerprint == requestFingerprint
     else {
       throw SBError(.policyForbidden, "acquisition is not bound to this request")
     }
+    job.lastClientActivity = Date()
     switch job.state {
     case .ready:
       guard let secret = job.secret else {
@@ -168,10 +170,11 @@ final class AcquisitionManager {
     expireIfNeeded(job)
     lock.lock()
     defer { lock.unlock() }
-    job.lastClientActivity = Date()
+    guard jobs[id] === job else { throw SBError(.scopeNotFound, "unknown acquisition") }
     guard job.purpose == .commandTest else {
       throw SBError(.policyForbidden, "acquisition is not a command test")
     }
+    job.lastClientActivity = Date()
     switch job.state {
     case .ready:
       guard job.secret != nil else {
@@ -256,17 +259,18 @@ final class AcquisitionManager {
     lock.unlock()
 
     job.helperWriteLock.lock()
-    let sentRecipe = send(fd, ProviderControl(action: .run, recipe: recipe))
+    let canStart = lock.withLock { jobs[job.id] === job && job.state == .interactive }
+    let sentRecipe = canStart && send(fd, ProviderControl(action: .run, recipe: recipe))
+    if !sentRecipe {
+      lock.withLock { if job.helperFD == fd { job.helperFD = -1 } }
+      close(fd)
+    }
     job.helperWriteLock.unlock()
     guard sentRecipe else {
-      lock.lock()
-      if job.helperFD == fd { job.helperFD = -1 }
-      lock.unlock()
       finish(
         job, state: .failed,
         error: SBError(.credentialExpired, "could not start the Terminal helper"),
         message: "Terminal helper disconnected")
-      close(fd)
       return
     }
     worker.async { [weak self] in self?.readHelper(job, fd: fd) }
@@ -412,8 +416,7 @@ final class AcquisitionManager {
     error: SBError? = nil, message: String
   ) {
     lock.lock()
-    guard jobs[job.id] === job,
-      !job.state.isTerminal || job.state == .ready
+    guard jobs[job.id] === job, !job.state.isTerminal
     else {
       lock.unlock()
       return
@@ -424,6 +427,10 @@ final class AcquisitionManager {
     job.message = message
     job.terminalAt = Date()
     lock.unlock()
+    auditTerminal(job, state: state, error: error)
+  }
+
+  private func auditTerminal(_ job: Job, state: AcquisitionState, error: SBError?) {
     let result: String
     switch state {
     case .ready: result = "OK"
@@ -440,16 +447,35 @@ final class AcquisitionManager {
     MaterialWriter.shred(acquisitionID: job.id)
   }
 
-  private func cancel(_ job: Job, state: AcquisitionState, message: String) {
-    job.cancellation.cancel()
-    job.helperWriteLock.lock()
-    lock.lock()
-    let fd = job.helperFD
-    lock.unlock()
-    if fd >= 0 { _ = send(fd, ProviderControl(action: .cancel, message: message)) }
-    job.helperWriteLock.unlock()
+  private func cancel(
+    _ job: Job, state: AcquisitionState, message: String, onlyIfExpired: Bool = false
+  ) {
     let code: SBErrorCode = state == .timedOut ? .approvalTimeout : .approvalDenied
-    finish(job, state: state, error: SBError(code, message), message: message)
+    let error = SBError(code, message)
+    lock.lock()
+    guard jobs[job.id] === job, !job.state.isTerminal || job.state == .ready,
+      !onlyIfExpired || Date() >= job.deadline
+        || Date().timeIntervalSince(job.lastClientActivity)
+          > TimeInterval(Contract.acquisitionLeaseSecs)
+    else {
+      lock.unlock()
+      return
+    }
+    job.state = state
+    job.error = error
+    job.secret = nil
+    job.message = message
+    job.terminalAt = Date()
+    lock.unlock()
+    job.cancellation.cancel()
+    worker.async { [weak self] in
+      guard let self else { return }
+      job.helperWriteLock.withLock {
+        let fd = self.lock.withLock { job.helperFD }
+        if fd >= 0 { _ = self.send(fd, ProviderControl(action: .cancel, message: message)) }
+      }
+    }
+    auditTerminal(job, state: state, error: error)
   }
 
   private func matchingJob(id: String, client: ClientIdentity) throws -> Job {
@@ -485,11 +511,12 @@ final class AcquisitionManager {
     lock.unlock()
     if state.isTerminal && state != .ready { return }
     if now >= deadline {
-      cancel(job, state: .timedOut, message: "credential acquisition timed out")
+      cancel(
+        job, state: .timedOut, message: "credential acquisition timed out", onlyIfExpired: true)
     } else if !state.isTerminal || state == .ready,
       now.timeIntervalSince(lastClientActivity) > TimeInterval(Contract.acquisitionLeaseSecs)
     {
-      cancel(job, state: .cancelled, message: "request client disconnected")
+      cancel(job, state: .cancelled, message: "request client disconnected", onlyIfExpired: true)
     }
   }
 

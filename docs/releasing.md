@@ -4,9 +4,12 @@ SecretBroker releases are universal ZIP archives for macOS 13 or later. The
 archive contains `SecretBroker.app` and a sibling `bin/` directory with
 `secretbroker`, `secretbrokerd`, and `secretbroker-mcp`. Each executable contains
 both Apple Silicon (`arm64`) and Intel (`x86_64`) slices built with SwiftPM.
-The app runs the daemon from the installed support directory. The ZIP is a
-distribution archive, so extracting it does not configure login startup or an
-MCP host. See the [installation guide](guide.md) for the source installer.
+The app carries the same three tools in `Contents/Helpers`. The signing scripts
+sign the helpers before signing the app and copy their signed bytes to `bin/`.
+The independent verification checks the app's nested signatures and compares
+each embedded tool with its verified standalone copy. The app installs the
+tools on first open and runs the daemon from the installed support directory.
+See the [installation guide](guide.md#install-the-release-app).
 
 Each GitHub release has these three assets.
 
@@ -150,12 +153,14 @@ Run the same certificate-free packaging rehearsal used in CI from a supported
 Xcode installation.
 
 ```bash
-./release.sh --dry-run 0.1.0
+./release.sh --dry-run 0.1.1
 ```
 
 The rehearsal compiles both architectures, signs ad hoc, and reopens the ZIP to
 check the bundle, Mach-O slices, and signatures. It uses a temporary directory
-and makes no Apple or GitHub release requests.
+and makes no Apple or GitHub release requests. CI also runs
+`python3 scripts/test-first-launch.py`, which launches a release-shaped debug
+bundle using ad-hoc signatures and a synthetic vault in a temporary directory.
 
 For an authorized local signing test, use your local Developer ID Application
 identity and a `notarytool` profile for the same Apple team.
@@ -167,7 +172,7 @@ xcrun notarytool store-credentials secretbroker-local \
 SECRETBROKER_SIGNING_IDENTITY='Developer ID Application: Example (ABCDE12345)' \
 SECRETBROKER_RELEASE_TEAM_ID=ABCDE12345 \
 SECRETBROKER_NOTARY_PROFILE=secretbroker-local \
-  ./release.sh 0.1.0
+  ./release.sh 0.1.1
 ```
 
 This uses Apple's live signing and notarization services and writes verified
@@ -176,7 +181,7 @@ downloaded public assets on a clean Mac, place all three assets in one
 directory. Get the expected Team ID through a trusted maintainer channel.
 
 ```bash
-SECRETBROKER_RELEASE_TEAM_ID=ABCDE12345 ./release.sh --verify 0.1.0 /path/to/downloads
+SECRETBROKER_RELEASE_TEAM_ID=ABCDE12345 ./release.sh --verify 0.1.1 /path/to/downloads
 ```
 
 Verification checks the published hash, app version, executable set, both
@@ -184,6 +189,13 @@ architectures, Developer ID team and identifiers, hardened runtime and secure
 timestamps. It validates the app staple and assesses the app with
 `syspolicy_check distribution` on macOS 14 or later, or `spctl` on macOS 13.
 It checks standalone tool notarization online with `codesign`.
+
+After the protected signing rehearsal passes, test the verified Developer ID
+build in a disposable macOS account. Extract only the app, move it to
+`~/Applications`, open it and run the installed CLI's `status` command. Quit
+and reopen it, then repeat with a v0.1.0 install in the disposable account to
+check the existing CLI and MCP paths. Use synthetic credentials for any vault
+checks and confirm the menu-bar credential and approval windows open.
 
 ## Publish a version
 

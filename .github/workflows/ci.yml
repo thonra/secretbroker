@@ -34,11 +34,13 @@ jobs:
           ./test-protocol.sh
           ./test-command-provider.sh
           ./test-external-secret.sh
+          python3 scripts/test-broker-lifecycle.py
           ./test-app-lifecycle.sh
+          python3 scripts/test-first-launch.py
       - name: Rehearse universal macOS packaging
         env:
           LC_ALL: en_US.UTF-8
-        run: ./release.sh --dry-run 0.1.0
+        run: ./release.sh --dry-run 0.1.1
       - name: Test signing inputs and rehearsal permissions
         run: python3 scripts/test-release-signing.py
       - name: Check English-only source and documentation

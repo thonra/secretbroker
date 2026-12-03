@@ -1,7 +1,7 @@
 # Write a skill or tool that uses SecretBroker
 
-This guide is also available at runtime as the MCP resource
-`secretbroker://authoring`. A connected agent can read it from any project.
+A short authoring guide is also available to connected MCP clients through
+`secretbroker://authoring`.
 
 ## Mental model
 
@@ -15,9 +15,9 @@ or files, or ask the user to paste a credential.
 
 ## The request key: scope
 
-`scope` is the exact host you are calling, such as `api.github.com`. SecretBroker
-uses it to select a credential. Call `sb_list_scopes` to discover available
-scopes.
+Use the destination host as the scope, for example `api.github.com`, and add
+a path prefix to narrow it where appropriate. Call `sb_list_scopes` to
+discover available scopes.
 
 ## Pick the right tool
 
@@ -25,8 +25,8 @@ scopes.
 |---|---|---|
 | Run a trusted authenticated command | `sb_exec` | Cookies reach curl through a private jar. Secrets enter environment variables named by `env_name`; `sb_exec` does not construct HTTP authentication headers. |
 | Drive a trusted browser process | `sb_get_state_file` | Returns a path to plaintext `storageState` or cookie-jar material. |
-| Send HTTP requests with automatic header injection | `sb_grant` | Returns a scope-locked proxy endpoint and short-lived bearer token. The proxy adds the configured authentication header. |
-| The scope you need is missing | `sb_request_scope` | Asks the user to authenticate and import their browser login; it shows the cookie names, and you get only those names. |
+| Send HTTP requests with automatic header injection | `sb_grant` | Returns a local endpoint and bearer token. Call the endpoint separately with `X-SecretBroker-Token`. The proxy adds the upstream credential. |
+| The browser scope you need is missing | `sb_request_scope` | Asks the user to approve importing a browser login and returns imported cookie names. |
 
 ## Extras you may need
 
@@ -52,16 +52,22 @@ scopes.
 
 ## Worked example (MCP)
 
-A skill step that calls the bilibili API with the user's logged-in session:
+After the user adds the sample credential in the [Quick start](../README.md#quick-start),
+call `sb_grant` with these arguments:
 
 ```json
-sb_exec { "scope": "api.bilibili.com",
-          "command": ["curl","-s","https://api.bilibili.com/x/web-interface/nav"] }
+{
+  "scope": "api.example.com/v1",
+  "account": "example-local",
+  "ttl": "5m",
+  "max_uses": 1
+}
 ```
 
-SecretBroker injects the user's current cookies into curl. It removes exact
-known credential values from MCP output, but the command can still encode or
-exfiltrate them. Use only commands you trust.
+With a real upstream, send the request using the returned `endpoint` and
+`proxy_token`. Treat both the proxy capability and upstream output as
+sensitive. The host may send an HTTP tool's output, or `sb_exec`'s captured
+output, to the model. See the [MCP tool reference](interface-contract.md#mcp).
 
 ## Bash-only skills (no MCP)
 

@@ -4,14 +4,14 @@
 #
 # Usage: ./package-app.sh [signing-identity] [version]
 #   signing-identity defaults to "-" (ad-hoc). Pass a cert name to use a cert.
-#   version defaults to SECRETBROKER_VERSION or "0.1.0".
+#   version defaults to SECRETBROKER_VERSION or "0.1.1".
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=scripts/sign-package.sh
 source ./scripts/sign-package.sh
 
 ID="${1:--}"
-VERSION="${2:-${SECRETBROKER_VERSION:-${KEYBROKER_VERSION:-0.1.0}}}"
+VERSION="${2:-${SECRETBROKER_VERSION:-${KEYBROKER_VERSION:-0.1.1}}}"
 BUILD_NUMBER="${SECRETBROKER_BUILD_NUMBER:-${KEYBROKER_BUILD_NUMBER:-1}}"
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
   echo "Invalid version: $VERSION" >&2
@@ -36,8 +36,11 @@ else
   APP="dist/SecretBroker.app"
 fi
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers"
 cp "$BIN/SecretBrokerApp" "$APP/Contents/MacOS/SecretBroker"
+for tool in secretbroker secretbrokerd secretbroker-mcp; do
+  cp "$BIN/$tool" "$APP/Contents/Helpers/$tool"
+done
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

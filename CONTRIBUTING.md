@@ -26,6 +26,26 @@ swift run secretbroker-check
 
 If the local toolchain has conflicting Swift module maps, `./build.sh` can build the daemon and CLI directly. Do not treat that workaround as a substitute for CI on a supported Xcode installation.
 
+### Local development app
+
+From the repository root, stage and open the menu-bar app:
+
+```bash
+./script/build_and_run.sh --stage
+open -n "$PWD/dist/SecretBrokerDev.app"
+```
+
+Choose **Open Credential Manager** from the menu-bar key icon. This debug
+bundle uses its own daemon and a file-backed vault under `.build/codex-run`.
+Use fictional credentials only. Approval still requires Touch ID or the
+account password. To check the staged daemon from the same worktree, run:
+
+```bash
+SECRETBROKER_HOME="$PWD/.build/codex-run/support" \
+SECRETBROKER_SOCK="$PWD/.build/codex-run/sb.sock" \
+  .build/codex-run/bin/secretbroker status
+```
+
 ## Tests
 
 Changes must include tests at the lowest useful level. Run the checks relevant to your change:
@@ -42,6 +62,7 @@ swift run secretbroker-check
 ./test-command-provider.sh
 ./test-external-secret.sh
 ./test-app-lifecycle.sh
+python3 scripts/test-first-launch.py
 ```
 
 The shell tests use isolated temporary directories. They must leave the user's real SecretBroker support directory and Keychain items unchanged.

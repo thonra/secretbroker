@@ -4,25 +4,24 @@ import SecretBrokerCore
 
 /// Unix-domain-socket server. Request clients get one request per connection;
 /// the menu-bar app connects once with `hello_approver` and is kept alive as the
-/// approval channel. Broker calls are serialized so approvals don't overlap.
+/// approval channel. The broker owns request authorization and serialization.
 final class SocketServer {
   private let path: String
   private let broker: Broker
   private let registry: ApproverRegistry
   private let acquisitions: AcquisitionManager
-  private let externalSecrets: ExternalSecretManager
-  private let brokerQueue = DispatchQueue(label: "com.secretbroker.broker")
+  private let externalLoaderManager: ExternalSecretManager
   private var listenFD: Int32 = -1
 
   init(
     path: String, broker: Broker, registry: ApproverRegistry,
-    acquisitions: AcquisitionManager, externalSecrets: ExternalSecretManager
+    acquisitions: AcquisitionManager, externalLoaderManager: ExternalSecretManager
   ) {
     self.path = path
     self.broker = broker
     self.registry = registry
     self.acquisitions = acquisitions
-    self.externalSecrets = externalSecrets
+    self.externalLoaderManager = externalLoaderManager
   }
 
   func run() throws {
@@ -91,13 +90,13 @@ final class SocketServer {
     if op == "hello_provider" {
       guard let hello = try? WireJSON.decoder.decode(ProviderHello.self, from: firstLine),
         hello.contract == Contract.version,
-        sbSetSocketTimeouts(fd, seconds: nil)
+        configurePersistentSocket(fd)
       else {
         close(fd)
         return
       }
       if hello.acquisitionID.hasPrefix("xl_") {
-        externalSecrets.acceptHelper(fd: fd, hello: hello, client: identity)
+        externalLoaderManager.acceptHelper(fd: fd, hello: hello, client: identity)
       } else {
         acquisitions.acceptHelper(fd: fd, hello: hello, client: identity)
       }
@@ -121,11 +120,12 @@ final class SocketServer {
         return
       }
       // Menu-bar app: keep the connection; Approver owns the fd from here.
-      guard sbSetSocketTimeouts(fd, seconds: nil) else {
+      guard configurePersistentSocket(fd),
+        sbWriteLine(fd, encode(HelloOK(vaultState: "unlocked")))
+      else {
         close(fd)
         return
       }
-      sbWriteLine(fd, encode(HelloOK(vaultState: "unlocked")))
       registry.set(Approver(fd: fd, capabilities: hello.capabilities ?? []))
       log("approver connected: \(identity.exePath) [\(identity.codeSignature)]")
       return
@@ -159,102 +159,29 @@ final class SocketServer {
       return
     }
 
-    let response: RPCResponse
-    let needsPreparation =
-      req.op == "add_command"
-      || (req.op == "test_command" && req.acquisitionID == nil)
-      || req.op == "add_external"
-      || req.op == "update_external"
-      || (req.op == "test_external" && req.acquisitionID == nil)
-      || req.op == "add_external_loader"
-      || req.op == "update_external_loader"
-    if needsPreparation {
-      let requestID = shortID()
-      do {
-        guard client.trusted == true else {
-          throw SBError(.policyForbidden, "caller is not a trusted SecretBroker client")
-        }
-        if req.op == "test_command" {
-          guard client.role == .app,
-            client.capabilities?.contains(Contract.commandProviderCapability) == true
-          else {
-            throw SBError(.policyForbidden, "only the current SecretBroker app can test a command")
-          }
-        }
-        if req.op == "add_external_loader" || req.op == "update_external_loader" {
-          guard client.role == .app,
-            client.capabilities?.contains(Contract.externalLoaderLibraryCapability) == true
-          else {
-            throw SBError(
-              .policyForbidden,
-              "only the current SecretBroker app can configure external loaders")
-          }
-          let prepared = try broker.prepareExternalLoader(req)
-          if req.op == "update_external_loader" {
-            response = try brokerQueue.sync {
-              try broker.updateExternalLoader(prepared, client, requestID)
-            }
-          } else {
-            response = try brokerQueue.sync {
-              try broker.addExternalLoader(prepared, client, requestID)
-            }
-          }
-        } else if req.op == "add_external" || req.op == "update_external"
-          || req.op == "test_external"
-        {
-          guard client.role == .app,
-            client.capabilities?.contains(Contract.externalSecretCapability) == true,
-            client.capabilities?.contains(Contract.externalLoaderLibraryCapability) == true
-          else {
-            throw SBError(
-              .policyForbidden,
-              "only the current SecretBroker app can configure external secrets")
-          }
-          let prepared = try broker.prepareExternalSecret(
-            req, testing: req.op == "test_external")
-          if req.op == "test_external" {
-            response = try brokerQueue.sync {
-              try broker.startExternalTest(prepared, client, requestID)
-            }
-          } else if req.op == "update_external" {
-            response = try brokerQueue.sync {
-              try broker.updateExternalSecret(prepared, client, requestID)
-            }
-          } else {
-            response = try brokerQueue.sync {
-              try broker.addExternalSecret(prepared, client, requestID)
-            }
-          }
-        } else {
-          let prepared: PreparedCommandCredentialRegistration
-          if req.op == "test_command" {
-            prepared = try broker.prepareCommandTest(req)
-          } else {
-            prepared = try broker.prepareCommandCredential(req)
-          }
-          if req.op == "test_command" {
-            response = try brokerQueue.sync {
-              try broker.startCommandTest(prepared, client, requestID)
-            }
-          } else {
-            response = try brokerQueue.sync {
-              try broker.addCommandCredential(prepared, client, requestID)
-            }
-          }
-        }
-      } catch let error as SBError {
-        var reported = error
-        reported.requestID = requestID
-        response = .failure(reported, requestID: requestID)
-      } catch {
-        response = .failure(
-          SBError(.internal, "\(error)", requestID: requestID),
-          requestID: requestID)
-      }
-    } else {
-      response = brokerQueue.sync { broker.handle(req, client: client) }
+    let response = broker.handle(
+      req, client: client,
+      disconnected: {
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let result = poll(&descriptor, 1, 0)
+        if result < 0 { return errno != EINTR }
+        if descriptor.revents & Int16(POLLERR | POLLNVAL) != 0 { return true }
+        guard descriptor.revents & Int16(POLLHUP) != 0 else { return false }
+        // Darwin reports POLLHUP for SHUT_WR too. Probe the response side
+        // without sending a frame so half-closed clients can still read it.
+        return send(fd, nil, 0, MSG_DONTWAIT) < 0 && errno != EINTR && errno != EAGAIN
+      })
+    if !sbWriteLine(fd, encode(response)) {
+      broker.abandon(req, response: response, client: client)
     }
-    sbWriteLine(fd, encode(response))
+  }
+
+  private func configurePersistentSocket(_ fd: Int32) -> Bool {
+    var writeTimeout = timeval(tv_sec: 1, tv_usec: 0)
+    return sbSetSocketTimeouts(fd, seconds: nil)
+      && setsockopt(
+        fd, SOL_SOCKET, SO_SNDTIMEO, &writeTimeout,
+        socklen_t(MemoryLayout<timeval>.size)) == 0
   }
 
   private func encode(_ resp: RPCResponse) -> Data {

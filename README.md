@@ -1,25 +1,27 @@
 # SecretBroker
 
-AI agents often need authenticated access to CLIs, APIs, and browser sessions, but plaintext credentials should never enter prompts, model context, or tool results.
-
-SecretBroker is a local macOS credential broker for AI agents. It lets agents request scoped, user-approved operations through MCP and injects credentials into an approved process or broker-owned proxy instead of returning stored values to the agent or model.
+SecretBroker lets an AI agent use credentials stored on your Mac. The agent
+requests an operation for a scope through the CLI or MCP. The local daemon
+selects a credential and checks your approval policy. For HTTP requests, it can
+give the agent a temporary local proxy that attaches the credential on the way
+to the service.
 
 > [!WARNING]
-> SecretBroker handles high-value secrets and has not received an independent security audit. It is not a sandbox: an approved command runs with the user's permissions and can deliberately print or exfiltrate injected credentials. Read [Security](#security) and [SECURITY.md](SECURITY.md) before using real accounts.
+> SecretBroker handles high-value secrets and has yet to receive an independent security audit. Read [SECURITY.md](SECURITY.md) before using real accounts.
 
 > [!IMPORTANT]
-> Build the macOS app from source. Before building or installing it, verify the repository origin and the commit you checked out. Treat third-party binaries as untrusted unless you can verify their publisher identity, notarization, and checksum.
+> Download the signed app from this repository's GitHub Releases, or verify the repository origin and commit before building from source.
 
 ## Features
 
 - Imports live or snapshot cookies from Chrome, Chromium, Brave, Edge, Vivaldi, and Arc.
 - Stores secrets in a Keychain-backed AES-GCM vault.
-- Supports per-request, session, time-window, and automatic approval policies.
+- Asks for approval per request by default, with optional reuse for matching requests.
 - Provides MCP tools for AI agents to discover scopes and request approved credential operations.
 - Exposes a CLI and a scope-locked reverse proxy for local automation.
 - Provides Playwright storage state, Netscape cookie jars, and cookie header files.
 - Records credential operations in a hash-chained audit log.
-- Revokes grants and removes temporary credential material with one panic action.
+- Revokes active grants and cleans up broker-managed material from the menu bar or CLI.
 - Supports multiple accounts and multiple scopes per credential.
 - Loads long-lived External Secrets from secret managers or other remote stores into daemon memory.
 - Supports user-configured command providers for short-lived secrets, including visible Terminal login flows.
@@ -27,18 +29,32 @@ SecretBroker is a local macOS credential broker for AI agents. It lets agents re
 ## Requirements
 
 - macOS 13 or later
-- Xcode or matching Command Line Tools with Swift 6 support
 - Chrome or another supported Chromium browser for cookie import
-- A Developer ID Application certificate for an installed release build
 - An MCP-capable AI agent host, such as Codex or Claude Code, only if you want to use the MCP integration
 
 SecretBroker has no third-party package dependencies. It uses macOS frameworks, SQLite, and CommonCrypto.
 
 ## Installation
 
-Production peer authentication requires every SecretBroker component to share one
-Developer ID Application signing identity. Clone the repository and run the
-installer with that identity:
+Download the macOS ZIP from [GitHub Releases](https://github.com/thonra/secretbroker/releases).
+Verify its checksum, unzip it, and drag `SecretBroker.app` into **Applications**
+or `~/Applications`. Open the app to install its bundled tools and start the
+daemon. Use the key icon in the menu bar to open the credential manager or copy
+the CLI and MCP server paths.
+
+```bash
+"$HOME/Library/Application Support/SecretBroker/bin/secretbroker" status
+```
+
+To upgrade from v0.1.0, quit the old app and replace it in the same location.
+On first open, the new app updates the tools at their existing paths. See the
+[installation guide](docs/guide.md#install-the-release-app) for verification
+and upgrade details, and [MCP setup](#ai-agent-and-mcp-setup) to connect an agent.
+
+### Build from source
+
+The source installer requires Swift 6 and a Developer ID Application signing
+identity shared by every component.
 
 ```bash
 git clone https://github.com/thonra/secretbroker.git
@@ -47,18 +63,14 @@ SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
   ./install.sh
 ```
 
-The installer builds the project, installs the binaries under
-`~/Library/Application Support/SecretBroker`, installs the menu-bar app under
-`~/Applications`, and registers the app as a login LaunchAgent. The app starts
-and owns `secretbrokerd`; quitting or losing the app stops the daemon and clears
-ephemeral broker state. The App LaunchAgent is not KeepAlive, so choosing Quit
-does not relaunch it. While the app remains open, it restarts an unexpectedly
-exited daemon; rapid startup failures stop after five retries. Quit the app to
-stop the daemon intentionally. The installer refuses
-ad-hoc signing and refuses to copy a plaintext development master key into a
-backup. Migrate or deliberately remove a development vault before installing.
-It does not change any MCP host configuration; register the installed MCP binary
-after installation if needed.
+The installer builds and signs the components, installs the binaries under
+`~/Library/Application Support/SecretBroker/bin`, and installs the menu-bar app
+under `~/Applications`. It registers and starts the app as a login LaunchAgent.
+The app runs the daemon while it is open. See the [installation guide](docs/guide.md#build-and-install-from-source)
+for lifecycle, toolchain, and backup details.
+
+The installer leaves MCP host configuration alone. To connect an agent, see
+[MCP setup](#ai-agent-and-mcp-setup).
 
 ### Migrating from KeyBroker
 
@@ -76,9 +88,8 @@ variables, `kb_*` MCP tool calls, `X-KeyBroker-Token`, and signed
 should use `SECRETBROKER_*`, `sb_*`, `X-SecretBroker-Token`, and
 `com.secretbroker.*`.
 
-Release builds compile out every `SECRETBROKER_DEV_*` bypass. If you do not have a
-Developer ID Application certificate, limit unsigned debug builds to isolated
-tests with synthetic credentials:
+Release builds compile out every `SECRETBROKER_DEV_*` bypass. Limit unsigned
+debug builds to isolated tests with synthetic credentials:
 
 ```bash
 swift build
@@ -86,7 +97,8 @@ BIN=.build/debug ./smoke.sh
 ```
 
 The smoke test creates its own temporary support directory and never uses the
-production vault or Keychain item. If `swift build` fails because the local
+production vault or Keychain item. See the [local development app instructions](CONTRIBUTING.md#local-development-app)
+to open the UI in a separate debug bundle. If `swift build` fails because the local
 Command Line Tools installation has conflicting module maps, `./build.sh`
 provides a direct `swiftc` fallback:
 
@@ -110,119 +122,86 @@ SECRETBROKER_CLI="$HOME/Library/Application Support/SecretBroker/bin/secretbroke
 The installer also creates a `secretbroker` symlink when `/usr/local/bin` or
 `/opt/homebrew/bin` is writable.
 
-Add a secret. SecretBroker reads the value from standard input so it does not enter shell history:
+### Try a local Secret
+
+Use `api.example.com` as a fictional API. Create a credential called
+`example-local` and associate it with the scope `api.example.com/v1`. A scope
+names the destination host and, optionally, a path prefix.
+
+In the menu bar, choose **Open Credential Manager**. Click **Add Credential…**
+in an empty manager or **+** beside **Credentials**, then choose **Enter a
+Secret**. Enter the name, scope, and synthetic value `demo-local-value`, then
+click **Add**. Leave the optional proxy header blank to use Bearer authentication.
+You can also add the same credential through the CLI. Press Return after typing
+the demo value at the `Value:` prompt. Use the app's secure value field for a
+real value because the Terminal echoes typed input.
 
 ```bash
 "$SECRETBROKER_CLI" add \
-  --name github \
-  --scope api.github.com \
-  --env-name GH_TOKEN
+  --name example-local --scope api.example.com/v1
 ```
 
-SecretBroker presents one non-cookie credential kind: **Secret**. You do not
-choose between a token and an API key. Configure environment-variable names for
-`exec` delivery and, when needed, a custom header for proxy delivery. Without a
-custom header, the proxy sends `Authorization: Bearer <secret>`.
+### Create and release a proxy grant
 
-For a long-lived value stored in AWS Secrets Manager, 1Password, or another
-external system, first open **Loaders** and add the code that reads that system.
-A Loader can use managed Bash, Zsh, Python, or Java source, a JAR, or a custom
-executable. Then choose **Add → Connect an External Secret**, select the Loader,
-enter the provider reference, and use **Test Connection**.
-
-Loaders are reusable. Each External Secret stores an exact Loader ID and
-revision, so two secrets can share one approved implementation without copying
-code. A secret can use the Loader's default Parse command, skip parsing, or
-override it. SecretBroker runs the Loader out of process and keeps the loaded
-value only in daemon memory. For interpreter invocations such as `bash
-loader.sh`, `python loader.py`, or `java -jar loader.jar`, the daemon binds the
-primary code file to the approval by content hash.
-
-Alternatively, register an on-demand provider. Commands are parsed into argv
-and are not implicitly executed through a shell:
+An agent can call `sb_grant` with scope `api.example.com/v1`, account
+`example-local`, a five-minute TTL, and a one-request limit. To make the same
+request in Terminal, run:
 
 ```bash
-"$SECRETBROKER_CLI" provider add \
-  --name github-cli \
-  --scope api.github.com \
-  --env-name GH_TOKEN \
-  --sign-in "/opt/homebrew/bin/gh auth login" \
-  --credential "/opt/homebrew/bin/gh auth token"
+"$SECRETBROKER_CLI" grant \
+  --scope api.example.com/v1 --account example-local --ttl 5m --max-uses 1
 ```
 
-After approval, SecretBroker runs Credential first. When Parse is configured,
-SecretBroker pipes at most 64 KiB of Credential stdout to Parse and uses only
-the Parse output. If the pipeline fails and Sign-in commands exist, the app
-opens Terminal, runs those commands in order, and retries Credential → Parse.
+`secretbrokerd` matches the scope and account to the saved Secret and checks
+the approval policy for the verified caller. With the default policy, the app
+shows a **Loopback Proxy Request** with the credential, scope, caller, grant
+lifetime, and use limit. Choose **Approve…**, then authenticate with Touch ID
+or your Mac password. A session or time-window policy can reuse an earlier
+approval for a matching request. Each grant still has its own lifetime and
+use limit.
 
-The acquired secret lasts for one `exec` operation or one proxy grant. It is
-never returned through MCP. **Test Command** runs the same linked flow without
-saving the provider or displaying the value.
+The caller receives a loopback endpoint, a proxy token, and a grant ID. Against
+a real service with this API, the agent would use its HTTP tool to send
+`GET <endpoint>/v1/profile` with `X-SecretBroker-Token: <proxy-token>`. The local
+proxy checks the token, expiry, request count, and path. It strips the proxy
+token and forwards the request to `https://api.example.com/v1/profile` with the
+saved Secret in the `Authorization: Bearer` header. The response comes back
+through the proxy to the HTTP tool, whose output can enter the model context,
+including sensitive data the upstream returns.
 
-If the GitHub CLI is installed, run an authenticated API call. `gh` reads the secret from `GH_TOKEN`:
+The proxy token is a temporary bearer capability. This grant admits one proxy
+request within five minutes, including a request that fails upstream. The
+example uses a fictional host, so stop after obtaining the grant and release
+it locally. Copy the value on the `grant ID:` line, then paste it after running:
 
 ```bash
-"$SECRETBROKER_CLI" exec \
-  --scope api.github.com \
-  -- gh api user
+read -r GRANT_ID && "$SECRETBROKER_CLI" release --grant "$GRANT_ID"
 ```
 
-Import a live browser session:
-
-```bash
-"$SECRETBROKER_CLI" import \
-  --scope .github.com \
-  --browser chrome \
-  --profile Default
-```
-
-SecretBroker stores a reference to a live browser profile by default and reads current cookies for each approved request. Add `--snapshot` to freeze the imported cookies.
+Use **Revoke All Grants** or `secretbroker panic` to revoke all active grants
+and clear cached approvals. An upstream request already admitted can finish,
+and anything already copied remains outside the broker's control.
+See [proxy usage](docs/guide.md#use-the-reverse-proxy) for request syntax.
 
 ## Credential injection and authentication support
 
-Each request identifies a scope, delivery mode, and optional account. After
-policy checks and user approval, `secretbrokerd` issues a short-lived grant for
-a matching credential.
+| Entry point | What the recipient gets |
+|---|---|
+| [`grant` / `sb_grant`](docs/guide.md#use-the-reverse-proxy) | The caller gets a loopback endpoint and token. The proxy sends the stored cookies, Bearer credential, or configured API-key header to the approved upstream. |
+| [`exec` / `sb_exec`](docs/guide.md#run-a-command) | The child process gets credential environment variables or a private cookie jar. MCP returns captured output with best-effort redaction of known values. |
+| [`state` / `sb_get_state_file`](docs/guide.md#create-browser-state) | The caller gets a path to an owner-only file. A browser or other same-user reader can read the plaintext cookies while the file is available. |
+| [`git`](docs/guide.md#run-git-over-https) | The CLI gives Git a Secret through its environment and a temporary `GIT_ASKPASS` helper for HTTPS authentication. |
+| [`get --raw`](docs/guide.md#manage-credentials) | The CLI writes plaintext to stdout after daemon opt-in and fresh authentication. Disabled by default. |
 
-In `exec` mode, the CLI or MCP server starts the approved process with secret
-environment variables or a private cookie jar. In `proxy` mode, the credential
-stays inside SecretBroker, which injects cookies, a Bearer value, or a custom
-header for the approved host. Release, expiry, or panic revokes the grant and
-removes temporary files.
-
-| Scenario or authentication mechanism | Built-in support | Injection path or limitation |
-|---|---|---|
-| CLI tools and SDKs that read environment variables | Yes | `exec` / `sb_exec` sets `SECRETBROKER_TOKEN` and the configured names in the child process |
-| Browser-cookie authentication | Yes | `exec` cookie jar, Playwright/Netscape/header state file, or reverse-proxy `Cookie` header |
-| Bearer-token HTTP APIs | Yes | Reverse proxy adds `Authorization: Bearer`; `exec` provides the secret through environment variables |
-| Custom API-key headers | Yes | Reverse proxy adds the configured header, such as `X-API-Key`; `exec` provides the value through environment variables |
-| Ordinary HTTP or HTTPS calls | Yes | Use the scope-locked reverse proxy; non-local upstreams use HTTPS, redirects are not followed, and WebSockets are not supported |
-| Git over HTTPS with a personal access token | Yes | `secretbroker git` supplies the token through `GIT_ASKPASS` and disables interactive credential helpers |
-| Playwright-compatible browser automation | Partial | State files contain cookies but not `localStorage`, `sessionStorage`, or passwords |
-| OAuth/device-login CLIs that can print a token | Yes, via command provider | Configure Sign-in commands plus a Credential command and optional Parse command; the recipe runs as the macOS user and is not sandboxed |
-| AWS Secrets Manager, 1Password, or another remote secret store | Yes, via External Secret | Select an approved reusable Loader and choose default, no, or custom parsing; SecretBroker caches the result only in daemon memory |
-| Static OAuth or JWT access tokens | Yes | Store the value locally or load it as an External Secret; SecretBroker does not itself implement OAuth or token refresh protocols |
-| Username/password, form login, HTTP Basic, Digest, or NTLM | No built-in adapter | SecretBroker has no structured username/password credential or challenge-response implementation |
-| SSH keys, client certificates, mTLS, passkeys, WebAuthn, or TOTP | No built-in adapter | SecretBroker does not manage these keys, certificates, authenticators, or interactive ceremonies |
-| Signed or multi-value schemes such as AWS SigV4 | No built-in adapter | SecretBroker does not assemble multi-field credentials or sign requests |
-
-A trusted child process can implement other protocols with an injected secret,
-but it can also read and expose that plaintext. SecretBroker does not rewrite
-arbitrary command arguments, answer interactive password prompts, or place
-credentials on the command line.
-
-In `secretbroker exec ... -- curl ...`, `--` only separates SecretBroker options
-from curl argv. Cookie credentials add a private cookie jar automatically.
-Secret credentials enter environment variables; curl does not read them or
-receive an automatic `Authorization` header. Use `grant` for broker-managed HTTP
-header injection.
+Use the guide to [import browser cookies](docs/guide.md#browser-cookies),
+[connect an External Secret](docs/guide.md#connect-an-external-secret), or
+[configure on-demand commands](docs/guide.md#configure-commands). See
+[authentication support](docs/guide.md#credential-kind-and-delivery) for the
+limits of built-in delivery.
 
 ## AI agent and MCP setup
 
-SecretBroker sits behind an MCP host. The agent chooses a scope and operation; `secretbroker-mcp` translates that tool call into a request to the local broker and returns only the operation result or a short-lived capability.
-
-Install SecretBroker first, then register the installed MCP binary with your MCP
-host.
+Install SecretBroker first, then register its MCP server with your host.
 
 ### Codex CLI
 
@@ -254,68 +233,9 @@ For either host, the server provides these tools:
 | `sb_grant` | Create a short-lived, scope-locked reverse-proxy grant |
 | `sb_request_scope` | Ask the user to import a browser session |
 
-The following flow shows how an AI agent uses `sb_exec`. Other MCP tools use the same scope, policy, and approval checks.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User
-    participant Agent as AI agent
-    participant Host as MCP host
-    participant MCP as secretbroker-mcp
-    participant Daemon as secretbrokerd
-    participant App as SecretBrokerApp
-    participant Source as Vault or browser
-    participant Child as Approved command
-    participant Service as Target service
-
-    Agent->>Host: Call sb_list_scopes
-    Host->>MCP: MCP tools/call
-    MCP->>Daemon: List available scopes
-    Daemon-->>MCP: Scope metadata only
-    MCP-->>Host: Tool result
-    Host-->>Agent: Available scopes
-
-    Agent->>Host: Call sb_exec with scope and command
-    Host->>MCP: MCP tools/call
-    MCP->>Daemon: Request a scoped exec grant
-    Daemon->>Source: Resolve the matching credential
-    Source-->>Daemon: Selected credential
-
-    opt No exact reusable approval applies
-        Daemon->>App: Send the scope and full command
-        App->>User: Request approval and authentication
-        User-->>App: Approve or deny
-        App-->>Daemon: Return the decision
-    end
-
-    alt Request is denied or times out
-        Daemon-->>MCP: Structured error
-        MCP-->>Host: Failed tool result
-        Host-->>Agent: Explain the failure
-    else Request is approved
-        Daemon-->>MCP: Short-lived grant and injection material
-        MCP->>Child: Start the trusted command with injected credentials
-        Child->>Service: Send an authenticated request
-        Service-->>Child: Return the response
-        Child-->>MCP: Return stdout, stderr, and exit code
-        MCP->>Daemon: Release the grant
-        MCP-->>Host: Return a bounded, exact-value-redacted result
-        Host-->>Agent: Return the tool result
-    end
-```
-
-For browser automation, the agent can call `sb_get_state_file` and receive a short-lived state-file path. For repeated requests to one host, it can call `sb_grant` and receive a scope-locked proxy endpoint and token. Both outputs are sensitive capabilities and remain subject to user approval, expiry, revocation, and audit logging.
-
-If the selected scope uses an External Secret or command provider, `sb_exec`
-and `sb_grant` wait for the load automatically. An External Secret normally
-loads in the background. If its loader returns exit code 20, or an on-demand
-provider needs Sign-in commands, the app may open Terminal. The agent continues
-the original tool call and receives only the operation result or proxy capability.
-
-The MCP server redacts exact injected secret and cookie values from captured
-command output. This is defense in depth, not data-loss prevention: transformed,
-encoded, or indirectly exfiltrated values may evade redaction.
+See the [MCP tool reference](docs/interface-contract.md#mcp) for arguments and
+results. For an External Secret or Command Provider, keep the original tool
+call pending while the app loads the value or opens Terminal for sign-in.
 
 ## Common commands
 
@@ -327,6 +247,10 @@ secretbroker audit --since 1h
 secretbroker audit --verify
 secretbroker panic
 ```
+
+**Revoke All Grants** in the menu bar runs the same emergency revocation as
+`secretbroker panic` and displays the result. To release a single grant, use
+`secretbroker release --grant <id>`.
 
 Run `secretbroker help` for the complete command list. See [docs/guide.md](docs/guide.md) for installation, policy, troubleshooting, and uninstall instructions.
 
@@ -369,16 +293,6 @@ flowchart LR
     Daemon -->|"short-lived grant"| State
     Daemon -->|"short-lived grant"| Proxy
 ```
-
-### How it works
-
-1. The CLI or MCP server asks `secretbrokerd` to use a credential for a specific host scope and operation.
-2. The daemon validates the request, identifies the local peer, selects a matching credential, and resolves the applicable policy.
-3. Unless an exact reusable approval applies, the menu-bar app shows the scope, credential, mode, and complete command or operation summary. The user approves or denies the request and authenticates with Touch ID or the account password.
-4. After approval, the daemon issues a short-lived grant. The CLI or MCP server applies returned environment bindings and cookie material when it starts the approved child process; the daemon can instead write a temporary state file or expose a scope-locked loopback proxy.
-5. The daemon records the decision in the audit log. Release, expiry, or panic revokes the grant and removes temporary credential material.
-
-The broker reduces accidental plaintext exposure, but it does not make an approved process trustworthy. An approved child process can read injected values, and a state-file path acts as a temporary bearer capability.
 
 The source tree is organized into:
 
@@ -433,39 +347,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, test expect
 
 ## Security
 
-SecretBroker reduces accidental secret exposure; it cannot make an untrusted local process safe.
-
-- Approval authorizes an operation, but `exec` does not sandbox the approved child process.
-- A state-file path is a capability. Any same-user process that can read the file before expiry can read its contents.
-- A command provider runs approved executables with the macOS user's permissions. Configure only commands you trust.
-- An External Loader is standing, user-approved code. It runs as the
-  macOS user at startup, on demand, or on a configured interval. SecretBroker
-  does not sandbox it or restrict its network and filesystem access.
-- Updating a shared Loader requires one fresh approval that lists every affected
-  External Secret. The daemon clears their caches, revokes their grants, and
-  advances all bindings in one encrypted-registry transaction.
-- External Secret definitions are encrypted at rest. Loaded values live only in
-  daemon memory and are cleared on panic, deletion, configuration change, or app exit.
-- Command-provider registration and use require a current, provider-capable
-  SecretBroker app so the full recipe can be reviewed; there is no generic
-  headless approval fallback.
-- The installed daemon is app-owned. Opening SecretBroker starts it; quitting or
-  crashing the app stops it, cancels active acquisitions, clears proxy grants,
-  and shreds temporary material. CLI and MCP calls are unavailable while the app
-  is closed.
-- A Terminal launcher contains a short-lived provider-session capability and
-  non-secret broker routing paths, but no recipe or credential. It is owner-only
-  and removed on completion, cancellation, timeout, panic, or restart.
-- Client labels are self-reported and must not be treated as authentication.
-- The audit chain detects many edits within the retained log, but it does not prevent deletion or replacement by a process with the same filesystem access.
-- `SECRETBROKER_DEV_APPROVE`, `SECRETBROKER_DEV_FILEKEY`, and
-  `SECRETBROKER_DEV_ALLOW_UNSIGNED` weaken debug builds. Release builds compile
-  them out.
-- `SECRETBROKER_ALLOW_RAW=1` enables explicit plaintext CLI output after signed
-  caller verification and fresh user authentication. Leave it unset for routine
-  use.
-
-Report vulnerabilities according to [SECURITY.md](SECURITY.md).
+Approved commands and Loaders run with your macOS user's permissions. Review
+the executable and arguments before approval. Same-user processes can read an
+active state file. See the [threat model and sensitive configuration](SECURITY.md)
+for these boundaries, release safeguards, and vulnerability reporting.
 
 ## Documentation
 

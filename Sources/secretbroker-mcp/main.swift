@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import SecretBrokerCore
 
@@ -290,6 +291,11 @@ func handleTool(
   let label = args["client_label"] as? String
   let canonicalName =
     name.hasPrefix("kb_") ? "sb_" + String(name.dropFirst(3)) : name
+  if ["sb_exec", "sb_get_state_file", "sb_grant"].contains(canonicalName),
+    let ttl = args["ttl"], !(ttl is String)
+  {
+    return ("[INVALID_ARGS] ttl must be a duration string", true)
+  }
 
   switch canonicalName {
   case "sb_list_scopes":
@@ -389,7 +395,9 @@ func handleTool(
     req.browser = args["browser"] as? String
     req.profile = args["profile"] as? String
     req.clientLabel = label
-    guard let resp = daemonSend(req, label: label) else { return ("daemon unavailable", true) }
+    guard let resp = daemonSend(req, label: label, cancelled: cancelled) else {
+      return (cancelled() ? "request cancelled" : "daemon unavailable", true)
+    }
     guard resp.ok else { return (errText(resp), true) }
     return (
       jsonString([
@@ -406,7 +414,12 @@ func handleTool(
     req.ttl = args["ttl"] as? String
     req.account = args["account"] as? String
     req.clientLabel = label
-    if let mu = args["max_uses"] as? Int { req.maxUses = mu }
+    if let maxUses = args["max_uses"] {
+      guard let number = maxUses as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+        let count = maxUses as? Int, count > 0
+      else { return ("[INVALID_ARGS] max_uses must be a positive integer", true) }
+      req.maxUses = count
+    }
     guard let resp = daemonSend(req, label: label, cancelled: cancelled) else {
       return (cancelled() ? "request cancelled" : "daemon unavailable", true)
     }

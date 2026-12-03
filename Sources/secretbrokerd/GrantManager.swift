@@ -5,19 +5,19 @@ final class GrantManager {
   private var grants: [String: Grant] = [:]
   private let lock = NSLock()
 
-  func issue(
+  func prepare(
     scope: String, mode: String, credentialSetID: String,
     ttl: Int, maxUses: Int, issuedVia: String
   ) -> Grant {
-    let g = Grant(
+    Grant(
       grantID: "gr_" + shortID(), scope: scope, mode: mode,
       credentialSetID: credentialSetID,
       expiresAt: Date().addingTimeInterval(TimeInterval(ttl)),
       maxUses: maxUses, usesRemaining: maxUses, issuedVia: issuedVia)
-    lock.lock()
-    grants[g.grantID] = g
-    lock.unlock()
-    return g
+  }
+
+  func commit(_ grant: Grant) {
+    lock.withLock { grants[grant.grantID] = grant }
   }
 
   func revoke(id: String) {
@@ -58,7 +58,6 @@ final class GrantManager {
     lock.lock()
     defer { lock.unlock() }
     let now = Date()
-    grants = grants.filter { $0.value.expiresAt > now && $0.value.usesRemaining > 0 }
-    return grants.count
+    return grants.values.filter { $0.expiresAt > now && $0.usesRemaining > 0 }.count
   }
 }

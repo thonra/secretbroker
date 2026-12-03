@@ -19,8 +19,10 @@ final class DaemonController {
     if socketHasListener() {
       throw SBError(
         .policyForbidden,
-        "another secretbrokerd is already listening outside this app lifecycle")
+        "Another daemon is running. Quit the other SecretBroker app and reopen this one.")
     }
+    let teamID = Self.signingTeamID()
+    try BundledToolInstaller.installIfPackaged(teamID: teamID)
     let executable = try validatedExecutable()
     let log = try openLog()
     let child = Process()
@@ -31,9 +33,7 @@ final class DaemonController {
     child.standardError = log
     var environment = ProcessInfo.processInfo.environment
     environment["SECRETBROKER_APP_BOUND"] = "1"
-    if environment["SECRETBROKER_APPROVER_ID"] == nil,
-      let teamID = Self.signingTeamID()
-    {
+    if environment["SECRETBROKER_APPROVER_ID"] == nil, let teamID {
       environment["SECRETBROKER_APPROVER_ID"] = teamID
     }
     child.environment = environment
@@ -150,16 +150,20 @@ final class DaemonController {
     try FileManager.default.setAttributes(
       [.posixPermissions: 0o700], ofItemAtPath: Contract.supportDir)
     let path = "\(Contract.supportDir)/daemon.log"
-    if !FileManager.default.fileExists(atPath: path) {
-      guard
-        FileManager.default.createFile(
-          atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
-      else { throw SBError(.internal, "could not create daemon log") }
+    let flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+    let descriptor = open(path, flags, 0o600)
+    guard descriptor >= 0 else {
+      throw SBError(.internal, "Could not open the daemon log at \(path). Check its permissions.")
     }
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
-    let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-    try handle.seekToEnd()
-    return handle
+    var attributes = stat()
+    guard fstat(descriptor, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG,
+      attributes.st_uid == getuid(), attributes.st_nlink == 1, fchmod(descriptor, 0o600) == 0
+    else {
+      close(descriptor)
+      throw SBError(
+        .policyForbidden, "Unsafe daemon log at \(path). Move it aside and reopen the app.")
+    }
+    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
   }
 
   private func socketHasListener() -> Bool {

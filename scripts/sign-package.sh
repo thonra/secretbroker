@@ -13,15 +13,18 @@ sign_package() {
     fi
   fi
 
-  # SwiftPM links the app executable into the bundle. The daemon, CLI and MCP
-  # server ship as siblings in bin/ and retain their own signing identifiers.
-  codesign "${options[@]}" --identifier com.secretbroker.daemon "$bin_dir/secretbrokerd"
-  codesign "${options[@]}" --identifier com.secretbroker.mcp "$bin_dir/secretbroker-mcp"
-  codesign "${options[@]}" --identifier com.secretbroker.cli "$bin_dir/secretbroker"
+  local helpers="$app/Contents/Helpers" tool
+  # Seal nested executables first, then sign the outer App. The standalone
+  # distribution tools are byte-identical copies with the same code signatures.
+  codesign "${options[@]}" --identifier com.secretbroker.daemon "$helpers/secretbrokerd"
+  codesign "${options[@]}" --identifier com.secretbroker.mcp "$helpers/secretbroker-mcp"
+  codesign "${options[@]}" --identifier com.secretbroker.cli "$helpers/secretbroker"
   codesign "${options[@]}" --identifier com.secretbroker.app "$app"
 
   codesign --verify --deep --strict --all-architectures "$app"
-  codesign --verify --strict --all-architectures "$bin_dir/secretbrokerd"
-  codesign --verify --strict --all-architectures "$bin_dir/secretbroker-mcp"
-  codesign --verify --strict --all-architectures "$bin_dir/secretbroker"
+  for tool in secretbroker secretbrokerd secretbroker-mcp; do
+    codesign --verify --strict --all-architectures "$helpers/$tool"
+    cp "$helpers/$tool" "$bin_dir/$tool"
+    codesign --verify --strict --all-architectures "$bin_dir/$tool"
+  done
 }

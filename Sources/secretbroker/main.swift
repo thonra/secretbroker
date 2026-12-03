@@ -143,6 +143,10 @@ func printResponse(_ resp: RPCResponse, json: Bool) -> Int32 {
     print("token:    \(token)")
     if let g = resp.grant { print("expires:  \(iso(g.expiresAt))   uses: \(g.usesRemaining)") }
     print("example:  curl -H 'X-SecretBroker-Token: \(token)' \(ep)/")
+    if let g = resp.grant {
+      print("grant ID: \(g.grantID)")
+      print("release:  secretbroker release --grant \(g.grantID)")
+    }
   }
   if let m = resp.message { print(m) }
   return 0
@@ -299,6 +303,7 @@ func printUsage() {
              (bare curl gets automatic auth only from Cookie credentials; use grant for headers)
       state  --scope <s> [--format playwright|netscape|header] [--ttl <d>]   write material file, print path
       grant  --scope <s> [--ttl <d>] [--max-uses N]        mint a proxy endpoint + token (mode A)
+      release --grant <id>                                revoke one grant by ID
       git    --scope <host> [--account <n>] -- <git args>  run git with a secret via GIT_ASKPASS
              (exec/state/grant/get/git all take --account <name> to pick among same-domain credentials)
       get    --scope <s> --raw                             print plaintext (gated; disabled by default)
@@ -586,6 +591,11 @@ case "rm":
   sendAndPrint(req, json: json, label: nil)
 
 case "release":
+  if argv == ["--help"] || argv == ["-h"] {
+    print("secretbroker release --grant <id> [--json]")
+    print("Use the grant ID shown by grant or the grant.grantID field in JSON output.")
+    exit(0)
+  }
   let json = popBool("--json", &argv)
   guard let gid = popValue("--grant", &argv) else { die("--grant <id> required") }
   var req = RPCRequest(op: "release")

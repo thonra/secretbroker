@@ -41,8 +41,10 @@ enum ExternalLoaderForm {
       extensionName: nil, sample: ""),
   ]
 
-  static func run(initial: ExternalLoaderFormResult? = nil) -> ExternalLoaderFormResult? {
-    NSApp.activate(ignoringOtherApps: true)
+  @MainActor
+  static func run(
+    on parent: NSWindow, initial: ExternalLoaderFormResult? = nil, editing: Bool = false
+  ) async -> ExternalLoaderFormResult? {
     let name = field("For example, Company Vault Loader")
     let preset = NSPopUpButton()
     preset.addItems(withTitles: presets.map(\.name))
@@ -101,17 +103,17 @@ enum ExternalLoaderForm {
     grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
 
     let alert = NSAlert()
-    alert.messageText = initial == nil ? "Add Reusable Loader" : "Edit Reusable Loader"
+    alert.messageText = editing ? "Edit Reusable Loader" : "Add Reusable Loader"
     alert.informativeText =
       "A Loader is approved user code shared by External Secrets. It runs as your macOS user. "
       + "Secret-specific provider, reference, and configuration arrive through environment variables."
     alert.icon = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)
     alert.accessoryView = grid
-    alert.addButton(withTitle: initial == nil ? "Review & Add" : "Review & Save")
+    alert.addButton(withTitle: editing ? "Review & Save" : "Review & Add")
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = name
     _ = coordinator
-    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    guard await UI.sheet(alert, on: parent) == .alertFirstButtonReturn else { return nil }
     return ExternalLoaderFormResult(
       name: trimmed(name.stringValue), preset: preset.titleOfSelectedItem ?? "Custom",
       command: trimmed(command.stringValue), managedCode: code.string,
