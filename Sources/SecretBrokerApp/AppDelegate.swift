@@ -26,7 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       try daemon.start()
       daemonStarted = true
     } catch {
-      UI.info("Could not start the SecretBroker daemon: \(error.localizedDescription)")
+      let reason = (error as? SBError)?.message ?? error.localizedDescription
+      let message = "Could not start SecretBroker. \(reason)"
+      NSLog("%@", message)
+      DispatchQueue.main.async { UI.info(message) }
     }
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     if let icon = NSImage(systemSymbolName: "key.fill", accessibilityDescription: "SecretBroker") {
@@ -74,6 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       .withSymbolConfiguration(dot)
     menu.addItem(.separator())
     add(menu, "Open Credential Manager", #selector(openManager), key: "o", symbol: "macwindow")
+    if Bundle.main.bundleIdentifier == "com.secretbroker.app", connected {
+      add(menu, "Copy CLI Path", #selector(copyCLIPath), key: "", symbol: "doc.on.doc")
+      add(menu, "Copy MCP Server Path", #selector(copyMCPPath), key: "", symbol: "doc.on.doc")
+    }
     menu.addItem(.separator())
     if panicInProgress {
       menu.addItem(withTitle: "Revoking all grants…", action: nil, keyEquivalent: "")
@@ -106,6 +113,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let manager = manager ?? ManagerWindowController(client: client)
     self.manager = manager
     manager.show()
+  }
+
+  @objc private func copyCLIPath() {
+    copyPath(Contract.installedCLIPath)
+  }
+
+  @objc private func copyMCPPath() {
+    copyPath("\(Contract.supportDir)/bin/secretbroker-mcp")
+  }
+
+  private func copyPath(_ path: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(path, forType: .string)
   }
 
   @objc private func runPanic() {

@@ -19,14 +19,16 @@ make_zip() {
 }
 
 check_layout() {
-  local root="$1" file archs entries plist expected
-  local app="$root/SecretBroker.app"
-  for entries in "$root" "$root/bin" "$app" "$app/Contents" "$app/Contents/MacOS"; do
+  local root="$1" file archs entries plist expected tool
+  local app="$root/SecretBroker.app" helpers="$root/SecretBroker.app/Contents/Helpers"
+  for entries in "$root" "$root/bin" "$app" "$app/Contents" "$app/Contents/MacOS" "$helpers"; do
     [[ -d "$entries" && ! -L "$entries" ]] || die "Expected directory: $entries"
   done
   [[ "$(LC_ALL=C ls -A "$root")" == $'SecretBroker.app\nbin' ]] || die "Unexpected release contents."
   [[ "$(LC_ALL=C ls -A "$root/bin")" == $'secretbroker\nsecretbroker-mcp\nsecretbrokerd' ]] ||
     die "Unexpected standalone tools."
+  [[ "$(LC_ALL=C ls -A "$helpers")" == $'secretbroker\nsecretbroker-mcp\nsecretbrokerd' ]] ||
+    die "Unexpected bundled tools."
   [[ "$(LC_ALL=C ls -A "$app/Contents/MacOS")" == "SecretBroker" ]] || die "Unexpected app executables."
 
   plist="$app/Contents/Info.plist"
@@ -40,10 +42,13 @@ check_layout() {
   [[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" =~ ^[1-9][0-9]*$ ]] ||
     die "Invalid app build number."
 
-  for file in "$app/Contents/MacOS/SecretBroker" "$root"/bin/*; do
+  for file in "$app/Contents/MacOS/SecretBroker" "$root"/bin/* "$helpers"/*; do
     [[ -f "$file" && -x "$file" && ! -L "$file" ]] || die "Invalid executable: $file"
     archs="$(lipo -archs "$file" | tr ' ' '\n' | LC_ALL=C sort)"
     [[ "$archs" == $'arm64\nx86_64' ]] || die "Expected arm64 and x86_64 in $file."
+  done
+  for tool in secretbroker secretbrokerd secretbroker-mcp; do
+    cmp -s "$helpers/$tool" "$root/bin/$tool" || die "Bundled and standalone $tool do not match."
   done
 }
 

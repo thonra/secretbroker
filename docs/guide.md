@@ -2,21 +2,43 @@
 
 This guide covers local installation, credential setup, approval policies, auditing, troubleshooting, and removal. Read [SECURITY.md](../SECURITY.md) before using real credentials.
 
-Build SecretBroker from source on the Mac where you plan to use it. Verify the repository origin and commit before building or installing the app.
-
 ## Requirements
 
 - macOS 13 or later
-- Xcode or matching Command Line Tools with Swift 6
 - a supported Chromium browser for cookie import
-- a Developer ID Application certificate for an installed release build
 - an MCP-capable AI agent host, such as Codex or Claude Code, only for MCP integration
 
 SecretBroker uses only system frameworks, SQLite, and CommonCrypto.
 
+## Install the release app
+
+1. Download the macOS ZIP and its `.sha256` file from
+   [GitHub Releases](https://github.com/thonra/secretbroker/releases).
+2. Verify the ZIP with `shasum -a 256 -c SecretBroker-0.1.1-macOS.zip.sha256`.
+   Unzip it and drag `SecretBroker.app` to **Applications** or `~/Applications`.
+3. Open `SecretBroker.app`. It verifies its bundled tools, installs the CLI,
+   daemon and MCP server in `~/Library/Application Support/SecretBroker/bin`,
+   and starts the daemon. The menu-bar key icon opens the credential manager.
+
+Choose **Copy CLI Path** or **Copy MCP Server Path** from the menu bar. Use the
+full quoted path in a shell. The app installs without administrator privileges
+in your account and leaves PATH, login items, and MCP host configuration alone.
+
+```bash
+"$HOME/Library/Application Support/SecretBroker/bin/secretbroker" status
+```
+
+For v0.1.0 upgrades, quit SecretBroker and place the new app at the existing app
+path. First launch replaces the previous signed tools as a set, so existing CLI
+links and MCP registrations keep their paths. The installer leaves the vault and
+configuration in place. For a pre-rename KeyBroker vault, follow
+[the migration instructions](#migrating-from-keybroker) separately. If an
+unrelated item occupies a tool path, move it aside and reopen SecretBroker.
+
 ## Build and install from source
 
-Build the release binaries:
+Verify the repository origin and commit before building. Source builds require
+Xcode or matching Command Line Tools with Swift 6. Build the release binaries:
 
 ```bash
 swift build -c release
@@ -51,7 +73,7 @@ Maintainers can create signed, notarized distribution artifacts with:
 xcrun notarytool store-credentials secretbroker-notary
 SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
 SECRETBROKER_NOTARY_PROFILE=secretbroker-notary \
-./release.sh 0.1.0
+./release.sh 0.1.1
 ```
 
 The release script verifies signatures and emits a ZIP archive with a SHA-256 checksum under `dist/`.

@@ -2,7 +2,9 @@
 
 ## Project status
 
-SecretBroker has not received an independent security audit. Build the macOS app from source, and do not rely on it as the only control protecting production, financial, administrative, or recovery credentials.
+SecretBroker has not received an independent security audit. Use a verified app
+and keep independent controls protecting production, financial, administrative,
+and recovery credentials.
 
 The expected external review scope and evidence are documented in [docs/security-review.md](docs/security-review.md).
 
@@ -12,7 +14,10 @@ Verify the repository origin and commit before building SecretBroker. The local
 packaging script uses an ad-hoc signature by default, which does not establish
 publisher identity. Treat third-party binaries as untrusted unless you can
 independently verify their Developer ID signature, Apple notarization, and
-published checksum.
+published checksum. On first launch, a packaged app checks that its embedded
+tools have the expected signing identifiers and share its Developer ID team.
+It verifies the staged copies before publishing the tool directory and refuses
+to replace unrelated files.
 
 ## Reporting a vulnerability
 

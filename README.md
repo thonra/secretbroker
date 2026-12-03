@@ -10,7 +10,7 @@ to the service.
 > SecretBroker handles high-value secrets and has yet to receive an independent security audit. Read [SECURITY.md](SECURITY.md) before using real accounts.
 
 > [!IMPORTANT]
-> Build the macOS app from source. Before building or installing it, verify the repository origin and the commit you checked out. Treat third-party binaries as untrusted unless you can verify their publisher identity, notarization, and checksum.
+> Download the signed app from this repository's GitHub Releases, or verify the repository origin and commit before building from source.
 
 ## Features
 
@@ -29,18 +29,32 @@ to the service.
 ## Requirements
 
 - macOS 13 or later
-- Xcode or matching Command Line Tools with Swift 6 support
 - Chrome or another supported Chromium browser for cookie import
-- A Developer ID Application certificate for an installed release build
 - An MCP-capable AI agent host, such as Codex or Claude Code, only if you want to use the MCP integration
 
 SecretBroker has no third-party package dependencies. It uses macOS frameworks, SQLite, and CommonCrypto.
 
 ## Installation
 
-Production peer authentication requires every SecretBroker component to share one
-Developer ID Application signing identity. Clone the repository and run the
-installer with that identity:
+Download the macOS ZIP from [GitHub Releases](https://github.com/thonra/secretbroker/releases).
+Verify its checksum, unzip it, and drag `SecretBroker.app` into **Applications**
+or `~/Applications`. Open the app to install its bundled tools and start the
+daemon. Use the key icon in the menu bar to open the credential manager or copy
+the CLI and MCP server paths.
+
+```bash
+"$HOME/Library/Application Support/SecretBroker/bin/secretbroker" status
+```
+
+To upgrade from v0.1.0, quit the old app and replace it in the same location.
+On first open, the new app updates the tools at their existing paths. See the
+[installation guide](docs/guide.md#install-the-release-app) for verification
+and upgrade details, and [MCP setup](#ai-agent-and-mcp-setup) to connect an agent.
+
+### Build from source
+
+The source installer requires Swift 6 and a Developer ID Application signing
+identity shared by every component.
 
 ```bash
 git clone https://github.com/thonra/secretbroker.git
@@ -74,9 +88,8 @@ variables, `kb_*` MCP tool calls, `X-KeyBroker-Token`, and signed
 should use `SECRETBROKER_*`, `sb_*`, `X-SecretBroker-Token`, and
 `com.secretbroker.*`.
 
-Release builds compile out every `SECRETBROKER_DEV_*` bypass. If you do not have a
-Developer ID Application certificate, limit unsigned debug builds to isolated
-tests with synthetic credentials:
+Release builds compile out every `SECRETBROKER_DEV_*` bypass. Limit unsigned
+debug builds to isolated tests with synthetic credentials:
 
 ```bash
 swift build

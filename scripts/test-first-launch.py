@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Launch a release-shaped debug App with an isolated synthetic vault."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = {
+    "secretbroker": "com.secretbroker.cli",
+    "secretbrokerd": "com.secretbroker.daemon",
+    "secretbroker-mcp": "com.secretbroker.mcp",
+}
+
+
+class FirstLaunchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory(prefix="sb-package.", dir="/private/tmp")
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name)
+        products = root / "products"
+        products.mkdir()
+        subprocess.run(["swift", "build"], cwd=ROOT, check=True)
+        build = Path(subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=ROOT, text=True).strip())
+        for binary in ["SecretBrokerApp", *TOOLS]:
+            shutil.copy2(build / binary, products / binary)
+        cls.old_tool_fixture = build / "secretbroker-check"
+        cls.bundle = root / "SecretBroker.app"
+        subprocess.run([ROOT / "package-app.sh", "-", "0.1.1", products, cls.bundle], check=True)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="sb-install.", dir="/private/tmp")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.support = self.root / "Library" / "Application Support" / "SecretBroker"
+        self.bin = self.support / "bin"
+        self.app = self.root / "Applications" / "SecretBroker.app"
+        self.app.parent.mkdir()
+        subprocess.run(["ditto", self.bundle, self.app], check=True)
+        self.env = {
+            "PATH": "/usr/bin:/bin",
+            "SECRETBROKER_HOME": str(self.support),
+            "SECRETBROKER_SOCK": str(self.root / "broker.sock"),
+            "SECRETBROKER_DEV_ALLOW_UNSIGNED": "1",
+            "SECRETBROKER_DEV_FILEKEY": "1",
+        }
+
+    def launch(self):
+        output = (self.root / "app.log").open("ab")
+        self.addCleanup(output.close)
+        app = subprocess.Popen([self.app / "Contents/MacOS/SecretBroker"], env=self.env, stderr=output)
+        self.addCleanup(self.stop, app)
+        return app
+
+    def wait_until(self, predicate):
+        for _ in range(100):
+            if predicate():
+                return
+            time.sleep(0.1)
+        self.fail((self.root / "app.log").read_text())
+
+    def healthy(self):
+        cli = self.bin / "secretbroker"
+        if not cli.is_file():
+            return False
+        status = subprocess.run([cli, "status"], env=self.env, capture_output=True)
+        return status.returncode == 0 and b"secretbrokerd/0.1" in status.stdout
+
+    def stop(self, app):
+        if app.poll() is None:
+            app.terminate()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+                app.wait(timeout=5)
+        self.wait_until(lambda: not Path(self.env["SECRETBROKER_SOCK"]).exists())
+
+    def assert_matching_tools(self):
+        self.assertEqual({path.name for path in self.bin.iterdir()}, set(TOOLS))
+        for name in TOOLS:
+            self.assertTrue(os.access(self.bin / name, os.X_OK))
+            self.assertEqual((self.bin / name).read_bytes(), (self.app / "Contents/Helpers" / name).read_bytes())
+
+    def test_first_launch_and_idempotent_restart(self):
+        app = self.launch()
+        self.wait_until(self.healthy)
+        self.assert_matching_tools()
+        inode = self.bin.stat().st_ino
+        self.stop(app)
+        self.launch()
+        self.wait_until(self.healthy)
+        self.assertEqual(self.bin.stat().st_ino, inode)
+        self.assert_matching_tools()
+
+    def test_existing_install_upgrades_at_the_same_paths(self):
+        first_app = self.launch()
+        self.wait_until(self.healthy)
+        subprocess.run([
+            self.bin / "secretbroker", "add", "--name", "upgrade fixture", "--scope", "example.invalid",
+        ], env=self.env, input=b"synthetic-upgrade-token\n", capture_output=True, check=True)
+        self.stop(first_app)
+        vault = self.support / "vault.enc"
+        vault_before = vault.read_bytes()
+        old_bin = os.environ.get("SECRETBROKER_TEST_OLD_BIN")
+        for name, identifier in TOOLS.items():
+            target = self.bin / name
+            target.unlink()
+            if old_bin:
+                shutil.copy2(Path(old_bin) / name, target)
+            else:
+                shutil.copy2(self.old_tool_fixture, target)
+                subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", identifier, target], check=True)
+        config = self.support / "user-config"
+        config.write_text("user configuration")
+        old_inode = self.bin.stat().st_ino
+        self.launch()
+        self.wait_until(self.healthy)
+        self.assertNotEqual(self.bin.stat().st_ino, old_inode)
+        self.assertEqual(config.read_text(), "user configuration")
+        self.assertEqual(vault.read_bytes(), vault_before)
+        credentials = subprocess.check_output([self.bin / "secretbroker", "list"], env=self.env)
+        self.assertIn(b"upgrade fixture", credentials)
+        self.assert_matching_tools()
+
+    def test_refuses_to_replace_an_unrelated_command(self):
+        self.bin.mkdir(mode=0o700, parents=True)
+        existing = self.bin / "secretbroker"
+        existing.write_text("unrelated local command")
+        existing.chmod(0o700)
+        self.launch()
+        self.wait_until(lambda: "Refusing to replace" in (self.root / "app.log").read_text())
+        self.assertEqual(existing.read_text(), "unrelated local command")
+        self.assertFalse((self.bin / "secretbrokerd").exists())
+
+    def test_refuses_a_symlinked_tool_directory(self):
+        self.support.mkdir(mode=0o700, parents=True)
+        unrelated = self.root / "other-tools"
+        unrelated.mkdir()
+        self.bin.symlink_to(unrelated)
+        self.launch()
+        self.wait_until(lambda: "Unsafe tool installation directory" in (self.root / "app.log").read_text())
+        self.assertTrue(self.bin.is_symlink())
+        self.assertEqual(list(unrelated.iterdir()), [])
+
+    def test_refuses_a_bundled_tool_signed_with_another_identifier(self):
+        helper = self.app / "Contents/Helpers/secretbroker-mcp"
+        subprocess.run([
+            "codesign", "--force", "--sign", "-", "--identifier", "com.fixture.tool", helper,
+        ], check=True)
+        subprocess.run([
+            "codesign", "--force", "--sign", "-", "--identifier", "com.secretbroker.app", self.app,
+        ], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", self.app], check=True)
+        self.launch()
+        self.wait_until(lambda: "Could not verify bundled secretbroker-mcp" in (self.root / "app.log").read_text())
+        self.assertFalse(self.support.exists())
+
+    def test_refuses_a_symlinked_daemon_log(self):
+        self.support.mkdir(mode=0o700, parents=True)
+        unrelated = self.root / "unrelated-log"
+        unrelated.write_text("local file")
+        unrelated.chmod(0o644)
+        (self.support / "daemon.log").symlink_to(unrelated)
+        self.launch()
+        self.wait_until(lambda: "Could not open the daemon log" in (self.root / "app.log").read_text())
+        self.assertEqual(unrelated.read_text(), "local file")
+        self.assertEqual(unrelated.stat().st_mode & 0o777, 0o644)
+
+
+if __name__ == "__main__":
+    unittest.main()
