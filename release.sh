@@ -127,7 +127,7 @@ verify_developer_id() {
     options+=(--check-notarization)
     requirement="$requirement and notarized"
   fi
-  codesign "${options[@]}" -R "$requirement" "$file"
+  codesign "${options[@]}" -R="$requirement" "$file"
   for arch in arm64 x86_64; do
     details="$(codesign --display --arch "$arch" --verbose=4 "$file" 2>&1)"
     grep -Eq 'flags=0x[[:xdigit:]]+\([^)]*runtime' <<<"$details" ||
