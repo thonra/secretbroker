@@ -22,6 +22,29 @@ enum UI {
     return label
   }
 
+  static func formWindow(title: String, width: CGFloat) -> NSWindow {
+    let window = FormWindow(
+      contentRect: NSRect(x: 0, y: 0, width: width, height: 1),
+      styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+    window.title = title
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.isReleasedWhenClosed = false
+    return window
+  }
+
+  static func sizeFormFields(_ fields: [NSTextField]) {
+    for field in fields {
+      field.controlSize = .regular
+      // Keep a single visible line without AppKit rewriting newlines in pasted values.
+      field.cell?.wraps = false
+      field.cell?.isScrollable = true
+    }
+    // Use the tallest native single-line control across the fonts and cell types in this form.
+    let height = fields.map(\.intrinsicContentSize.height).max() ?? 0
+    for field in fields { field.heightAnchor.constraint(equalToConstant: height).isActive = true }
+  }
+
   static func symbol(_ name: String, size: CGFloat, color: NSColor) -> NSImageView {
     let view = NSImageView()
     view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
@@ -144,6 +167,31 @@ enum UI {
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: destructive).hasDestructiveAction = true
     return await sheet(alert, on: window) == .alertSecondButtonReturn
+  }
+}
+
+private final class FormWindow: NSWindow {
+  override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+    guard super.makeFirstResponder(responder) else { return false }
+    if let editor = responder as? NSTextView, !editor.isFieldEditor,
+      let textArea = editor.enclosingScrollView
+    {
+      textArea.scrollToVisible(textArea.bounds.insetBy(dx: -4, dy: -4))
+    } else if let control = responder as? NSControl {
+      control.scrollToVisible(control.bounds.insetBy(dx: -4, dy: -4))
+    }
+    return true
+  }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if super.performKeyEquivalent(with: event) { return true }
+    // The menu-bar app has no Edit menu to dispatch the Paste shortcut.
+    guard event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+      event.charactersIgnoringModifiers?.lowercased() == "v",
+      let editor = firstResponder as? NSTextView, editor.isEditable
+    else { return false }
+    editor.paste(self)
+    return true
   }
 }
 

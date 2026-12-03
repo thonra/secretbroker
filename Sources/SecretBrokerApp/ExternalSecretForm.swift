@@ -60,12 +60,15 @@ enum ExternalSecretForm {
     parse.isEnabled = false
     let interval = field("Optional, for example 15m")
     let stale = field("Optional, for example 5m; default is 0")
+    UI.sizeFormFields(
+      [name, scopes, env, header, provider, reference, config, parse, interval, stale])
     let start = NSButton(checkboxWithTitle: "Load when the app starts", target: nil, action: nil)
     let demand = NSButton(
       checkboxWithTitle: "Load when first requested", target: nil, action: nil)
     start.state = .on
     demand.state = .on
     let coordinator = ParseCoordinator(popup: parseMode, command: parse)
+    defer { withExtendedLifetime(coordinator) {} }
     parseMode.target = coordinator
     parseMode.action = #selector(ParseCoordinator.changed)
 
@@ -110,34 +113,21 @@ enum ExternalSecretForm {
     grid.rowSpacing = 8
     grid.columnSpacing = 10
     grid.column(at: 0).xPlacement = .trailing
-    grid.layoutSubtreeIfNeeded()
-    grid.frame = NSRect(origin: .zero, size: grid.fittingSize)
-    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 610, height: 460))
-    scroll.hasVerticalScroller = true
-    scroll.borderType = .noBorder
-    scroll.documentView = grid
-
-    let alert = NSAlert()
-    alert.messageText = editing ? "Edit External Secret" : "Connect an External Secret"
-    alert.informativeText =
+    var guide =
       "Choose an approved reusable Loader. Provider, reference, and configuration are passed "
       + "to it only while loading. Loaded plaintext stays in daemon memory."
     if needsLoader, !loaders.isEmpty {
-      alert.informativeText += " The previous Loader revision changed. Choose a Loader to review."
+      guide += " The previous Loader revision changed. Choose a Loader to review."
     }
-    alert.icon = NSImage(systemSymbolName: "externaldrive.badge.key", accessibilityDescription: nil)
-    alert.accessoryView = scroll
-    alert.addButton(withTitle: editing ? "Review & Save" : "Review & Connect")
-    alert.addButton(withTitle: "Test Connection")
-    alert.addButton(withTitle: "Cancel")
-    alert.buttons[0].isEnabled = !loaders.isEmpty
-    alert.buttons[1].isEnabled = !loaders.isEmpty
-    alert.buttons[2].keyEquivalent = "\u{1b}"
-    alert.window.initialFirstResponder = name
     var response: NSApplication.ModalResponse
     var selectedIndex: Int
     repeat {
-      response = await UI.sheet(alert, on: parent)
+      response = await FormSheet.run(
+        on: parent, title: editing ? "Edit External Secret" : "Connect an External Secret",
+        message: guide, grid: grid, initial: name,
+        actions: .init(
+          primary: editing ? "Review & Save" : "Review & Connect", secondary: "Test Connection",
+          enabled: !loaders.isEmpty))
       guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
         return .cancel
       }
@@ -146,7 +136,6 @@ enum ExternalSecretForm {
         await UI.info("Choose an approved Loader first.", on: parent)
       }
     } while !loaders.indices.contains(selectedIndex)
-    _ = coordinator
     let selectedLoader = loaders[selectedIndex]
     let result = ExternalSecretFormResult(
       name: trimmed(name.stringValue), scopes: splitList(scopes.stringValue),
