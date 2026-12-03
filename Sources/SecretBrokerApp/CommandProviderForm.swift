@@ -19,8 +19,10 @@ enum CommandProviderFormAction {
 }
 
 enum CommandProviderForm {
-  static func run(initial: CommandProviderFormResult? = nil) -> CommandProviderFormAction {
-    NSApp.activate(ignoringOtherApps: true)
+  @MainActor
+  static func run(on parent: NSWindow, initial: CommandProviderFormResult? = nil) async
+    -> CommandProviderFormAction
+  {
     let name = NSTextField()
     name.placeholderString = "For example, github-cli"
     let scopes = NSTextField()
@@ -104,7 +106,7 @@ enum CommandProviderForm {
     alert.addButton(withTitle: "Cancel")
     alert.buttons[2].keyEquivalent = "\u{1b}"
     alert.window.initialFirstResponder = name
-    let response = alert.runModal()
+    let response = await UI.sheet(alert, on: parent)
     guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
       return .cancel
     }

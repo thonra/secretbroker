@@ -15,7 +15,7 @@ mkdir -p "$SECRETBROKER_HOME" "$TMP/app"
 
 "$BIN/secretbrokerd" >"$TMP/daemon.log" 2>&1 & DPID=$!
 cleanup() {
-  kill "${APPROVER_PID:-}" "$DPID" 2>/dev/null || true
+  kill "${SLOW_PID:-}" "${APPROVER_PID:-}" "$DPID" 2>/dev/null || true
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -152,11 +152,10 @@ echo "$LOADER_RESPONSE" | grep -q '"ok":true'
 LOADER_ID=$(echo "$LOADER_RESPONSE" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["externalLoader"]["id"])')
 LOADER_REVISION=$(echo "$LOADER_RESPONSE" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["externalLoader"]["revision"])')
 
-# Loader management follows its own capability contract. Switch to the full
-# App profile before configuring and acquiring an External Secret.
+# External Secret approval needs the two External capabilities.
 kill "$APPROVER_PID"
 wait "$APPROVER_PID" 2>/dev/null || true
-unset SECRETBROKER_TEST_APPROVER_CAPABILITIES
+export SECRETBROKER_TEST_APPROVER_CAPABILITIES="external-secret-v1,external-loader-library-v1"
 python3 scripts/mock-approver.py approve once 2>>"$TMP/approver.log" & APPROVER_PID=$!
 pause 0.5
 
@@ -217,14 +216,72 @@ request["op"] = "update_external"
 request["credentialSetID"] = sys.argv[2]
 request["expectedRevision"] = sys.argv[3]
 request["externalSource"]["provider"] = "Updated synthetic file service"
+request["externalSource"]["refresh"]["loadOnStart"] = True
 print(json.dumps(request))
 PY
-UPDATE_RESPONSE=$("$TMP/app/SecretBrokerApp" "$SECRETBROKER_SOCK" "$TMP/update.json")
-echo "$UPDATE_RESPONSE" | grep -q '"ok":true'
+kill "$APPROVER_PID"
+wait "$APPROVER_PID" 2>/dev/null || true
+/usr/bin/python3 - "$SECRETBROKER_SOCK" "$TMP/app/SecretBrokerApp" "$TMP/update.json" <<'PY'
+import json
+import select
+import socket
+import subprocess
+import sys
+import time
+
+path, app, draft = sys.argv[1:]
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock.settimeout(10)
+    sock.connect(path)
+    with sock.makefile("rwb", buffering=0) as stream:
+        def send(**value):
+            stream.write(json.dumps(value).encode() + b"\n")
+
+        send(op="hello_approver", contract="0.1", capabilities=[
+            "external-secret-v1", "external-loader-library-v1",
+        ])
+        assert json.loads(stream.readline())["op"] == "hello_ok"
+        with subprocess.Popen([app, path, draft], stdout=subprocess.PIPE) as first:
+            prompt = json.loads(stream.readline())
+            assert prompt["kind"] == "external-update", prompt
+            with subprocess.Popen([app, path, draft], stdout=subprocess.PIPE) as second:
+                try:
+                    # Leave both drafts in flight while the first approval owns the panel.
+                    time.sleep(0.25)
+                    assert not select.select([sock], [], [], 0)[0]
+                    send(op="approval_decision", id=prompt["id"], approved=True, grantScope="once")
+                    assert json.loads(first.communicate(timeout=5)[0])["ok"]
+                    assert not select.select([sock], [], [], 0.5)[0], "stale draft opened a panel"
+                    stale = json.loads(second.communicate(timeout=5)[0])
+                    assert stale["error"]["code"] == "POLICY_FORBIDDEN", stale
+                    assert "reload it before saving" in stale["error"]["message"], stale
+                finally:
+                    if first.poll() is None:
+                        first.terminate()
+                    if second.poll() is None:
+                        second.terminate()
+PY
+python3 scripts/mock-approver.py approve once 2>>"$TMP/approver.log" & APPROVER_PID=$!
+pause 0.5
 UPDATED_RESULT=$("$BIN/secretbroker" exec --scope external.example -- printenv SECRETBROKER_TOKEN)
 [ "$UPDATED_RESULT" = "external-secret-updated" ]
-grep -q 'request kind=external-update' "$TMP/approver.log"
-echo "PASS: approved update cleared the old revision and loaded the new remote value"
+echo "PASS: concurrent edits rejected the stale draft before prompting; the saved revision loaded"
+
+"$BIN/secretbroker" grant --scope external.example --json >/dev/null
+UPDATE_PROMPTS=$(grep -c 'request kind=external-update' "$TMP/approver.log" || true)
+STALE_UPDATE_RESPONSE=$("$TMP/app/SecretBrokerApp" "$SECRETBROKER_SOCK" "$TMP/update.json")
+echo "$STALE_UPDATE_RESPONSE" | grep -q 'changed; reload it before saving'
+[ "$(grep -c 'request kind=external-update' "$TMP/approver.log" || true)" -eq "$UPDATE_PROMPTS" ]
+"$BIN/secretbroker" list --json | /usr/bin/python3 -c '
+import json,sys
+item = next(c for c in json.load(sys.stdin)["credentials"] if c["name"] == "external-test")
+assert item["externalRuntime"]["state"] == "ready"
+'
+"$BIN/secretbroker" status --json | /usr/bin/python3 -c '
+import json,sys
+assert json.load(sys.stdin)["status"]["activeGrants"] == 1
+'
+echo "PASS: stale edit left the current cache and grant intact"
 
 REMOTE_TWO="$TMP/remote-secret-two.json"
 printf '%s\n' '{"token":"shared-second-one"}' >"$REMOTE_TWO"
@@ -280,7 +337,18 @@ if [ "$SECRETBROKER_EXTERNAL_OPERATION" = authenticate ]; then
   : >"$SECRETBROKER_EXTERNAL_REFERENCE.auth"
   exit 0
 fi
+case "$SECRETBROKER_EXTERNAL_REFERENCE" in
+  *.slow-load)
+    if [ -f "$SECRETBROKER_EXTERNAL_REFERENCE.delay" ]; then
+      : >"$SECRETBROKER_EXTERNAL_REFERENCE.started"
+      sleep 15
+    fi
+    cat "$SECRETBROKER_EXTERNAL_REFERENCE"
+    exit 0
+    ;;
+esac
 test -f "$SECRETBROKER_EXTERNAL_REFERENCE.auth" || exit 20
+case "$SECRETBROKER_EXTERNAL_REFERENCE" in *.always-auth) exit 20 ;; esac
 cat "$SECRETBROKER_EXTERNAL_REFERENCE"
 '''
 print(json.dumps({
@@ -327,6 +395,62 @@ AUTH_RESULT=$("$BIN/secretbroker" exec --scope auth.external.example -- printenv
 [ "$AUTH_RESULT" = "external-authenticated" ]
 grep -q 'provider launch id=xl_' "$TMP/approver.log"
 echo "PASS: exit 20 opened the signed Terminal helper path and retried non-interactively"
+
+/usr/bin/python3 - "$TMP/add-auth.json" >"$TMP/add-auth-retry.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    request = json.load(stream)
+request["name"] = "external-auth-retry"
+request["scopes"] = ["auth-retry.external.example"]
+request["externalSource"]["reference"] += ".always-auth"
+print(json.dumps(request))
+PY
+AUTH_RETRY_ADD=$("$TMP/app/SecretBrokerApp" "$SECRETBROKER_SOCK" "$TMP/add-auth-retry.json")
+echo "$AUTH_RETRY_ADD" | grep -q '"ok":true'
+AUTH_LAUNCHES=$(grep -c 'provider launch id=xl_' "$TMP/approver.log")
+set +e
+AUTH_RETRY_OUTPUT=$("$BIN/secretbroker" exec --scope auth-retry.external.example -- true 2>&1)
+AUTH_RETRY_STATUS=$?
+set -e
+[ "$AUTH_RETRY_STATUS" -eq 13 ]
+echo "$AUTH_RETRY_OUTPUT" | grep -q 'still requires authentication after Terminal sign-in'
+[ "$(grep -c 'provider launch id=xl_' "$TMP/approver.log")" -eq "$((AUTH_LAUNCHES + 1))" ]
+echo "PASS: continued authentication requirement failed after one Terminal launch"
+
+SLOW_REMOTE="$TMP/remote.slow-load"
+printf '%s\n' '{"token":"fresh-external-value"}' >"$SLOW_REMOTE"
+touch "$SLOW_REMOTE.delay"
+/usr/bin/python3 - "$TMP/add-auth.json" "$SLOW_REMOTE" >"$TMP/add-slow.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    request = json.load(stream)
+request["name"] = "external-slow"
+request["scopes"] = ["slow.external.example"]
+request["externalSource"]["reference"] = sys.argv[2]
+print(json.dumps(request))
+PY
+SLOW_ADD=$("$TMP/app/SecretBrokerApp" "$SECRETBROKER_SOCK" "$TMP/add-slow.json")
+echo "$SLOW_ADD" | grep -q '"ok":true'
+"$BIN/secretbroker" exec --scope slow.external.example -- true >"$TMP/slow.out" 2>"$TMP/slow.err" &
+SLOW_PID=$!
+for _ in $(seq 1 40); do
+  [ -f "$SLOW_REMOTE.started" ] && break
+  pause 0.1
+done
+[ -f "$SLOW_REMOTE.started" ]
+"$BIN/secretbroker" panic --json | /usr/bin/python3 -c '
+import json,sys
+assert json.load(sys.stdin)["panic"]["cancelledAcquisitions"] == 1
+'
+rm "$SLOW_REMOTE.delay"
+set +e
+wait "$SLOW_PID"
+SLOW_STATUS=$?
+set -e
+unset SLOW_PID
+[ "$SLOW_STATUS" -eq 10 ]
+[ "$("$BIN/secretbroker" exec --scope slow.external.example -- printenv SECRETBROKER_TOKEN)" = "fresh-external-value" ]
+echo "PASS: panic cancelled the in-flight load, and a fresh request completed independently"
 
 DIRECT_LOADER="$TMP/direct-loader.sh"
 printf '%s\n' '#!/bin/bash' 'printf direct-loader-value' >"$DIRECT_LOADER"

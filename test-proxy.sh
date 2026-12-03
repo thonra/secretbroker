@@ -8,16 +8,23 @@ export SECRETBROKER_HOME="/tmp/sbpx-$$" SECRETBROKER_SOCK="/tmp/sbpx-$$.sock"
 export SECRETBROKER_DEV_FILEKEY=1 SECRETBROKER_DEV_APPROVE=1
 export SECRETBROKER_DEV_ALLOW_UNSIGNED=1
 BIN="${BIN:-.build/debug}"
+HELP=$("$BIN/secretbroker" --help)
+grep -Eq '^[[:space:]]+release --grant <id>[[:space:]]+revoke one grant' <<<"$HELP"
+RELEASE_HELP=$("$BIN/secretbroker" release --help)
+grep -Fxq 'secretbroker release --grant <id> [--json]' <<<"$RELEASE_HELP"
+echo "PASS: release is discoverable in CLI help without a daemon"
+
 rm -rf "$SECRETBROKER_HOME"; mkdir -p "$SECRETBROKER_HOME"
 pause() { perl -e 'select(undef,undef,undef,$ARGV[0])' "$1"; }
 J() { python3 -c "import sys,json;print(json.load(sys.stdin).get('$1',''))"; }
 
 PORTFILE="/tmp/sbpx-origin-$$"
 ORIGIN_LOG="/tmp/sbpx-origin-$$.log"
+DAEMON_LOG="$SECRETBROKER_HOME/daemon.log"
 python3 scripts/echo-origin.py "$PORTFILE" 2>"$ORIGIN_LOG" & OPID=$!
 cleanup() {
     kill "$OPID" "${DPID:-}" 2>/dev/null || true
-    rm -f "$PORTFILE" "$ORIGIN_LOG" /tmp/sbpx.log
+    rm -f "$PORTFILE" "$ORIGIN_LOG" "$SECRETBROKER_SOCK"
     rm -rf "$SECRETBROKER_HOME"
 }
 trap cleanup EXIT
@@ -34,13 +41,15 @@ if [ "$origin_up" -ne 1 ]; then
 fi
 OP=$(cat "$PORTFILE"); echo "origin echo on 127.0.0.1:$OP"
 
-"$BIN/secretbrokerd" >/tmp/sbpx.log 2>&1 & DPID=$!
+"$BIN/secretbrokerd" >"$DAEMON_LOG" 2>&1 & DPID=$!
 up=0; for _ in $(seq 1 40); do "$BIN/secretbroker" status >/dev/null 2>&1 && { up=1; break; }; pause 0.2; done
-[ "$up" = 1 ] || { echo "!! daemon down"; cat /tmp/sbpx.log; kill "$OPID" "$DPID" 2>/dev/null; exit 1; }
+[ "$up" = 1 ] || { echo "!! daemon down"; cat "$DAEMON_LOG"; kill "$OPID" "$DPID" 2>/dev/null; exit 1; }
 
 printf 'PROXY-SECRET-42\n' | "$BIN/secretbroker" add --name tok --scope "127.0.0.1:$OP" >/dev/null
 GJSON=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP" --max-uses 5 --json)
 EP=$(echo "$GJSON" | J proxyEndpoint); TOK=$(echo "$GJSON" | J proxyToken)
+GID=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["grant"]["grantID"])' <<<"$GJSON")
+[ "$GID" = "${EP##*/}" ]
 echo "grant endpoint=$EP"
 
 echo; echo "### TEST 1: valid token -> proxy injects Authorization ###"
@@ -86,5 +95,23 @@ echo "inside=$C1 sibling=$C2 traversal=$C3 double_encoded=$C4"
 [ "$C3" = 403 ]
 [ "$C4" = 400 ]
 echo "PASS"
+
+echo; echo "### TEST 7: the displayed ID releases only that grant ###"
+HUMAN_GRANT=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP" --account tok --max-uses 3)
+HUMAN_ID=$(sed -n 's/^grant ID: //p' <<<"$HUMAN_GRANT")
+HUMAN_EP=$(sed -n 's/^endpoint: //p' <<<"$HUMAN_GRANT")
+HUMAN_TOKEN=$(sed -n 's/^token:    //p' <<<"$HUMAN_GRANT")
+[[ "$HUMAN_ID" == gr_* && "$HUMAN_ID" == "${HUMAN_EP##*/}" ]]
+grep -Fxq "release:  secretbroker release --grant $HUMAN_ID" <<<"$HUMAN_GRANT"
+C1=$(curl -s -o /dev/null -w '%{http_code}' -H "X-SecretBroker-Token: $HUMAN_TOKEN" "$HUMAN_EP/echo")
+[ "$C1" = 200 ]
+[ "$("$BIN/secretbroker" release --grant "$HUMAN_ID")" = "released $HUMAN_ID" ]
+C2=$(curl -s -o /dev/null -w '%{http_code}' -H "X-SecretBroker-Token: $HUMAN_TOKEN" "$HUMAN_EP/echo")
+C3=$(curl -s -o /dev/null -w '%{http_code}' -H "X-SecretBroker-Token: $TOK" "$EP/echo")
+[ "$C2" = 404 ]
+[ "$C3" = 200 ]
+RELEASE_JSON=$("$BIN/secretbroker" release --grant "$GID" --json)
+[ "$(J message <<<"$RELEASE_JSON")" = "released $GID" ]
+echo "PASS: human-readable and JSON grant IDs support targeted release"
 
 echo; echo "DONE"

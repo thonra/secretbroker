@@ -14,6 +14,7 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
   private var editButton: NSButton!
   private var duplicateButton: NSButton!
   private var deleteButton: NSButton!
+  private var hasPresented = false
   private var rows: [ExternalLoaderMeta] = []
 
   init(client: ApproverClient, onChange: @escaping () -> Void) {
@@ -23,7 +24,11 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
     buildWindow()
   }
 
-  func show() {
+  func show(from parent: NSWindow) {
+    if !hasPresented {
+      WindowPlacement.position(window, relativeTo: parent)
+      hasPresented = true
+    }
     reload()
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
@@ -38,7 +43,6 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
     window.isReleasedWhenClosed = false
     window.delegate = self
     window.contentMinSize = NSSize(width: 500, height: 280)
-    window.center()
 
     let content = NSView(frame: window.contentView?.bounds ?? .zero)
     content.autoresizingMask = [.width, .height]
@@ -126,8 +130,10 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
   }
 
   @objc private func addLoader() {
-    guard let form = ExternalLoaderForm.run() else { return }
-    submit(form: form, existing: nil)
+    Task { @MainActor in
+      guard let form = await ExternalLoaderForm.run(on: window) else { return }
+      submit(form: form, existing: nil)
+    }
   }
 
   @objc private func edit() {
@@ -135,8 +141,12 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
     loadDefinition(selected) { [weak self] definition in
       guard let self, let definition else { return }
       let initial = self.formResult(definition)
-      guard let form = ExternalLoaderForm.run(initial: initial) else { return }
-      self.submit(form: form, existing: selected)
+      Task { @MainActor in
+        guard
+          let form = await ExternalLoaderForm.run(on: self.window, initial: initial, editing: true)
+        else { return }
+        self.submit(form: form, existing: selected)
+      }
     }
   }
 
@@ -146,8 +156,11 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
       guard let self, let definition else { return }
       var initial = self.formResult(definition)
       initial.name += " Copy"
-      guard let form = ExternalLoaderForm.run(initial: initial) else { return }
-      self.submit(form: form, existing: nil)
+      Task { @MainActor in
+        guard let form = await ExternalLoaderForm.run(on: self.window, initial: initial)
+        else { return }
+        self.submit(form: form, existing: nil)
+      }
     }
   }
 
@@ -164,7 +177,7 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
         guard let self else { return }
         self.reload()
         guard response?.ok == true, let definition = response?.externalLoader else {
-          UI.info("Could not load the external Loader definition.")
+          UI.notify("Could not load the external Loader definition.", on: self.window)
           completion(nil)
           return
         }
@@ -207,45 +220,63 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
       DispatchQueue.global().async { [weak self] in
         guard let self else { return }
         let response = self.client.oneShot(request)
-        DispatchQueue.main.async { [weak self] in
+        Task { @MainActor [weak self] in
           guard let self else { return }
           self.reload()
           self.onChange()
           if response?.ok != true {
-            UI.info("Save failed: \(response?.error?.message ?? "daemon unavailable")")
+            await self.retrySave(
+              form, existing: existing,
+              message: "Save failed: \(response?.error?.message ?? "daemon unavailable")")
           }
         }
       }
     } catch let error as SBError {
-      UI.info(error.message)
+      Task { await retrySave(form, existing: existing, message: error.message) }
     } catch {
-      UI.info("The Loader definition is invalid.")
+      Task {
+        await retrySave(form, existing: existing, message: "The Loader definition is invalid.")
+      }
     }
+  }
+
+  @MainActor
+  private func retrySave(
+    _ draft: ExternalLoaderFormResult, existing: ExternalLoaderMeta?, message: String
+  ) async {
+    await UI.info(message, on: window)
+    guard
+      let form = await ExternalLoaderForm.run(
+        on: window, initial: draft, editing: existing != nil)
+    else { return }
+    submit(form: form, existing: existing)
   }
 
   @objc private func remove() {
     guard let selected else { return }
     let used = selected.dependentCount
     guard used == 0 else {
-      UI.info(
-        "This Loader is used by \(used) External Secret(s). Reassign or delete those secrets first."
-      )
+      UI.notify(
+        "This Loader is used by \(used) External Secret(s). Reassign or delete those secrets first.",
+        on: window)
       return
     }
-    guard
-      UI.confirm(
-        "Delete Loader “\(selected.name)” ?",
-        informative: "The approved Loader definition will be permanently removed.",
-        destructive: "Delete")
-    else { return }
-    var request = RPCRequest(op: "rm_external_loader")
-    request.credentialSetID = selected.id
-    request.expectedRevision = selected.revision
-    let response = client.oneShot(request)
-    reload()
-    onChange()
-    if response?.ok != true {
-      UI.info("Delete failed: \(response?.error?.message ?? "daemon unavailable")")
+    Task { @MainActor in
+      guard
+        await UI.confirm(
+          "Delete Loader “\(selected.name)” ?",
+          informative: "The approved Loader definition will be permanently removed.",
+          destructive: "Delete", on: window)
+      else { return }
+      var request = RPCRequest(op: "rm_external_loader")
+      request.credentialSetID = selected.id
+      request.expectedRevision = selected.revision
+      let response = client.oneShot(request)
+      reload()
+      onChange()
+      if response?.ok != true {
+        UI.notify("Delete failed: \(response?.error?.message ?? "daemon unavailable")", on: window)
+      }
     }
   }
 

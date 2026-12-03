@@ -132,9 +132,9 @@ public enum Contract {
   public static var approvalTimeoutSecs: Int {
     if let s = environmentValue(
       "SECRETBROKER_APPROVAL_TIMEOUT", legacy: "KEYBROKER_APPROVAL_TIMEOUT"),
-      let n = Int(s), n > 0
+      let n = Int32(s), n > 0
     {
-      return n
+      return Int(n)
     }
     return 60
   }

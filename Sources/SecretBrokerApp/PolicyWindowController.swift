@@ -16,6 +16,7 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
   private var window: NSWindow!
   private var table: NSTableView!
   private var toolbarItems: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
+  private var hasPresented = false
   private var rows: [Policy] = []
 
   init(client: ApproverClient) {
@@ -24,7 +25,11 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     buildWindow()
   }
 
-  func show() {
+  func show(from parent: NSWindow) {
+    if !hasPresented {
+      WindowPlacement.position(window, relativeTo: parent)
+      hasPresented = true
+    }
     reload()
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
@@ -41,7 +46,6 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     window.isReleasedWhenClosed = false
     window.delegate = self
     window.contentMinSize = NSSize(width: 480, height: 240)
-    window.center()
 
     let toolbar = NSToolbar(identifier: "sb.policy")
     toolbar.delegate = self
@@ -162,35 +166,43 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
       NSSound.beep()
       return
     }
-    guard
-      UI.confirm(
-        "Delete policy “\(p.scope) [\(p.clientLabel)]”?",
-        informative:
-          "Requests for this scope and client will return to the default each-time policy.",
-        destructive: "Delete"
-      )
-    else { return }
-    var req = RPCRequest(op: "policy_rm")
-    req.scope = p.scope
-    req.policyClient = p.clientLabel
-    _ = client.oneShot(req)
-    reload()
+    Task { @MainActor in
+      guard
+        await UI.confirm(
+          "Delete policy “\(p.scope) [\(p.clientLabel)]”?",
+          informative:
+            "Requests for this scope and client will return to the default each-time policy.",
+          destructive: "Delete", on: window
+        )
+      else { return }
+      var req = RPCRequest(op: "policy_rm")
+      req.scope = p.scope
+      req.policyClient = p.clientLabel
+      _ = client.oneShot(req)
+      reload()
+    }
   }
 
   @objc private func add() {
-    guard let (scope, clientLabel, mode, window) = PolicyForm.run() else { return }
-    guard !scope.isEmpty else {
-      UI.info("Scope is required.")
-      return
+    Task { @MainActor in
+      guard let (scope, clientLabel, mode, duration) = await PolicyForm.run(on: window) else {
+        return
+      }
+      guard !scope.isEmpty else {
+        UI.notify("Scope is required.", on: window)
+        return
+      }
+      var req = RPCRequest(op: "policy_set")
+      req.scope = scope
+      req.policyClient = clientLabel.isEmpty ? "*" : clientLabel
+      req.policyMode = mode
+      if mode == "window", !duration.isEmpty { req.window = duration }
+      let resp = client.oneShot(req)
+      reload()
+      if resp?.ok != true {
+        UI.notify("Save failed: \(resp?.error?.message ?? "daemon unavailable")", on: window)
+      }
     }
-    var req = RPCRequest(op: "policy_set")
-    req.scope = scope
-    req.policyClient = clientLabel.isEmpty ? "*" : clientLabel
-    req.policyMode = mode
-    if mode == "window", !window.isEmpty { req.window = window }
-    let resp = client.oneShot(req)
-    reload()
-    if resp?.ok != true { UI.info("Save failed: \(resp?.error?.message ?? "daemon unavailable")") }
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -200,9 +212,10 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
 }
 
 enum PolicyForm {
-  static func run() -> (scope: String, client: String, mode: String, window: String)? {
-    NSApp.activate(ignoringOtherApps: true)
-
+  @MainActor
+  static func run(on parent: NSWindow) async -> (
+    scope: String, client: String, mode: String, window: String
+  )? {
     let scope = NSTextField()
     scope.placeholderString = "For example, api.github.com"
     let client = NSTextField()
@@ -241,7 +254,7 @@ enum PolicyForm {
     alert.addButton(withTitle: "Save")
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = scope
-    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    guard await UI.sheet(alert, on: parent) == .alertFirstButtonReturn else { return nil }
     return (
       scope.stringValue.trimmingCharacters(in: .whitespaces),
       client.stringValue.trimmingCharacters(in: .whitespaces),

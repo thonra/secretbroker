@@ -2,127 +2,117 @@ import Darwin
 import Foundation
 import SecretBrokerCore
 
-/// A connected menu-bar app acting as the approval UI. Owns the socket fd and
-/// runs a reader thread that correlates `approval_decision` frames back to the
-/// broker thread waiting in `ask(...)`.
+/// Owns the App socket and accepts decisions only for a currently pending ID.
 final class Approver {
   private let fd: Int32
   private let lock = NSLock()
   private let writeLock = NSLock()
-  private var waiters: [String: DispatchSemaphore] = [:]
-  private var results: [String: ApprovalDecision] = [:]
-  private(set) var alive = true
-  let supportsCommandProviders: Bool
-  let supportsExternalSecrets: Bool
-  let supportsExternalLoaderLibrary: Bool
+  private var connected = true
+  private var pendingID: String?
+  private var decision: ApprovalDecision?
+  let capabilities: Set<String>
 
   init(fd: Int32, capabilities: [String]) {
     self.fd = fd
-    self.supportsCommandProviders = capabilities.contains(Contract.commandProviderCapability)
-    self.supportsExternalSecrets = capabilities.contains(Contract.externalSecretCapability)
-    self.supportsExternalLoaderLibrary = capabilities.contains(
-      Contract.externalLoaderLibraryCapability)
-    Thread.detachNewThread { [weak self] in self?.readLoop() }
+    self.capabilities = Set(capabilities)
   }
 
-  /// Push a request to the app and block (up to `timeoutSecs`) for its decision.
-  /// Returns nil on timeout or if the app disconnected.
-  func ask(_ req: ApprovalRequest, timeoutSecs: Int) -> ApprovalDecision? {
-    guard alive else { return nil }
-    let sem = DispatchSemaphore(value: 0)
-    lock.lock()
-    waiters[req.id] = sem
-    lock.unlock()
+  var alive: Bool { lock.withLock { connected } }
 
-    guard let data = try? WireJSON.encoder.encode(req), write(data) else {
-      lock.lock()
-      waiters[req.id] = nil
-      lock.unlock()
-      return nil
+  func startReading() {
+    Thread.detachNewThread { self.readLoop() }
+  }
+
+  func disconnect() {
+    lock.withLock {
+      guard connected else { return }
+      connected = false
+      shutdown(fd, SHUT_RDWR)
     }
-
-    let outcome = sem.wait(timeout: .now() + .seconds(timeoutSecs))
-    lock.lock()
-    defer { lock.unlock() }
-    waiters[req.id] = nil
-    if outcome == .timedOut { return nil }
-    return results.removeValue(forKey: req.id)
   }
 
-  /// Push a provider launch request. Completion arrives through the dedicated
-  /// signed CLI helper channel rather than the approval connection.
+  func ask(_ request: ApprovalRequest, prompt: BrokerState.Prompt) -> ApprovalDecision? {
+    guard !prompt.cancelled, !prompt.expired,
+      let data = try? WireJSON.encoder.encode(request)
+    else { return nil }
+    lock.withLock { pendingID = request.id }
+    defer {
+      lock.withLock {
+        pendingID = nil
+        decision = nil
+      }
+    }
+    guard write(data) else { return nil }
+
+    while !prompt.cancelled && !prompt.expired && alive {
+      if let result = lock.withLock({ decision }), !prompt.cancelled, !prompt.expired {
+        return result
+      }
+      Thread.sleep(forTimeInterval: 0.05)
+    }
+    // Retire the ID before notifying the UI, even if a reply is already in flight.
+    lock.withLock { pendingID = nil }
+    let event = ApprovalCancelled(
+      id: request.id, reason: prompt.cancelled ? "cancelled" : "timeout")
+    if let data = try? WireJSON.encoder.encode(event) { _ = write(data) }
+    return nil
+  }
+
   func launchProvider(_ request: ProviderLaunchRequest) -> Bool {
-    let supported =
+    let capability =
       request.sessionKind == .external
-      ? supportsExternalSecrets : supportsCommandProviders
-    guard alive, supported,
+      ? Contract.externalSecretCapability : Contract.commandProviderCapability
+    guard capabilities.contains(capability),
       let data = try? WireJSON.encoder.encode(request)
     else { return false }
     return write(data)
   }
 
   private func write(_ data: Data) -> Bool {
-    writeLock.lock()
-    defer { writeLock.unlock() }
-    return sbWriteLine(fd, data)
+    writeLock.withLock {
+      guard alive else { return false }
+      if sbWriteLine(fd, data) { return true }
+      disconnect()
+      return false
+    }
   }
 
   private func readLoop() {
     while let line = sbReadLine(fd) {
-      guard let dec = try? WireJSON.decoder.decode(ApprovalDecision.self, from: line) else {
-        continue
+      guard let reply = try? WireJSON.decoder.decode(ApprovalDecision.self, from: line),
+        reply.op == "approval_decision"
+      else { continue }
+      lock.withLock {
+        if connected, pendingID == reply.id, decision == nil { decision = reply }
       }
-      lock.lock()
-      results[dec.id] = dec
-      let sem = waiters[dec.id]
-      lock.unlock()
-      sem?.signal()
     }
-    // EOF: app disconnected. Fail any outstanding waiters.
-    lock.lock()
-    alive = false
-    let pending = Array(waiters.values)
-    waiters.removeAll()
-    lock.unlock()
-    for waiter in pending {
-      waiter.signal()
-    }
-    close(fd)
+    disconnect()
+    writeLock.withLock { _ = close(fd) }
   }
 }
 
-/// Holds the current approver connection (last app to connect wins).
+/// Holds the current approver connection (last App to connect wins).
 final class ApproverRegistry {
   private var current: Approver?
   private let lock = NSLock()
 
   func set(_ approver: Approver) {
-    lock.lock()
-    current = approver
-    lock.unlock()
+    lock.withLock {
+      current?.disconnect()
+      current = approver
+    }
+    approver.startReading()
   }
 
-  /// The live approver, or nil if none connected / it disconnected.
   func active() -> Approver? {
-    lock.lock()
-    defer { lock.unlock() }
-    if let c = current, !c.alive { current = nil }
-    return current
+    lock.withLock {
+      if let current, current.alive { return current }
+      current = nil
+      return nil
+    }
   }
 
   func launchProvider(_ request: ProviderLaunchRequest) -> Bool {
     active()?.launchProvider(request) ?? false
-  }
-
-  var supportsCommandProviders: Bool {
-    active()?.supportsCommandProviders == true
-  }
-
-  var supportsExternalSecrets: Bool {
-    active()?.supportsExternalSecrets == true
-  }
-
-  var supportsExternalLoaderLibrary: Bool {
-    active()?.supportsExternalLoaderLibrary == true
   }
 }

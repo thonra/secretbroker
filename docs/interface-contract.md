@@ -14,7 +14,7 @@ This document describes the implemented protocol. It does not claim that a reque
 - Swift `Codable` emits the implemented property names; consumers should use the documented JSON examples and test against contract version `0.1`.
 - Dates use RFC 3339 UTC.
 - Durations use positive integer seconds or `<number>s`, `<number>m`, and `<number>h`.
-- Routine human output masks secret values.
+- Credential listings show masked previews. Proxy grants return a usable proxy token, and the gated raw operation returns plaintext.
 - Every broker request receives a request ID.
 - Breaking wire changes require a new major contract version.
 
@@ -109,6 +109,12 @@ configuration, loader definition, or cached value.
   "issuedVia": "each-time"
 }
 ```
+
+Grant responses describe the grant when issued. The standard policy defaults
+to five minutes and one use. Only the reverse proxy decrements a request
+counter. For exec and state, the TTL schedules cleanup of broker-managed
+files at the expiry sweep. A child process and data already read can outlive
+the grant.
 
 ### Client identity
 
@@ -222,8 +228,8 @@ example, `.example.com` and `example.com/api` both produce the policy key
 `example.com`. This host-level policy selects an approval mode; it does not
 broaden credential coverage. Session and window approval entries remain bound
 to the complete requested scope, credential fingerprint, client, delivery mode,
-and operation summary. `policy rm` removes an exact stored key, so callers must
-pass the normalized host, such as `example.com`.
+and effective request parameters. `policy rm` removes an exact stored key, so
+callers must pass the normalized host, such as `example.com`.
 
 Approval modes:
 
@@ -243,15 +249,29 @@ The daemon checks cached session or window approval before opening a dialog. Oth
   "scope": "api.github.com",
   "clientLabel": "github-agent",
   "clientIdentity": "com.secretbroker.mcp (secretbroker-mcp)",
-  "mode": "exec",
+  "mode": "proxy",
   "sensitive": true,
   "credentialName": "work",
-  "allowedGrants": ["once", "window", "session"],
+  "allowedGrants": ["once", "window"],
   "defaultWindowSecs": 300,
   "kind": "release",
-  "summary": "Command: gh api user"
+  "summary": "Create a scope-locked loopback reverse-proxy grant.",
+  "deadline": "2026-12-01T00:00:00Z",
+  "grantTTLSeconds": 30,
+  "grantMaxUses": 3
 }
 ```
+
+For a release, `scope` is canonical and `grantTTLSeconds` is the lifetime of
+the grant or its temporary material. `grantMaxUses` is present for proxy releases
+and caps admitted requests. Provisioning prompts omit both fields.
+`allowedGrants` starts with `once` and includes `session` or `window` only
+when that policy applies. `defaultWindowSecs` is the offered approval reuse
+window, or zero when `window` is unavailable. The reuse window starts when the
+daemon accepts approval. Each later matching request can mint a fresh grant
+with its own TTL and use limit. The optional `deadline` includes time spent
+waiting for the daemon's single prompt slot. Older daemons can omit the
+deadline and grant limits.
 
 The UI marks `clientLabel` as self-reported and displays `clientIdentity`
 separately. Control characters in command arguments and labels are escaped
@@ -260,9 +280,12 @@ executable, arguments, and requested environment-variable names. Commands whose
 displayed form exceeds 1,024 UTF-8 bytes are rejected. Other release modes
 describe the state file or proxy operation. Session and window approvals are
 cached for the exact requested scope, validated code signature/CDHash,
-credential ID and content fingerprint, mode, and summary. A changed command,
-binary build, token value, or live-cookie account prompts again. Credential,
-scope, and policy edits clear cached windows.
+credential identity and fingerprint, mode, and effective request parameters.
+Changes to the request parameters or applicable credential fingerprint
+require a new approval. This includes a new command, delivery limit, binary
+build, token value, or different matching live cookies. Credential, scope,
+and policy edits can invalidate cached approvals. Command Providers and
+on-demand External Secret loads always require one-time approval.
 
 The cache identity represents the signed SecretBroker client binary. Multiple
 agents or invocations routed through the same signed CLI/MCP binary share a
@@ -279,6 +302,23 @@ The app replies:
   "windowSecs": 300
 }
 ```
+
+An approved decision outside the offered reuse options applies once. For an
+offered `window`, the daemon caps `windowSecs` at the policy duration. A
+nonpositive duration applies once.
+
+The daemon retires a pending approval when it times out, its requester
+disconnects, or emergency revocation cancels it. If the approval connection
+is open, the daemon sends a frame to close the matching prompt. The daemon
+discards any later decision for that ID.
+
+```json
+{"op":"approval_cancelled","id":"ap_...","reason":"timeout"}
+```
+
+`reason` is `timeout` for the approval deadline or `cancelled` for withdrawal.
+The App closes the matching prompt and discards pending authentication when
+it receives the event or loses the approval connection.
 
 Import requests use `kind: "import"`, always prompt, and allow only one-time approval.
 
@@ -447,6 +487,10 @@ resume Test. Delayed provisioning resumes recheck the cache freshness and stale
 deadline before delivery. Manual Refresh returns failure when it merely retains
 a permitted stale value.
 
+After successful foreground authentication, the daemon retries the
+non-interactive load once. If it still requires authentication, the request
+fails with a diagnostic.
+
 Startup, scheduled, demand, manual, test, cancellation, timeout, and
 configuration-change terminal states are recorded in the audit log. Background
 entries use a daemon-internal identity and never include the reference or value.
@@ -464,11 +508,13 @@ secretbroker exec --scope <scope> [--ttl 5m] [--account <name>] \
   [--env <NAME>] [--as <label>] -- <command> [arguments...]
 ```
 
-The daemon issues a grant and returns a private cookie jar plus injected environment values. The CLI starts the command and releases the grant after it exits.
-
-For curl with cookie credentials, the broker adds `--cookie <jar-path>`. Secret
-credentials always set `SECRETBROKER_TOKEN` and the compatibility alias
-`KEYBROKER_TOKEN`, and may set validated additional names.
+The daemon returns the grant and injection fields to the CLI or MCP server.
+The client starts the child and releases the grant when the child exits.
+`materialPath` names a private Netscape jar and `injectEnv.COOKIE_JAR` gives the
+same path. When the executable's basename is `curl`, `injectArgs` contains
+`--cookie <jar-path>`. The jar is empty for a Secret. A Secret sets
+`SECRETBROKER_TOKEN`, its compatibility alias `KEYBROKER_TOKEN`, and the union
+of validated names configured on the credential or requested for this call.
 
 `--` separates CLI options from child argv. Exec never converts a Secret into
 an HTTP authentication header. A bare curl command therefore authenticates
@@ -592,40 +638,50 @@ secretbroker state --scope <scope> \
   [--ttl 5m] [--account <name>]
 ```
 
-The response includes a path, format, scope, grant ID, and expiry. The file is owner-only and contains plaintext material.
-The path is a bearer capability. `maxUses` is enforced for proxy requests, not
-for repeated filesystem reads of state material; state exposure ends on release,
-expiry, panic, or cleanup.
+With `--json`, `stateFile` includes `path`, `format`, `scope`, `grantID`,
+and `expiresAt`. Human output is the path only. The default format is
+`playwright`. The owner-only file holds plaintext cookies and remains readable
+until broker cleanup. The daemon writes empty cookie state for a local Secret.
+A reader can reuse or copy the contents independently of the grant.
 
 ### Grant
 
 ```bash
-secretbroker grant --scope <scope> [--ttl 5m] [--max-uses 20]
+secretbroker grant --scope <scope> [--ttl 5m] [--max-uses 1] \
+  [--account <name>] [--json]
 ```
 
-The response includes:
-
-- `proxyEndpoint`
-- `proxyToken`
-- grant metadata
+JSON output includes `proxyEndpoint`, `proxyToken`, and the `grant` object.
+The proxy token authenticates to the local proxy. The broker holds the selected
+upstream credential and attaches it during forwarding. See [Reverse proxy](#reverse-proxy)
+for request semantics.
 
 ### Git
 
 ```bash
-secretbroker git --scope <host> [--account <name>] -- <git arguments...>
+secretbroker git --scope <host> [--account <name>] [--as <label>] -- <git arguments...>
 ```
 
-The CLI provides a token through `GIT_ASKPASS`.
+The CLI asks the daemon for an exec grant with command `["git"]`. The real
+Git arguments and remote URL stay in the CLI and are outside the broker's
+approval summary and scope enforcement. The CLI puts the Secret in Git's
+environment and a temporary `GIT_ASKPASS` script reads it from there. The
+wrapper passes `credential.username=x-access-token`, clears configured
+credential helpers, and disables terminal prompting. There is no MCP Git
+wrapper.
 
 ### Raw
 
 ```bash
-secretbroker get --scope <scope> --raw
+secretbroker get --scope <scope> [--account <name>] --raw [--json]
 ```
 
-This operation requires `SECRETBROKER_ALLOW_RAW=1` and fresh daemon-side user
-authentication. It writes plaintext to standard output and marks the audit
-event as raw exposure.
+This operation requires a trusted caller, `SECRETBROKER_ALLOW_RAW=1` in the
+daemon's environment, and fresh daemon-side authentication. It writes the
+Secret or semicolon-separated cookie pairs to stdout, under `rawValue` with
+`--json`. The audit records raw exposure. A Command Provider cannot supply
+raw output. An External Secret requires an already cached Ready or Stale
+value. This operation creates no grant.
 
 ### App reveal and copy
 
@@ -665,9 +721,39 @@ release
 
 Run `secretbroker help` for parameters.
 
+`release` takes a `grantID` and removes that grant's proxy access and
+broker-managed files. Use `secretbroker release --grant <id>` with the ID
+printed by `grant`, or with `grant.grantID` from the JSON receipt. Release
+leaves cached approvals intact.
+
+`panic` withdraws pending approvals, clears approval reuse, revokes grants,
+cancels active acquisitions, clears cached External Secret values, and removes
+temporary material. Stored credentials and policies remain available. A
+previously admitted HTTP request or running exec/Git child can continue, and copied
+material remains accessible to its recipient. A successful response includes
+a human-readable `message` and may include a `panic` object.
+
+```json
+{
+  "revokedGrants": 2,
+  "revokedProxyGrants": 1,
+  "cancelledAcquisitions": 1,
+  "clearedExternalSecrets": 0
+}
+```
+
+`revokedGrants` counts revoked grant records across all delivery modes.
+`revokedProxyGrants` describes active proxy material records discarded during
+the same operation. `cancelledAcquisitions` includes Command Provider and
+External Secret request jobs. `clearedExternalSecrets` counts cached values
+cleared from memory. Older daemons return a `message` without the object.
+
 ## MCP
 
-The server speaks JSON-RPC 2.0 over standard input/output. Standard output contains protocol frames only.
+The server speaks newline-delimited JSON-RPC 2.0 over standard input/output.
+The tool examples below show the `arguments` object for a `tools/call`
+request. Successful calls return a text content item containing JSON. The MCP
+host can include tool results in the model context.
 
 ### Tools
 
@@ -695,13 +781,18 @@ without exposing its reference, configuration, recipe, or value.
 }
 ```
 
-Returns `exit_code`, `stdout`, `stderr`, and `grant_id`. Output capture runs concurrently, limits each stream to 4 MiB, and replaces exact injected values with `[REDACTED]`. Redaction is best effort.
+Returns `exit_code`, `stdout`, `stderr`, and `grant_id`. Output capture
+drains both streams concurrently, caps each at 4 MiB, and replaces exact known
+injected values with `[REDACTED]` where possible. Treat the returned streams
+as potentially sensitive, including any upstream data the command prints.
 
-If the selected credential is a Command Provider or External Secret, `sb_exec` and `sb_grant`
-transparently keep the JSON-RPC tool call pending, report no secret-bearing
-intermediate response, and resume after the user finishes the Terminal session.
-`notifications/cancelled` and `$/cancelRequest` cancel the acquisition and its
-process group. MCP stdout remains JSON-RPC-only throughout the flow.
+During acquisition of a Command Provider value or External Secret, `sb_exec`
+and `sb_grant` keep the original tool call pending. When sign-in is required,
+the call resumes after the Terminal session and acquisition complete.
+`notifications/cancelled` and `$/cancelRequest` withdraw a pending approval,
+including the initial prompt before acquisition starts. If an acquisition is in
+progress, cancellation also cancels the acquisition and its process group.
+MCP stdout remains JSON-RPC-only throughout the flow.
 
 `sb_get_state_file`
 
@@ -709,15 +800,23 @@ process group. MCP stdout remains JSON-RPC-only throughout the flow.
 {"scope":".example.com","format":"playwright","ttl":"5m","client_label":"browser-agent"}
 ```
 
-Returns a path to plaintext state material.
+Returns `path`, `format`, `scope`, and `grant_id`. The path points to
+owner-only plaintext cookie state. The default format is `playwright`.
 
 `sb_grant`
 
 ```json
-{"scope":"api.github.com","ttl":"5m","max_uses":20,"client_label":"github-agent"}
+{
+  "scope": "api.example.com/v1",
+  "account": "example-local",
+  "ttl": "5m",
+  "max_uses": 1
+}
 ```
 
-Returns endpoint, proxy token, grant ID, scope, and maximum uses.
+Returns `endpoint`, `proxy_token`, `grant_id`, `scope`, and `max_uses`.
+The caller makes the HTTP request separately using the endpoint and proxy
+token. There is no MCP tool to make that request or release the grant.
 
 `sb_request_scope`
 
@@ -725,7 +824,8 @@ Returns endpoint, proxy token, grant ID, scope, and maximum uses.
 {"scope":"api.example.com","browser":"chrome","profile":"Default","client_label":"agent"}
 ```
 
-Always requests user approval. On success it returns the imported cookie names and a message, never values.
+The import requires one-time user approval. On success the result includes
+`scope`, `imported_cookies` (cookie names), and `message`.
 
 No raw MCP tool is registered.
 
@@ -749,10 +849,11 @@ X-SecretBroker-Token: <proxy-token>
 `X-KeyBroker-Token` is accepted as a compatibility alias. Both header spellings
 are stripped before the request is forwarded upstream.
 
-The grant fixes the upstream host. The proxy strips client-provided host, proxy
-token, cookie, authorization, connection, content-length, compression, and
-transfer headers before forwarding. It injects selected cookies and the
-configured credential header.
+The grant fixes the upstream host and approved path prefix. The proxy strips
+caller-supplied Host, proxy token, Cookie, Authorization, the configured
+credential header if any, and the relevant connection and framing headers.
+It injects the selected cookies, a Bearer credential, or the configured
+credential header.
 Only exact `localhost` and `127.x.x.x` loopback hosts use plaintext HTTP
 upstream; lookalike DNS names such as `localhost.example.com` use HTTPS.
 
@@ -760,7 +861,12 @@ The proxy percent-decodes and normalizes the request path before checking the
 grant prefix. A path that still contains `%` after one decode is rejected with
 400, preventing an upstream second decode from reintroducing dot segments.
 
-The proxy does not automatically follow redirects. It currently buffers the upstream response rather than streaming it.
+A request consumes one use at admission, before any upstream response. The
+limit applies to requests, including ones that fail upstream. The proxy
+buffers the upstream response and returns its status, headers, and body with
+adjusted transport framing. Redirects return to the caller. The broker
+does not redact sensitive response data or credential values an upstream
+echoes.
 
 | Status | Meaning |
 |---:|---|

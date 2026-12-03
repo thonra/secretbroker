@@ -54,7 +54,7 @@ final class ProxyGrantStore {
       return .notFound
     }
     guard !token.isEmpty, constantTimeEqual(g.token, token) else { return .unauthorized }
-    guard pathPrefix(g.pathPrefix, contains: requestPath) else { return .forbidden }
+    guard Scope.pathPrefix(g.pathPrefix, contains: requestPath) else { return .forbidden }
     if Date() > g.expiresAt || g.usesRemaining <= 0 {
       grants[grantID] = nil
       return .gone
@@ -67,15 +67,6 @@ final class ProxyGrantStore {
       grants[grantID] = g
     }
     return .ok(g)
-  }
-
-  private func pathPrefix(_ prefix: String, contains path: String) -> Bool {
-    guard prefix != "/" else { return path.hasPrefix("/") }
-    guard path.hasPrefix(prefix) else { return false }
-    guard path.count > prefix.count else { return true }
-    if prefix.hasSuffix("/") { return true }
-    let boundary = path.index(path.startIndex, offsetBy: prefix.count)
-    return path[boundary] == "/"
   }
 
   private func constantTimeEqual(_ expected: String, _ candidate: String) -> Bool {

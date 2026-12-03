@@ -1,29 +1,21 @@
 import AppKit
 import SecretBrokerCore
 
-extension NSToolbarItem.Identifier {
-  fileprivate static let sbAdd = NSToolbarItem.Identifier("sb.add")
-  fileprivate static let sbReveal = NSToolbarItem.Identifier("sb.reveal")
-  fileprivate static let sbCopy = NSToolbarItem.Identifier("sb.copy")
-  fileprivate static let sbEdit = NSToolbarItem.Identifier("sb.edit")
-  fileprivate static let sbDelete = NSToolbarItem.Identifier("sb.delete")
-  fileprivate static let sbRefresh = NSToolbarItem.Identifier("sb.refresh")
-  fileprivate static let sbRefreshSecret = NSToolbarItem.Identifier("sb.refresh-secret")
-  fileprivate static let sbPolicies = NSToolbarItem.Identifier("sb.policies")
-  fileprivate static let sbLoaders = NSToolbarItem.Identifier("sb.loaders")
-}
-
-/// Credential-manager window: a native toolbar + table, with an empty state and
-/// selection-driven actions. Follows macOS HIG rather than a web aesthetic.
+/// Credential list, selected metadata, and the existing broker management actions.
 final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
-  NSWindowDelegate, NSToolbarDelegate
+  NSWindowDelegate
 {
+  private static let sidebarWidth: CGFloat = 226
+
   private let client: ApproverClient
   private var window: NSWindow!
   private var table: NSTableView!
   private var statusLabel: NSTextField!
-  private var emptyView: NSView!
-  private var toolbarItems: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
+  private var sidebar: NSView!
+  private var sidebarWidthConstraint: NSLayoutConstraint!
+  private var workspace: NSView!
+  private var workspaceContent: NSView?
+  private var listLoaded = false
   private var rows: [CredentialMeta] = []
   private lazy var policyWindow = PolicyWindowController(client: client)
   private lazy var loaderWindow = ExternalLoaderManagerWindowController(
@@ -41,223 +33,312 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     window.makeKeyAndOrderFront(nil)
   }
 
+  func showFeedback(_ title: String, detail: String) {
+    guard window.isVisible, !window.isMiniaturized else { return }
+    statusLabel.stringValue = "\(title) · \(detail.split(separator: "\n").first ?? "")"
+    statusLabel.toolTip = detail
+    statusLabel.textColor = .secondaryLabelColor
+  }
+
   // MARK: - construction
 
   private func buildWindow() {
-    let w: CGFloat = 680
-    let h: CGFloat = 440
     window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+      contentRect: NSRect(x: 0, y: 0, width: 850, height: 520),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false)
     window.title = "SecretBroker Credentials"
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.setContentSize(NSSize(width: w, height: h))
-    window.contentMinSize = NSSize(width: 520, height: 280)
+    window.autorecalculatesKeyViewLoop = true
+    window.contentMinSize = NSSize(width: 720, height: 370)
     window.center()
 
-    let toolbar = NSToolbar(identifier: "sb.manager")
-    toolbar.delegate = self
-    toolbar.displayMode = .iconOnly
-    toolbar.allowsUserCustomization = false
-    window.toolbar = toolbar
-    window.toolbarStyle = .unified
-
-    let content = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
-    content.autoresizingMask = [.width, .height]
-
-    // table
-    let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: w, height: h - 28))
-    scroll.autoresizingMask = [.width, .height]
-    scroll.hasVerticalScroller = true
-    scroll.borderType = .noBorder
-    table = NSTableView(frame: scroll.bounds)
-    table.style = .inset
-    table.usesAlternatingRowBackgroundColors = true
-    table.rowHeight = 26
-    table.allowsMultipleSelection = false
-    table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-    for (id, title, width) in [
-      ("name", "Name", CGFloat(150)), ("type", "Source", 110),
-      ("scope", "Scope", 200), ("preview", "Status / Value", 184),
-    ] {
-      let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-      col.title = title
-      col.width = width
-      table.addTableColumn(col)
+    let content = NSView()
+    let tools = NSTitlebarAccessoryViewController()
+    tools.layoutAttribute = .right
+    tools.view = makeGlobalActions()
+    tools.view.frame.size = tools.view.fittingSize
+    window.addTitlebarAccessoryViewController(tools)
+    sidebar = makeSidebar()
+    sidebarWidthConstraint = sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth)
+    workspace = NSView()
+    statusLabel = NSTextField(labelWithString: "")
+    statusLabel.lineBreakMode = .byTruncatingTail
+    statusLabel.font = .systemFont(ofSize: 11)
+    statusLabel.textColor = .secondaryLabelColor
+    statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    let statusDivider = NSBox()
+    statusDivider.boxType = .separator
+    for view in [sidebar!, workspace!, statusDivider, statusLabel!] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      content.addSubview(view)
     }
+    NSLayoutConstraint.activate([
+      sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+      sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+      sidebar.bottomAnchor.constraint(equalTo: statusDivider.topAnchor),
+      sidebarWidthConstraint,
+      workspace.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+      workspace.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      workspace.topAnchor.constraint(equalTo: sidebar.topAnchor),
+      workspace.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+      statusDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+      statusDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      statusDivider.heightAnchor.constraint(equalToConstant: 1),
+      statusDivider.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -8),
+      statusLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+      statusLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+      statusLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
+    ])
+    window.contentView = content
+    window.initialFirstResponder = table
+  }
+
+  private func makeSidebar() -> NSView {
+    let sidebar = NSView()
+
+    let heading = UI.label("Credentials", size: 13, weight: .semibold, color: .secondaryLabelColor)
+    let sidebarAdd = addButton()
+    sidebarAdd.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+    sidebarAdd.imagePosition = .imageOnly
+    sidebarAdd.isBordered = false
+    sidebarAdd.contentTintColor = .secondaryLabelColor
+    sidebarAdd.setAccessibilityLabel("Add Credential")
+
+    table = NSTableView()
+    table.headerView = nil
+    table.style = .plain
+    table.backgroundColor = .clear
+    table.usesAlternatingRowBackgroundColors = false
+    table.rowHeight = 50
+    table.intercellSpacing = NSSize(width: 0, height: 4)
+    table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+    let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("credential"))
+    column.resizingMask = .autoresizingMask
+    table.addTableColumn(column)
+    table.setAccessibilityLabel("Credentials")
     table.dataSource = self
     table.delegate = self
     table.target = self
     table.doubleAction = #selector(primaryAction)
+
+    let scroll = NSScrollView()
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
     scroll.documentView = table
-    content.addSubview(scroll)
 
-    // status line
-    statusLabel = NSTextField(labelWithString: "")
-    statusLabel.frame = NSRect(x: 14, y: 6, width: w - 28, height: 16)
-    statusLabel.autoresizingMask = [.width, .maxYMargin]
-    statusLabel.font = .systemFont(ofSize: 11)
-    statusLabel.textColor = .secondaryLabelColor
-    content.addSubview(statusLabel)
-
-    // empty state (centered, shown when there are no credentials)
-    emptyView = makeEmptyView()
-    emptyView.frame.origin = NSPoint(
-      x: (w - emptyView.frame.width) / 2,
-      y: (h - emptyView.frame.height) / 2)
-    emptyView.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
-    content.addSubview(emptyView)
-
-    window.contentView = content
+    for view in [heading, sidebarAdd, scroll] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      sidebar.addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      heading.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 17),
+      heading.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
+      sidebarAdd.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
+      sidebarAdd.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -16),
+      sidebarAdd.widthAnchor.constraint(equalToConstant: 28),
+      sidebarAdd.heightAnchor.constraint(equalToConstant: 24),
+      scroll.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 9),
+      scroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+      scroll.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+    ])
+    return sidebar
   }
 
-  private func makeEmptyView() -> NSView {
-    let icon = NSImageView()
-    icon.image = NSImage(systemSymbolName: "key.slash", accessibilityDescription: nil)?
-      .withSymbolConfiguration(.init(pointSize: 40, weight: .light))
-    icon.contentTintColor = .tertiaryLabelColor
-
-    let title = NSTextField(labelWithString: "No Credentials")
-    title.font = .systemFont(ofSize: 15, weight: .semibold)
-    title.alignment = .center
-    title.textColor = .secondaryLabelColor
-
-    let hint = NSTextField(labelWithString: "Import browser cookies or use + to add a secret.")
-    hint.font = .systemFont(ofSize: 12)
-    hint.alignment = .center
-    hint.textColor = .tertiaryLabelColor
-
-    let stack = NSStackView(views: [icon, title, hint])
-    stack.orientation = .vertical
-    stack.alignment = .centerX
-    stack.spacing = 8
-    stack.frame = NSRect(x: 0, y: 0, width: 320, height: 110)
+  private func makeGlobalActions() -> NSStackView {
+    let reload = globalAction("Reload", symbol: "arrow.clockwise", action: #selector(reloadList))
+    let loaders = globalAction("Loaders", symbol: "terminal", action: #selector(openLoaders))
+    let policies = globalAction(
+      "Policies", symbol: "slider.horizontal.3", action: #selector(openPolicies))
+    let stack = NSStackView(views: [reload, loaders, policies])
+    stack.orientation = .horizontal
+    stack.alignment = .centerY
+    stack.spacing = 13
+    stack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 14)
     return stack
   }
 
-  // MARK: - toolbar
-
-  func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    [
-      .sbAdd, .sbRefresh, .sbLoaders, .sbPolicies, .flexibleSpace, .sbRefreshSecret, .sbEdit,
-      .sbReveal,
-      .sbCopy, .sbDelete,
-    ]
-  }
-  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    toolbarDefaultItemIdentifiers(toolbar) + [.space]
+  private func globalAction(_ title: String, symbol: String, action: Selector) -> NSButton {
+    let button = detailAction(title, action)
+    button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    button.imagePosition = .imageLeading
+    button.isBordered = false
+    button.contentTintColor = .secondaryLabelColor
+    button.font = .systemFont(ofSize: 12, weight: .medium)
+    button.toolTip = title
+    return button
   }
 
-  func toolbar(
-    _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
-    willBeInsertedIntoToolbar flag: Bool
-  ) -> NSToolbarItem? {
-    let spec: (String, String, Selector)?
-    switch id {
-    case .sbAdd: spec = ("Add", "plus", #selector(add))
-    case .sbReveal: spec = ("Reveal", "eye", #selector(reveal))
-    case .sbCopy: spec = ("Copy", "doc.on.doc", #selector(copyVal))
-    case .sbEdit: spec = ("Edit", "pencil", #selector(edit))
-    case .sbDelete: spec = ("Delete", "trash", #selector(remove))
-    case .sbRefresh: spec = ("Reload List", "arrow.clockwise", #selector(reloadList))
-    case .sbRefreshSecret:
-      spec = ("Refresh Secret", "arrow.triangle.2.circlepath", #selector(refreshSecret))
-    case .sbPolicies: spec = ("Policies", "slider.horizontal.3", #selector(openPolicies))
-    case .sbLoaders: spec = ("Loaders", "terminal", #selector(openLoaders))
-    default: spec = nil
-    }
-    guard let (label, symbol, action) = spec else { return nil }
-    let item = NSToolbarItem(itemIdentifier: id)
-    item.label = label
-    item.paletteLabel = label
-    item.toolTip = label
-    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-    item.isBordered = true
-    item.target = self
-    item.action = action
-    toolbarItems[id] = item
-    return item
-  }
-
-  private func updateToolbarEnabled() {
-    let hasSelection = selected != nil
-    let hasStoredValue = selected.map(canReveal) ?? false
-    toolbarItems[.sbReveal]?.isEnabled = hasStoredValue
-    toolbarItems[.sbCopy]?.isEnabled = hasStoredValue
-    toolbarItems[.sbDelete]?.isEnabled = hasSelection
-    toolbarItems[.sbEdit]?.isEnabled = selected?.externalSecret == true
-    toolbarItems[.sbRefreshSecret]?.isEnabled = selected?.externalSecret == true
-  }
-
-  // MARK: - data
+  // MARK: - data and selection
 
   private func reload() {
-    rows = client.oneShot(RPCRequest(op: "list"))?.credentials ?? []
+    statusLabel.toolTip = nil
+    let previousID = selected?.id
+    let response = client.oneShot(RPCRequest(op: "list"))
+    listLoaded = response?.ok == true && response?.credentials != nil
+    rows = listLoaded ? (response?.credentials ?? []) : []
     table.reloadData()
-    emptyView.isHidden = !rows.isEmpty
-    updateToolbarEnabled()
-    if client.isConnected {
-      statusLabel.stringValue = "\(rows.count) credential(s) · Daemon connected"
+    if rows.isEmpty {
+      table.deselectAll(nil)
+    } else {
+      let index = rows.firstIndex(where: { $0.id == previousID }) ?? 0
+      table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+      table.scrollRowToVisible(index)
+    }
+    if listLoaded {
+      statusLabel.stringValue =
+        client.isConnected ? "Daemon connected" : "Approval connection unavailable"
       statusLabel.textColor = .secondaryLabelColor
     } else {
-      statusLabel.stringValue = "Daemon unavailable — credentials could not be loaded"
+      statusLabel.stringValue = "Could not load credentials from the daemon"
       statusLabel.textColor = .systemRed
     }
+    updateWorkspace()
   }
 
   private var selected: CredentialMeta? {
-    let r = table.selectedRow
-    return (r >= 0 && r < rows.count) ? rows[r] : nil
+    let index = table.selectedRow
+    return rows.indices.contains(index) ? rows[index] : nil
   }
 
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
-  func tableViewSelectionDidChange(_ notification: Notification) { updateToolbarEnabled() }
+  func tableViewSelectionDidChange(_ notification: Notification) { updateWorkspace() }
 
-  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView?
-  {
-    let c = rows[row]
-    let text: String
-    var mono = false
-    switch tableColumn?.identifier.rawValue {
-    case "name": text = c.name
-    case "type":
-      if c.externalSecret == true {
-        text = "External"
-      } else if c.commandProvider == true {
-        text = "On demand"
-      } else if c.live {
-        text = "Browser"
-      } else {
-        text = c.type == .cookieSet ? "Cookies" : "Local"
-      }
-    case "scope": text = c.scopes.isEmpty ? "—" : c.scopes.joined(separator: ", ")
-    default:
-      text = c.maskedPreview
-      mono = true
+  func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+    CredentialRowView(credential: rows[row])
+  }
+
+  func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+    CredentialSelectionRowView()
+  }
+
+  private func updateWorkspace() {
+    let isEmpty = listLoaded && rows.isEmpty
+    sidebar.isHidden = isEmpty
+    sidebarWidthConstraint.constant = isEmpty ? 0 : Self.sidebarWidth
+    let view: NSView
+    if let credential = selected {
+      let valueActions =
+        canReveal(credential)
+        ? [detailAction("Reveal", #selector(reveal)), detailAction("Copy", #selector(copyVal))]
+        : []
+      let sourceActions =
+        credential.externalSecret == true
+        ? [
+          detailAction("Refresh Secret…", #selector(refreshSecret)),
+          detailAction("Edit…", #selector(edit)),
+        ] : []
+      let delete = detailAction("Delete Credential…", #selector(remove))
+      delete.hasDestructiveAction = true
+      delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+      delete.imagePosition = .imageLeading
+      delete.isBordered = false
+      delete.contentTintColor = .secondaryLabelColor
+      delete.font = .systemFont(ofSize: 12)
+      view = CredentialDetailView(
+        credential: credential, valueActions: valueActions, sourceActions: sourceActions,
+        delete: delete)
+    } else if !listLoaded {
+      view = emptyWorkspace(
+        symbol: "exclamationmark.circle", title: "Credentials couldn’t be loaded",
+        message: "Reload the list to try connecting to the daemon again.",
+        action: detailAction("Reload", #selector(reloadList)))
+    } else if isEmpty {
+      let add = addButton()
+      add.bezelColor = .controlAccentColor
+      view = emptyWorkspace(
+        symbol: "key", title: "No credentials yet",
+        message:
+          "Add a local secret, connect an external secret, or configure an on-demand command.",
+        action: add,
+        help: detailAction("Browser Import Help…", #selector(showBrowserImportHelp)))
+    } else {
+      view = emptyWorkspace(
+        symbol: "key", title: "Select a credential",
+        message: "Choose a credential to see its scopes and available actions.")
     }
-    let id = NSUserInterfaceItemIdentifier(mono ? "mono" : "cell")
-    let field =
-      (tableView.makeView(withIdentifier: id, owner: self) as? NSTextField)
-      ?? {
-        let f = NSTextField(labelWithString: "")
-        f.identifier = id
-        f.lineBreakMode = .byTruncatingTail
-        if mono { f.font = .monospacedSystemFont(ofSize: 11, weight: .regular) }
-        return f
-      }()
-    field.stringValue = text
-    field.textColor =
-      (tableColumn?.identifier.rawValue == "scope" && c.scopes.isEmpty)
-      ? .tertiaryLabelColor : .labelColor
-    return field
+
+    workspaceContent?.removeFromSuperview()
+    workspaceContent = view
+    view.translatesAutoresizingMaskIntoConstraints = false
+    workspace.addSubview(view)
+    NSLayoutConstraint.activate([
+      view.leadingAnchor.constraint(equalTo: workspace.leadingAnchor),
+      view.trailingAnchor.constraint(equalTo: workspace.trailingAnchor),
+      view.topAnchor.constraint(equalTo: workspace.topAnchor),
+      view.bottomAnchor.constraint(equalTo: workspace.bottomAnchor),
+    ])
+  }
+
+  private func detailAction(_ title: String, _ action: Selector) -> NSButton {
+    let button = NSButton(title: title, target: self, action: action)
+    button.bezelStyle = .rounded
+    return button
+  }
+
+  private func addButton() -> NSButton {
+    let button = detailAction("Add Credential…", #selector(add(_:)))
+    button.keyEquivalent = "n"
+    button.keyEquivalentModifierMask = .command
+    button.toolTip = "Add Credential (⌘N)"
+    return button
+  }
+
+  private func emptyWorkspace(
+    symbol: String, title: String, message: String, action: NSButton? = nil, help: NSButton? = nil
+  ) -> NSView {
+    let heading = UI.label(title, size: 22, weight: .semibold)
+    let hint = UI.label(message, color: .secondaryLabelColor)
+    hint.alignment = .center
+    hint.preferredMaxLayoutWidth = 290
+    let stack = UI.verticalStack(
+      [UI.symbol(symbol, size: 32, color: .secondaryLabelColor), heading, hint], spacing: 11)
+    if let action {
+      stack.addArrangedSubview(action)
+      stack.setCustomSpacing(17, after: hint)
+    }
+    if let help {
+      help.isBordered = false
+      help.contentTintColor = .secondaryLabelColor
+      stack.addArrangedSubview(help)
+    }
+    stack.alignment = .centerX
+    let view = NSView()
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+    ])
+    return view
   }
 
   // MARK: - actions
 
   @objc private func reloadList() { reload() }
+
+  @objc private func showBrowserImportHelp() {
+    let alert = NSAlert()
+    alert.messageText = "Import a Browser Session"
+    alert.informativeText =
+      "Run the command in Terminal with your site’s scope, browser, and profile. "
+      + "A live import reads the profile’s current cookies on each request. "
+      + "Add --snapshot to save a copy of the current cookies. "
+      + "An MCP agent can request a live import with sb_request_scope."
+    let example = UI.label(
+      "secretbroker import --scope example.test --browser chrome --profile Default")
+    example.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    example.isSelectable = true
+    example.preferredMaxLayoutWidth = 380
+    example.frame.size = example.fittingSize
+    alert.accessoryView = example
+    alert.addButton(withTitle: "Done")
+    alert.beginSheetModal(for: window)
+  }
 
   @objc private func refreshSecret() {
     guard let credential = selected, credential.externalSecret == true else {
@@ -281,25 +362,25 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         DispatchQueue.main.async { [weak self] in
           self?.reload()
           if !response.ok {
-            UI.info("Refresh failed: \(response.error?.message ?? "unknown error")")
+            self?.notify("Refresh failed: \(response.error?.message ?? "unknown error")")
           }
         }
       } catch let error as SBError {
         DispatchQueue.main.async { [weak self] in
           self?.reload()
-          UI.info("Refresh failed: \(error.message)")
+          self?.notify("Refresh failed: \(error.message)")
         }
       } catch {
         DispatchQueue.main.async { [weak self] in
           self?.reload()
-          UI.info("Refresh failed: the daemon became unavailable.")
+          self?.notify("Refresh failed: the daemon became unavailable.")
         }
       }
     }
   }
 
-  @objc private func openPolicies() { policyWindow.show() }
-  @objc private func openLoaders() { loaderWindow.show() }
+  @objc private func openPolicies() { policyWindow.show(from: window) }
+  @objc private func openLoaders() { loaderWindow.show(from: window) }
 
   @objc private func primaryAction() {
     if selected?.externalSecret == true {
@@ -320,13 +401,13 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       var request = RPCRequest(op: "get_external")
       request.credentialSetID = credential.id
       let response = self.client.oneShot(request)
-      DispatchQueue.main.async { [weak self] in
+      Task { @MainActor [weak self] in
         guard let self else { return }
         guard response?.ok == true, let source = response?.externalSource,
           let recordRevision = response?.externalRecordRevision
         else {
           self.reload()
-          UI.info("Could not load the external secret definition.")
+          self.notify("Could not load the external secret definition.")
           return
         }
         let configurationData = try? JSONSerialization.data(
@@ -347,7 +428,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
           maxStaleness:
             source.refresh.maxStalenessSeconds == 0
             ? "" : "\(source.refresh.maxStalenessSeconds)s")
-        self.addExternalSecret(
+        await self.addExternalSecret(
           initial: initial, updatingID: credential.id,
           expectedRevision: recordRevision)
       }
@@ -359,9 +440,9 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       NSSound.beep()
       return
     }
-    UI.authenticate(reason: "Reveal the value of “\(c.name)”") { [weak self] ok in
+    UI.authenticate(reason: "Reveal the value of “\(c.name)”", on: window) { [weak self] ok in
       guard let self, ok, let v = self.fetchReveal(c.id) else { return }
-      UI.showValue(v, name: c.name)
+      Task { await UI.showValue(v, name: c.name, on: self.window) }
     }
   }
 
@@ -370,7 +451,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       NSSound.beep()
       return
     }
-    UI.authenticate(reason: "Copy the value of “\(c.name)”") { [weak self] ok in
+    UI.authenticate(reason: "Copy the value of “\(c.name)”", on: window) { [weak self] ok in
       guard let self, ok, let v = self.fetchReveal(c.id) else { return }
       UI.copyToPasteboard(v)
       self.statusLabel.stringValue = "Copied “\(c.name)” — the clipboard clears in 30 seconds"
@@ -390,53 +471,64 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       NSSound.beep()
       return
     }
-    guard
-      UI.confirm(
-        "Delete credential “\(c.name)”?",
-        informative: "This permanently removes the credential from the vault.",
-        destructive: "Delete"
-      )
-    else { return }
-    var req = RPCRequest(op: "rm")
-    req.credentialSetID = c.id
-    let resp = client.oneShot(req)
-    reload()
-    if resp?.ok != true {
-      UI.info("Delete failed: \(resp?.error?.message ?? "daemon unavailable")")
+    Task { @MainActor in
+      guard
+        await UI.confirm(
+          "Delete credential “\(c.name)”?",
+          informative: "This permanently removes the credential from the vault.",
+          destructive: "Delete", on: window
+        )
+      else { return }
+      var req = RPCRequest(op: "rm")
+      req.credentialSetID = c.id
+      let resp = client.oneShot(req)
+      reload()
+      if resp?.ok != true {
+        notify("Delete failed: \(resp?.error?.message ?? "daemon unavailable")")
+      }
     }
   }
 
-  @objc private func add() {
-    let choice = NSAlert()
-    choice.messageText = "Add Credential"
-    choice.informativeText =
-      "Choose where the secret comes from. External secrets are loaded into daemon memory; "
-      + "on-demand commands produce a new value for each approved request."
-    choice.icon = NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)
-    choice.addButton(withTitle: "Enter a Secret")
-    choice.addButton(withTitle: "Connect an External Secret")
-    choice.addButton(withTitle: "Configure On-Demand Commands")
-    choice.addButton(withTitle: "Cancel")
-    choice.buttons[3].keyEquivalent = "\u{1b}"
-    switch choice.runModal().rawValue {
-    case NSApplication.ModalResponse.alertFirstButtonReturn.rawValue: addSecretValue()
-    case NSApplication.ModalResponse.alertSecondButtonReturn.rawValue: addExternalSecret()
-    case NSApplication.ModalResponse.alertThirdButtonReturn.rawValue: addCommandProvider()
-    default: break
+  @objc private func add(_ sender: NSButton) {
+    let menu = NSMenu()
+    let actions: [(String, Selector)] = [
+      ("Enter a Secret", #selector(addLocalSecret)),
+      ("Connect an External Secret", #selector(connectExternalSecret)),
+      ("Configure On-Demand Commands", #selector(configureCommandProvider)),
+    ]
+    for (title, action) in actions {
+      menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
     }
+    let bottom = sender.isFlipped ? sender.bounds.maxY : sender.bounds.minY
+    menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.minX, y: bottom), in: sender)
   }
 
+  @objc private func addLocalSecret() {
+    Task { await addSecretValue() }
+  }
+
+  @objc private func connectExternalSecret() {
+    Task { await addExternalSecret() }
+  }
+
+  @objc private func configureCommandProvider() {
+    Task { await addCommandProvider() }
+  }
+
+  @MainActor
   private func addExternalSecret(
     initial: ExternalSecretFormResult? = nil, updatingID: String? = nil,
-    expectedRevision: String? = nil
-  ) {
-    let loaders = client.oneShot(RPCRequest(op: "list_external_loaders"))?.externalLoaders ?? []
-    guard !loaders.isEmpty else {
-      UI.info("Create a reusable Loader first. The Loader Manager will open now.")
-      loaderWindow.show()
+    expectedRevision: String? = nil, previousLoaders: [ExternalLoaderMeta] = []
+  ) async {
+    let loaders =
+      client.oneShot(RPCRequest(op: "list_external_loaders"))?.externalLoaders ?? previousLoaders
+    guard !loaders.isEmpty || initial != nil else {
+      await UI.info("Create a reusable Loader first. The Loader Manager will open now.", on: window)
+      if window.isVisible, !window.isMiniaturized { loaderWindow.show(from: window) }
       return
     }
-    let action = ExternalSecretForm.run(loaders: loaders, initial: initial)
+    let action = await ExternalSecretForm.run(
+      on: window, loaders: loaders, initial: initial, editing: updatingID != nil)
     let form: ExternalSecretFormResult
     let operation: String
     switch action {
@@ -448,6 +540,11 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       operation = "test_external"
     case .cancel:
       return
+    }
+    let reopen: @MainActor (ManagerWindowController) async -> Void = { manager in
+      await manager.addExternalSecret(
+        initial: form, updatingID: updatingID, expectedRevision: expectedRevision,
+        previousLoaders: loaders)
     }
     do {
       if operation != "test_external", form.name.isEmpty || form.scopes.isEmpty {
@@ -482,70 +579,69 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       statusLabel.stringValue =
         operation == "test_external"
         ? "Waiting for connection-test approval…" : "Waiting for external-secret approval…"
-      DispatchQueue.global().async { [weak self] in
-        guard let self else { return }
-        if operation == "test_external" {
-          do {
-            let response = try BrokerRPCClient.sendResolvingAcquisition(
-              request, clientLabel: "SecretBroker.app",
-              capabilities: Contract.appCapabilities,
-              progress: { [weak self] info in
-                DispatchQueue.main.async {
-                  self?.statusLabel.stringValue = info.message ?? "Testing external loader…"
-                }
-              })
-            DispatchQueue.main.async { [weak self] in
-              guard let self else { return }
-              if response.ok {
-                UI.info(
-                  "Connection test succeeded. The loaded value was validated and discarded; "
-                    + "nothing was saved.")
-              } else {
-                UI.info("Connection test failed: \(response.error?.message ?? "unknown error")")
+      submitExternal(request, reopen: reopen)
+    } catch let error as SBError {
+      await UI.info(error.message, on: window)
+      await reopen(self)
+    } catch {
+      await UI.info("The external secret definition is invalid.", on: window)
+      await reopen(self)
+    }
+  }
+
+  private func submitExternal(
+    _ request: RPCRequest, reopen: @escaping @MainActor (ManagerWindowController) async -> Void
+  ) {
+    DispatchQueue.global().async { [weak self] in
+      guard let self else { return }
+      if request.op == "test_external" {
+        do {
+          let response = try BrokerRPCClient.sendResolvingAcquisition(
+            request, clientLabel: "SecretBroker.app",
+            capabilities: Contract.appCapabilities,
+            progress: { [weak self] info in
+              DispatchQueue.main.async {
+                self?.statusLabel.stringValue = info.message ?? "Testing external loader…"
               }
-              self.addExternalSecret(
-                initial: form, updatingID: updatingID,
-                expectedRevision: expectedRevision)
-            }
-          } catch let error as SBError {
-            DispatchQueue.main.async { [weak self] in
-              UI.info("Connection test failed: \(error.message)")
-              self?.addExternalSecret(
-                initial: form, updatingID: updatingID,
-                expectedRevision: expectedRevision)
-            }
-          } catch {
-            DispatchQueue.main.async { [weak self] in
-              UI.info("Connection test failed: the daemon became unavailable.")
-              self?.addExternalSecret(
-                initial: form, updatingID: updatingID,
-                expectedRevision: expectedRevision)
-            }
-          }
-        } else {
-          let response = self.client.oneShot(request)
-          DispatchQueue.main.async { [weak self] in
+            })
+          Task { @MainActor [weak self] in
             guard let self else { return }
-            self.reload()
-            if response?.ok != true {
-              UI.info("Connect failed: \(response?.error?.message ?? "daemon unavailable")")
+            if response.ok {
+              await UI.info(
+                "Connection test succeeded. The loaded value was validated and discarded; "
+                  + "nothing was saved.", on: self.window)
+            } else {
+              await UI.info(
+                "Connection test failed: \(response.error?.message ?? "unknown error")",
+                on: self.window)
             }
+            await reopen(self)
+          }
+        } catch let error as SBError {
+          Task { @MainActor [weak self] in
+            guard let self else { return }
+            await UI.info("Connection test failed: \(error.message)", on: self.window)
+            await reopen(self)
+          }
+        } catch {
+          Task { @MainActor [weak self] in
+            guard let self else { return }
+            await UI.info(
+              "Connection test failed: the daemon became unavailable.", on: self.window)
+            await reopen(self)
           }
         }
-      }
-    } catch let error as SBError {
-      UI.info(error.message)
-      DispatchQueue.main.async { [weak self] in
-        self?.addExternalSecret(
-          initial: form, updatingID: updatingID,
-          expectedRevision: expectedRevision)
-      }
-    } catch {
-      UI.info("The external secret definition is invalid.")
-      DispatchQueue.main.async { [weak self] in
-        self?.addExternalSecret(
-          initial: form, updatingID: updatingID,
-          expectedRevision: expectedRevision)
+      } else {
+        let response = self.client.oneShot(request)
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          self.reload()
+          if response?.ok != true {
+            await UI.info(
+              "Save failed: \(response?.error?.message ?? "daemon unavailable")", on: self.window)
+            await reopen(self)
+          }
+        }
       }
     }
   }
@@ -582,10 +678,11 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     return parsed
   }
 
-  private func addSecretValue() {
-    guard let form = AddForm.run() else { return }
+  @MainActor
+  private func addSecretValue() async {
+    guard let form = await AddForm.run(on: window) else { return }
     guard !form.name.isEmpty, !form.value.isEmpty else {
-      UI.info("Name and value are required.")
+      notify("Name and value are required.")
       return
     }
     var req = RPCRequest(op: "add")
@@ -596,11 +693,12 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     req.header = form.header.isEmpty ? nil : form.header
     let resp = client.oneShot(req)
     reload()
-    if resp?.ok != true { UI.info("Add failed: \(resp?.error?.message ?? "daemon unavailable")") }
+    if resp?.ok != true { notify("Add failed: \(resp?.error?.message ?? "daemon unavailable")") }
   }
 
-  private func addCommandProvider(initial: CommandProviderFormResult? = nil) {
-    let action = CommandProviderForm.run(initial: initial)
+  @MainActor
+  private func addCommandProvider(initial: CommandProviderFormResult? = nil) async {
+    let action = await CommandProviderForm.run(on: window, initial: initial)
     let form: CommandProviderFormResult
     let operation: String
     switch action {
@@ -648,55 +746,63 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         operation == "test_command"
         ? "Waiting for command-test approval…" : "Waiting for command-provider approval…"
       statusLabel.textColor = .secondaryLabelColor
-      DispatchQueue.global().async { [weak self] in
-        guard let self else { return }
-        if operation == "test_command" {
-          let result: Result<RPCResponse, Error>
-          do {
-            let response = try BrokerRPCClient.sendResolvingAcquisition(
-              request, clientLabel: "SecretBroker.app",
-              progress: { [weak self] info in
-                DispatchQueue.main.async {
-                  self?.statusLabel.stringValue = info.message ?? "Testing command flow…"
-                }
-              })
-            result = .success(response)
-          } catch {
-            result = .failure(error)
+      submitCommandProvider(request, form: form)
+    } catch let error as SBError {
+      await UI.info(error.message, on: window)
+      await addCommandProvider(initial: form)
+    } catch {
+      await UI.info("The provider recipe is invalid.", on: window)
+      await addCommandProvider(initial: form)
+    }
+  }
+
+  private func submitCommandProvider(_ request: RPCRequest, form: CommandProviderFormResult) {
+    DispatchQueue.global().async { [weak self] in
+      guard let self else { return }
+      if request.op == "test_command" {
+        let result: Result<RPCResponse, Error>
+        do {
+          let response = try BrokerRPCClient.sendResolvingAcquisition(
+            request, clientLabel: "SecretBroker.app",
+            progress: { [weak self] info in
+              DispatchQueue.main.async {
+                self?.statusLabel.stringValue = info.message ?? "Testing command flow…"
+              }
+            })
+          result = .success(response)
+        } catch {
+          result = .failure(error)
+        }
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          switch result {
+          case .success(let response) where response.ok:
+            await UI.info(
+              "Command test succeeded. The final credential was validated and discarded. "
+                + "No provider was saved.", on: self.window)
+          case .success(let response):
+            await UI.info(
+              "Command test failed: \(response.error?.message ?? "daemon unavailable")",
+              on: self.window)
+          case .failure(let error as SBError):
+            await UI.info("Command test failed: \(error.message)", on: self.window)
+          case .failure:
+            await UI.info("Command test failed: the daemon became unavailable.", on: self.window)
           }
-          DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            switch result {
-            case .success(let response) where response.ok:
-              UI.info(
-                "Command test succeeded. The final credential was validated and discarded. "
-                  + "No provider was saved.")
-            case .success(let response):
-              UI.info("Command test failed: \(response.error?.message ?? "daemon unavailable")")
-            case .failure(let error as SBError):
-              UI.info("Command test failed: \(error.message)")
-            case .failure:
-              UI.info("Command test failed: the daemon became unavailable.")
-            }
-            self.addCommandProvider(initial: form)
-          }
-        } else {
-          let response = self.client.oneShot(request)
-          DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.reload()
-            if response?.ok != true {
-              UI.info("Add failed: \(response?.error?.message ?? "daemon unavailable")")
-            }
+          await self.addCommandProvider(initial: form)
+        }
+      } else {
+        let response = self.client.oneShot(request)
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          self.reload()
+          if response?.ok != true {
+            await UI.info(
+              "Save failed: \(response?.error?.message ?? "daemon unavailable")", on: self.window)
+            await self.addCommandProvider(initial: form)
           }
         }
       }
-    } catch let error as SBError {
-      UI.info(error.message)
-      DispatchQueue.main.async { [weak self] in self?.addCommandProvider(initial: form) }
-    } catch {
-      UI.info("The provider recipe is invalid.")
-      DispatchQueue.main.async { [weak self] in self?.addCommandProvider(initial: form) }
     }
   }
 
@@ -704,14 +810,18 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     var req = RPCRequest(op: "reveal")
     req.credentialSetID = id
     guard let resp = client.oneShot(req) else {
-      UI.info("The daemon did not respond.")
+      notify("The daemon did not respond.")
       return nil
     }
     guard resp.ok, let v = resp.rawValue else {
-      UI.info("Reveal failed: \(resp.error?.message ?? "unknown error")")
+      notify("Reveal failed: \(resp.error?.message ?? "unknown error")")
       return nil
     }
     return v
+  }
+
+  private func notify(_ message: String) {
+    UI.notify(message, on: window)
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -722,11 +832,10 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
 
 /// The "add credential" modal form (grid-aligned).
 enum AddForm {
-  static func run() -> (
+  @MainActor
+  static func run(on parent: NSWindow) async -> (
     name: String, scopes: [String], envNames: [String], header: String, value: String
   )? {
-    NSApp.activate(ignoringOtherApps: true)
-
     let name = NSTextField()
     name.placeholderString = "For example, openai"
     let scope = NSTextField()
@@ -767,7 +876,7 @@ enum AddForm {
     alert.addButton(withTitle: "Add")
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = name
-    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    guard await UI.sheet(alert, on: parent) == .alertFirstButtonReturn else { return nil }
 
     func splitList(_ s: String) -> [String] {
       s.split(whereSeparator: { $0 == "," || $0 == " " })

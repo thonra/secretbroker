@@ -15,6 +15,7 @@ enum ExternalSecretOperationConsume {
 struct ExternalSecretClearResult {
   let cachedSecrets: Int
   let activeFlights: Int
+  let cancelledJobs: Int
 }
 
 enum ExternalSecretJobPurpose: Equatable {
@@ -109,6 +110,7 @@ final class ExternalSecretManager {
     let cancellation = CommandCancellation()
     var jobIDs: Set<String>
     var interactiveJobID: String?
+    var attemptedAuthentication = false
 
     init(
       key: String, recipe: ResolvedExternalSecretRecipe,
@@ -175,7 +177,7 @@ final class ExternalSecretManager {
     lock.lock()
     adoptRevisionLocked(recipe.record)
     jobs[id] = job
-    if let flight = flights[flightKey] {
+    if let flight = flights[flightKey], !flight.cancellation.isCancelled {
       flight.jobIDs.insert(id)
       if trigger == .demand || trigger == .manual || trigger == .test {
         flight.trigger = trigger
@@ -203,7 +205,7 @@ final class ExternalSecretManager {
     let key = "\(recipe.record.id):\(recipe.record.revision)"
     lock.lock()
     adoptRevisionLocked(recipe.record)
-    guard flights[key] == nil else {
+    guard flights[key]?.cancellation.isCancelled != false else {
       lock.unlock()
       return
     }
@@ -225,13 +227,14 @@ final class ExternalSecretManager {
     expireIfNeeded(job)
     lock.lock()
     defer { lock.unlock() }
-    job.lastClientActivity = Date()
+    guard jobs[id] === job else { throw SBError(.scopeNotFound, "unknown acquisition") }
     guard job.purpose == .provision, job.recipe.record.id == credentialID,
       job.recipe.record.revision == revision,
       job.requestFingerprint == requestFingerprint
     else {
       throw SBError(.policyForbidden, "external load is not bound to this request")
     }
+    job.lastClientActivity = Date()
     switch job.state {
     case .ready:
       guard
@@ -262,12 +265,13 @@ final class ExternalSecretManager {
     expireIfNeeded(job)
     lock.lock()
     defer { lock.unlock() }
-    job.lastClientActivity = Date()
+    guard jobs[id] === job else { throw SBError(.scopeNotFound, "unknown acquisition") }
     guard job.purpose == expectedPurpose,
       expectedCredentialID.map({ $0 == job.recipe.record.id }) ?? true
     else {
       throw SBError(.policyForbidden, "external operation does not match this request")
     }
+    job.lastClientActivity = Date()
     switch job.state {
     case .ready:
       jobs[id] = nil
@@ -286,6 +290,7 @@ final class ExternalSecretManager {
     expireIfNeeded(job)
     lock.lock()
     defer { lock.unlock() }
+    guard jobs[id] === job else { throw SBError(.scopeNotFound, "unknown acquisition") }
     if client.role != .app || job.purpose != .provision {
       job.lastClientActivity = Date()
     }
@@ -317,12 +322,12 @@ final class ExternalSecretManager {
     message: String = "external secrets cleared"
   ) -> ExternalSecretClearResult {
     lock.lock()
+    let currentJobs = jobs.values.filter { !$0.state.isTerminal || $0.state == .ready }
     let result = ExternalSecretClearResult(
-      cachedSecrets: cache.count, activeFlights: flights.count)
+      cachedSecrets: cache.count, activeFlights: flights.count, cancelledJobs: currentJobs.count)
     cache.removeAll()
     currentRevision.removeAll()
     runtime.removeAll()
-    let currentJobs = Array(jobs.values)
     let currentFlights = Array(flights.values)
     lock.unlock()
     for flight in currentFlights { flight.cancellation.cancel() }
@@ -341,7 +346,8 @@ final class ExternalSecretManager {
     lock.lock()
     guard let job = jobs[hello.acquisitionID], job.state == .awaitingTerminal,
       constantTimeEqual(job.challenge, hello.challenge), Date() < job.deadline,
-      let flight = flights.values.first(where: { $0.interactiveJobID == job.id })
+      let flight = flights.values.first(where: { $0.interactiveJobID == job.id }),
+      !flight.cancellation.isCancelled
     else {
       lock.unlock()
       sendFailure(fd, .policyForbidden, "invalid or expired external provider session")
@@ -354,8 +360,6 @@ final class ExternalSecretManager {
       close(fd)
       return
     }
-    job.helperFD = fd
-    setJobsLocked(flight, state: .interactive, message: "Continue in Terminal")
     let environment: [String: String]
     do {
       environment = try ExternalLoaderExecution.environment(
@@ -366,18 +370,27 @@ final class ExternalSecretManager {
       lock.unlock()
       sendFailure(fd, .internal, "could not prepare external provider session")
       close(fd)
+      finishFlight(
+        flight, error: SBError(.internal, "could not prepare external provider session"),
+        message: "Could not start authentication")
       return
     }
+    job.helperFD = fd
+    setJobsLocked(flight, state: .interactive, message: "Continue in Terminal")
     let recipe = ExternalProviderSessionRecipe(
       acquisitionID: job.id, program: job.recipe.program,
       environment: environment, deadline: job.deadline)
     lock.unlock()
 
     job.helperWriteLock.lock()
-    let sent = send(fd, ProviderControl(action: .run, externalRecipe: recipe))
+    let canStart = lock.withLock { jobs[job.id] === job && job.state == .interactive }
+    let sent = canStart && send(fd, ProviderControl(action: .run, externalRecipe: recipe))
+    if !sent {
+      lock.withLock { if job.helperFD == fd { job.helperFD = -1 } }
+      close(fd)
+    }
     job.helperWriteLock.unlock()
     guard sent else {
-      close(fd)
       finishFlight(
         flight,
         error: SBError(.credentialExpired, "could not start the Terminal helper"),
@@ -404,7 +417,18 @@ final class ExternalSecretManager {
         cancellation: flight.cancellation)
       finishFlight(flight, secret: value, message: "External secret ready")
     } catch let failure as ExternalLoaderFailure {
-      if failure.kind == .authenticationRequired, requestTerminal(flight) { return }
+      if failure.kind == .authenticationRequired {
+        if requestTerminal(flight) { return }
+        let authenticated = lock.withLock { flight.attemptedAuthentication }
+        if authenticated {
+          let message =
+            "External secret still requires authentication after Terminal sign-in. Check the account and sign-in command, then retry."
+          finishFlight(
+            flight, error: SBError(.credentialExpired, message),
+            failureKind: .authenticationRequired, message: message)
+          return
+        }
+      }
       finishFlight(
         flight, error: failure.responseError, failureKind: failure.kind,
         message: publicFailureMessage(failure.responseError, kind: failure.kind))
@@ -423,14 +447,12 @@ final class ExternalSecretManager {
   private func requestTerminal(_ flight: Flight) -> Bool {
     lock.lock()
     guard
+      flights[flight.key] === flight, !flight.cancellation.isCancelled,
+      !flight.attemptedAuthentication,
       let job = flight.jobIDs.compactMap({ jobs[$0] }).first(where: {
         $0.trigger == .demand || $0.trigger == .manual || $0.trigger == .test
       }), Date() < job.deadline
     else {
-      runtime[flight.recipe.record.id] = ExternalSecretRuntimeInfo(
-        state: .authenticationRequired, lastAttemptAt: Date(),
-        nextRefreshAt: nextRefresh(flight.recipe.record),
-        message: "Authentication required")
       lock.unlock()
       return false
     }
@@ -457,7 +479,7 @@ final class ExternalSecretManager {
       job.helperWriteLock.lock()
       lock.lock()
       if job.helperFD == fd { job.helperFD = -1 }
-      let unfinished = jobs[job.id]?.state == .interactive
+      let unfinished = flights[flight.key] === flight && flight.interactiveJobID == job.id
       lock.unlock()
       close(fd)
       job.helperWriteLock.unlock()
@@ -474,10 +496,24 @@ final class ExternalSecretManager {
       switch event.state {
       case .started:
         lock.lock()
+        guard flights[flight.key] === flight, flight.interactiveJobID == job.id,
+          !flight.cancellation.isCancelled
+        else {
+          lock.unlock()
+          return
+        }
         setJobsLocked(flight, state: .interactive, message: "Running in Terminal")
         lock.unlock()
       case .succeeded:
         lock.lock()
+        guard flights[flight.key] === flight, flight.interactiveJobID == job.id,
+          !flight.cancellation.isCancelled
+        else {
+          lock.unlock()
+          return
+        }
+        flight.attemptedAuthentication = true
+        flight.interactiveJobID = nil
         setJobsLocked(flight, state: .capturing, message: "Loading external secret")
         lock.unlock()
         worker.async { [weak self] in self?.runLoad(flight) }
@@ -742,20 +778,25 @@ final class ExternalSecretManager {
     lock.unlock()
     if state.isTerminal && state != .ready { return }
     if now >= deadline {
-      cancel(job, state: .timedOut, message: "external secret loading timed out")
+      cancel(
+        job, state: .timedOut, message: "external secret loading timed out", onlyIfExpired: true)
     } else if !state.isTerminal || state == .ready,
       now.timeIntervalSince(lastActivity) > TimeInterval(Contract.acquisitionLeaseSecs)
     {
-      cancel(job, state: .cancelled, message: "request client disconnected")
+      cancel(job, state: .cancelled, message: "request client disconnected", onlyIfExpired: true)
     }
   }
 
-  private func cancel(_ job: Job, state: AcquisitionState, message: String) {
-    job.helperWriteLock.lock()
+  private func cancel(
+    _ job: Job, state: AcquisitionState, message: String, onlyIfExpired: Bool = false
+  ) {
     lock.lock()
-    guard jobs[job.id] === job else {
+    guard jobs[job.id] === job, !job.state.isTerminal || job.state == .ready,
+      !onlyIfExpired || Date() >= job.deadline
+        || Date().timeIntervalSince(job.lastClientActivity)
+          > TimeInterval(Contract.acquisitionLeaseSecs)
+    else {
       lock.unlock()
-      job.helperWriteLock.unlock()
       return
     }
     let fd = job.helperFD
@@ -785,9 +826,15 @@ final class ExternalSecretManager {
     job.terminalAt = Date()
     lock.unlock()
     if fd >= 0, stopFlight {
-      _ = send(fd, ProviderControl(action: .cancel, message: message))
+      worker.async { [weak self] in
+        guard let self else { return }
+        job.helperWriteLock.withLock {
+          if self.lock.withLock({ job.helperFD == fd }) {
+            _ = self.send(fd, ProviderControl(action: .cancel, message: message))
+          }
+        }
+      }
     }
-    job.helperWriteLock.unlock()
     auditTerminal(job)
     if let flight, let replacement, !launchTerminal(flight, job: replacement) {
       finishFlight(

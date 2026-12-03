@@ -30,6 +30,8 @@ final class Broker {
   private let audit: AuditLog
   private let grants = GrantManager()
   private let approval: Approval
+  private let brokerState = BrokerState()
+  private var storedRevisions: [String: UUID] = [:]
   private let resolver = CredentialResolver()
   private let acquisitions: AcquisitionManager
   private let externalSecrets: ExternalSecretManager
@@ -62,94 +64,113 @@ final class Broker {
       while true {
         Thread.sleep(forTimeInterval: TimeInterval(interval))
         guard let self else { return }
-        for id in self.grants.expireStale() {
-          self.proxyStore.revoke(id: id)
-          MaterialWriter.shred(grantID: id)
+        self.brokerState.withLock {
+          self.discardGrantMaterials(self.grants.expireStale())
         }
       }
     }
   }
 
   func startExternalSecretLifecycle() {
-    for record in externalStore.all where record.source.refresh.loadOnStart {
-      do {
-        externalSecrets.refreshInBackground(
-          recipe: try resolveExternalRecord(record), trigger: .startup)
-      } catch {
-        log("external secret '\(record.id)' could not be prepared at startup")
-      }
-    }
+    refreshExternalSecrets(trigger: .startup)
     Thread.detachNewThread { [weak self] in
       while true {
         Thread.sleep(forTimeInterval: 30)
         guard let self else { return }
-        let now = Date()
-        for record in self.externalStore.all {
-          guard record.source.refresh.intervalSeconds != nil,
-            let due = self.externalSecrets.runtimeInfo(for: record).nextRefreshAt,
-            due <= now
-          else { continue }
-          do {
-            self.externalSecrets.refreshInBackground(
-              recipe: try self.resolveExternalRecord(record),
-              trigger: .scheduled)
-          } catch {
-            log("external secret '\(record.id)' could not be prepared for refresh")
-          }
-        }
+        self.refreshExternalSecrets(trigger: .scheduled)
       }
     }
   }
 
-  func handle(_ req: RPCRequest, client: ClientIdentity) -> RPCResponse {
+  private func refreshExternalSecrets(trigger: ExternalLoaderTrigger) {
+    let (context, records) = brokerState.withLock {
+      (brokerState.request(), externalStore.all)
+    }
+    let now = Date()
+    for record in records {
+      let due = brokerState.withLock {
+        guard !context.isCancelled, externalStore.record(id: record.id)?.revision == record.revision
+        else { return false }
+        if trigger == .startup { return record.source.refresh.loadOnStart }
+        return record.source.refresh.intervalSeconds != nil
+          && externalSecrets.runtimeInfo(for: record).nextRefreshAt.map { $0 <= now } == true
+      }
+      guard due else { continue }
+      do {
+        let recipe = try resolveExternalRecord(record)
+        brokerState.withLock {
+          guard !context.isCancelled,
+            externalStore.record(id: record.id)?.revision == record.revision
+          else { return }
+          externalSecrets.refreshInBackground(recipe: recipe, trigger: trigger)
+        }
+      } catch {
+        log("external secret '\(record.id)' could not be prepared for refresh")
+      }
+    }
+  }
+
+  private enum PreparedRPC {
+    case addCommand(PreparedCommandCredentialRegistration)
+    case testCommand(PreparedCommandCredentialRegistration)
+    case addExternal(PreparedExternalSecretRegistration)
+    case updateExternal(PreparedExternalSecretRegistration)
+    case testExternal(PreparedExternalSecretRegistration)
+    case addLoader(PreparedExternalLoaderRegistration)
+    case updateLoader(PreparedExternalLoaderRegistration)
+  }
+
+  private func prepare(_ req: RPCRequest, client: ClientIdentity) throws -> PreparedRPC? {
+    switch (req.op, req.acquisitionID) {
+    case ("add_command", _):
+      return try .addCommand(prepareCommandCredential(req))
+    case ("test_command", nil):
+      try requireCommandTestApp(client)
+      return try .testCommand(prepareCommandTest(req))
+    case ("add_external", _), ("update_external", _), ("test_external", nil):
+      try requireExternalApp(client, action: "configure external secrets")
+      let prepared = try prepareExternalSecret(req, testing: req.op == "test_external")
+      switch req.op {
+      case "add_external": return .addExternal(prepared)
+      case "update_external": return .updateExternal(prepared)
+      default: return .testExternal(prepared)
+      }
+    case ("add_external_loader", _), ("update_external_loader", _):
+      try requireExternalLoaderApp(client, action: "configure external loaders")
+      let prepared = try prepareExternalLoader(req)
+      return req.op == "add_external_loader" ? .addLoader(prepared) : .updateLoader(prepared)
+    default:
+      return nil
+    }
+  }
+
+  func handle(
+    _ req: RPCRequest, client: ClientIdentity, disconnected: @escaping () -> Bool
+  ) -> RPCResponse {
     let rid = shortID()
     do {
-      if req.op != "whoami" {
-        guard client.trusted == true else {
-          throw SBError(.policyForbidden, "caller is not a trusted SecretBroker client")
-        }
+      guard req.op == "whoami" || client.trusted == true else {
+        throw SBError(.policyForbidden, "caller is not a trusted SecretBroker client")
       }
-      switch req.op {
-      case "status": return try status(rid)
-      case "whoami": return whoami(client, rid)
-      case "scopes": return scopes(rid)
-      case "list": return list(rid)
-      case "audit": return auditList(req, rid)
-      case "panic": return panic(client, rid)
-      case "import_chrome": return try importChrome(req, client, rid)
-      case "request_scope": return try requestScope(req, client, rid)
-      case "add": return try addCredential(req, rid)
-      case "add_command":
-        throw SBError(.internal, "command registration was not prepared by the socket server")
-      case "test_command": return try resumeCommandTest(req, client, rid)
-      case "add_external":
-        throw SBError(.internal, "external registration was not prepared by the socket server")
-      case "update_external":
-        throw SBError(.internal, "external update was not prepared by the socket server")
-      case "get_external": return try getExternalSecret(req, client, rid)
-      case "test_external": return try resumeExternalOperation(req, client, rid, purpose: .test)
-      case "refresh_external": return try refreshExternal(req, client, rid)
-      case "list_external_loaders": return try listExternalLoaders(client, rid)
-      case "get_external_loader": return try getExternalLoader(req, client, rid)
-      case "add_external_loader", "update_external_loader":
-        throw SBError(.internal, "external loader change was not prepared by the socket server")
-      case "rm_external_loader": return try removeExternalLoader(req, client, rid)
-      case "scope_add": return try modifyScopes(req, adding: true, client: client, rid)
-      case "scope_rm": return try modifyScopes(req, adding: false, client: client, rid)
-      case "policy_set": return try policySet(req, rid)
-      case "policy_rm": return try policyRemove(req, rid)
-      case "policy_list": return policyList(rid)
-      case "exec": return try exec(req, client, rid)
-      case "state": return try state(req, client, rid)
-      case "grant": return try grantProxy(req, client, rid)
-      case "get": return try getRaw(req, client, rid)
-      case "reveal": return try reveal(req, client, rid)
-      case "rm": return try removeCredential(req, client, rid)
-      case "release": return try release(req, rid)
-      case "acquisition_status": return try acquisitionStatus(req, client, rid)
-      case "acquisition_cancel": return try acquisitionCancel(req, client, rid)
-      default:
-        throw SBError(.invalidArgs, "unknown op '\(req.op)'")
+      // Lease renewal runs on the acquisition managers' own locks.
+      if req.op == "acquisition_status" {
+        return try acquisitionStatus(req, client, rid)
+      }
+      let context = brokerState.withLock { brokerState.request(disconnected: disconnected) }
+      let prepared = try prepare(req, client: client)
+      return try brokerState.withLock {
+        try context.check()
+        switch prepared {
+        case .addCommand(let value): return try addCommandCredential(value, client, rid, context)
+        case .testCommand(let value): return try startCommandTest(value, client, rid, context)
+        case .addExternal(let value): return try addExternalSecret(value, client, rid, context)
+        case .updateExternal(let value):
+          return try updateExternalSecret(value, client, rid, context)
+        case .testExternal(let value): return try startExternalTest(value, client, rid, context)
+        case .addLoader(let value): return try addExternalLoader(value, client, rid, context)
+        case .updateLoader(let value): return try updateExternalLoader(value, client, rid, context)
+        case nil: return try route(req, client, rid, context)
+        }
       }
     } catch let e as SBError {
       var err = e
@@ -160,9 +181,66 @@ final class Broker {
     }
   }
 
+  private func route(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws -> RPCResponse {
+    switch req.op {
+    case "status": return status(rid)
+    case "whoami": return whoami(client, rid)
+    case "scopes": return scopes(rid)
+    case "list": return list(rid)
+    case "audit": return auditList(req, rid)
+    case "panic": return panic(client, rid)
+    case "import_chrome": return try importChrome(req, client, rid, context)
+    case "request_scope": return try requestScope(req, client, rid, context)
+    case "add": return try addCredential(req, rid)
+    case "test_command": return try resumeCommandTest(req, client, rid)
+    case "get_external": return try getExternalSecret(req, client, rid, context)
+    case "test_external": return try resumeExternalOperation(req, client, rid, purpose: .test)
+    case "refresh_external": return try refreshExternal(req, client, rid, context)
+    case "list_external_loaders": return try listExternalLoaders(client, rid)
+    case "get_external_loader": return try getExternalLoader(req, client, rid, context)
+    case "rm_external_loader": return try removeExternalLoader(req, client, rid)
+    case "scope_add": return try modifyScopes(req, adding: true, client: client, rid, context)
+    case "scope_rm": return try modifyScopes(req, adding: false, client: client, rid, context)
+    case "policy_set": return try policySet(req, rid)
+    case "policy_rm": return try policyRemove(req, rid)
+    case "policy_list": return policyList(rid)
+    case "exec": return try exec(req, client, rid, context)
+    case "state": return try state(req, client, rid, context)
+    case "grant": return try grantProxy(req, client, rid, context)
+    case "get": return try getRaw(req, client, rid, context)
+    case "reveal": return try reveal(req, client, rid, context)
+    case "rm": return try removeCredential(req, client, rid)
+    case "release": return try release(req, rid)
+    case "acquisition_cancel": return try acquisitionCancel(req, client, rid)
+    default: throw SBError(.invalidArgs, "unknown op '\(req.op)'")
+    }
+  }
+
+  func abandon(_ request: RPCRequest, response: RPCResponse, client: ClientIdentity) {
+    if let grant = response.grant {
+      brokerState.withLock { discardGrant(grant.grantID) }
+    }
+    if let acquisition = response.acquisition,
+      request.op != "acquisition_status", request.op != "acquisition_cancel"
+    {
+      do {
+        var request = RPCRequest(op: "acquisition_cancel")
+        request.acquisitionID = acquisition.id
+        request.acquisitionMessage = "request client disconnected"
+        _ = try brokerState.withLock {
+          try acquisitionCancel(request, client, response.requestID)
+        }
+      } catch {
+        log("could not cancel disconnected acquisition \(acquisition.id): \(error)")
+      }
+    }
+  }
+
   // MARK: - read-only ops
 
-  private func status(_ rid: String) throws -> RPCResponse {
+  private func status(_ rid: String) -> RPCResponse {
     var r = RPCResponse(ok: true, requestID: rid)
     r.status = StatusInfo(
       server: Contract.serverName, contract: Contract.version,
@@ -250,26 +328,48 @@ final class Broker {
   // MARK: - management ops
 
   private func panic(_ client: ClientIdentity, _ rid: String) -> RPCResponse {
-    let ids = grants.revokeAll()
-    for id in ids { MaterialWriter.shred(grantID: id) }
-    MaterialWriter.shredAll()
-    let proxyRevoked = proxyStore.revokeAll()
-    let acquisitionsCancelled = acquisitions.cancelAll()
-    let externalCleared = externalSecrets.clearAll(message: "cancelled by panic")
-    approval.reset()
+    let result = revokeAll(message: "cancelled by panic", shuttingDown: false).result
     audit.append(
       client: client, scope: "*", mode: "panic", decision: "n/a",
       issuedVia: nil, grantID: nil, credentialSetID: nil,
       rawExposure: false, result: "OK", requestID: rid)
     var r = RPCResponse(ok: true, requestID: rid)
+    r.panic = result
     r.message =
-      "revoked \(ids.count) grant(s) + \(proxyRevoked) proxy grant(s), "
-      + "cancelled \(acquisitionsCancelled) acquisition(s), cleared "
-      + "\(externalCleared.cachedSecrets) external secret(s), shredded material"
+      "revoked \(result.revokedGrants) grant(s), discarded \(result.revokedProxyGrants) active proxy record(s), "
+      + "cancelled \(result.cancelledAcquisitions) acquisition(s), cleared "
+      + "\(result.clearedExternalSecrets) external secret(s), shredded material"
     return r
   }
 
-  private func importChrome(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
+  func shutdown() -> Bool {
+    brokerState.withLock {
+      revokeAll(message: "owner app exited", shuttingDown: true).stoppingProcesses
+    }
+  }
+
+  private func revokeAll(message: String, shuttingDown: Bool) -> (
+    result: PanicResult, stoppingProcesses: Bool
+  ) {
+    brokerState.revokeAll(shuttingDown: shuttingDown)
+    approval.reset()
+    let ids = grants.revokeAll()
+    let proxyRevoked = proxyStore.revokeAll()
+    let acquisitionsCancelled = acquisitions.cancelAll(message: message)
+    let externalCleared = externalSecrets.clearAll(message: message)
+    MaterialWriter.shredAll()
+    return (
+      PanicResult(
+        revokedGrants: ids.count, revokedProxyGrants: proxyRevoked,
+        cancelledAcquisitions: acquisitionsCancelled + externalCleared.cancelledJobs,
+        clearedExternalSecrets: externalCleared.cachedSecrets),
+      acquisitionsCancelled > 0 || externalCleared.activeFlights > 0
+    )
+  }
+
+  private func importChrome(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws
     -> RPCResponse
   {
     guard let scopeStr = req.scope else { throw SBError(.invalidArgs, "scope required") }
@@ -278,7 +378,9 @@ final class Broker {
     let browser = try parseBrowser(req.browser)
     // Read once now: verifies access (and triggers the one-time keychain allow)
     // and gives a count for the confirmation message.
-    let cookies = try fetchLiveCookies(scope: scope, profile: profile, browser: browser)
+    let cookies = try context.prepare {
+      try fetchLiveCookies(scope: scope, profile: profile, browser: browser)
+    }
     let snapshot = req.snapshot == true
 
     let cs: CredentialSet
@@ -315,14 +417,18 @@ final class Broker {
   /// daemon reads the browser cookies (to show the user exactly what would be
   /// imported), the user approves via Touch ID, then it's stored as a live
   /// source. The agent never sees cookie values — only the names on success.
-  private func requestScope(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
+  private func requestScope(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws
     -> RPCResponse
   {
     guard let scopeStr = req.scope else { throw SBError(.invalidArgs, "scope required") }
     let scope = try Scope(scopeStr)
     let profile = try validatedBrowserProfile(req.profile ?? "Default")
     let browser = try parseBrowser(req.browser)
-    let cookies = try fetchLiveCookies(scope: scope, profile: profile, browser: browser)
+    let cookies = try context.prepare {
+      try fetchLiveCookies(scope: scope, profile: profile, browser: browser)
+    }
     guard !cookies.isEmpty else {
       throw SBError(
         .credentialExpired,
@@ -338,9 +444,10 @@ final class Broker {
       + "from \(browser.rawValue):\(profile).\n"
       + "SecretBroker will import \(cookies.count) cookie(s): \(shown)"
 
-    let d = try approval.decideImport(
-      scopeDisplay: scopeStr, label: label, identityDisplay: verifiedIdentityDisplay(client),
-      summary: summary,
+    let d = try approval.decideProvisioning(
+      context, scopeDisplay: scopeStr, label: label,
+      identityDisplay: verifiedIdentityDisplay(client),
+      mode: "import", credentialName: scopeStr, kind: "import", summary: summary,
       reason: "Import the \(scopeStr) login session")
     guard d.outcome == "approved" else {
       let timedOut = d.outcome == "timeout"
@@ -405,11 +512,7 @@ final class Broker {
   func prepareCommandCredential(
     _ req: RPCRequest
   ) throws -> PreparedCommandCredentialRegistration {
-    guard approval.commandProviderUIAvailable else {
-      throw SBError(
-        .policyForbidden,
-        "command providers require an updated SecretBroker app to review the recipe")
-    }
+    try approval.needsApp(.commandProvider)
     guard let name = req.name, let source = req.commandSource else {
       throw SBError(.invalidArgs, "name and command source required")
     }
@@ -458,16 +561,12 @@ final class Broker {
   /// so provisioning always requires a fresh one-time approval and authentication.
   func addCommandCredential(
     _ prepared: PreparedCommandCredentialRegistration,
-    _ client: ClientIdentity, _ rid: String
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     guard client.trusted == true else {
       throw SBError(.policyForbidden, "caller is not a trusted SecretBroker client")
     }
-    guard approval.commandProviderUIAvailable else {
-      throw SBError(
-        .policyForbidden,
-        "command providers require an updated SecretBroker app to review the recipe")
-    }
+    try approval.needsApp(.commandProvider)
     let credential = prepared.credential
     let recipe = prepared.recipe
     let firstScope = prepared.firstScope
@@ -476,10 +575,11 @@ final class Broker {
       + credential.scopes.map(sanitizedDisplay).joined(separator: ", ") + ".\n"
       + recipe.summary
     let decision = try approval.decideProvisioning(
-      scopeDisplay: firstScope, label: displayLabel(client),
+      context, scopeDisplay: firstScope, label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client),
       mode: "provider-add", credentialName: credential.name, kind: "provider-add",
-      summary: summary, reason: "Add the \(credential.name) command provider")
+      summary: summary, reason: "Add the \(credential.name) command provider", app: .commandProvider
+    )
     guard decision.outcome == "approved" else {
       let timedOut = decision.outcome == "timeout"
       audit.append(
@@ -507,18 +607,10 @@ final class Broker {
   /// Command button. The candidate recipe is never stored.
   func startCommandTest(
     _ prepared: PreparedCommandCredentialRegistration,
-    _ client: ClientIdentity, _ rid: String
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
-    guard client.trusted == true, client.role == .app,
-      client.capabilities?.contains(Contract.commandProviderCapability) == true
-    else {
-      throw SBError(.policyForbidden, "only the current SecretBroker app can test a command")
-    }
-    guard approval.commandProviderUIAvailable else {
-      throw SBError(
-        .policyForbidden,
-        "command tests require an updated SecretBroker app to review the recipe")
-    }
+    try requireCommandTestApp(client)
+    try approval.needsApp(.commandProvider)
     let scope = prepared.firstScope
     let recipe = prepared.recipe
     let pipeline = recipe.parse == nil ? "Credential" : "Credential → Parse"
@@ -527,11 +619,11 @@ final class Broker {
       + "If that fails, it runs each Sign-in command in Terminal and retries \(pipeline).\n"
       + recipe.summary
     let decision = try approval.decideProvisioning(
-      scopeDisplay: scope, label: displayLabel(client),
+      context, scopeDisplay: scope, label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client),
       mode: "provider-command-test", credentialName: "Unsaved command provider",
       kind: "provider-test", summary: summary,
-      reason: "Test the unsaved command provider")
+      reason: "Test the unsaved command provider", app: .commandProvider)
     guard decision.outcome == "approved" else {
       let timedOut = decision.outcome == "timeout"
       audit.append(
@@ -554,11 +646,7 @@ final class Broker {
   private func resumeCommandTest(
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
   ) throws -> RPCResponse {
-    guard client.trusted == true, client.role == .app,
-      client.capabilities?.contains(Contract.commandProviderCapability) == true
-    else {
-      throw SBError(.policyForbidden, "only the current SecretBroker app can test a command")
-    }
+    try requireCommandTestApp(client)
     guard let acquisitionID = req.acquisitionID else {
       throw SBError(.internal, "command test was not prepared by the socket server")
     }
@@ -577,11 +665,7 @@ final class Broker {
   func prepareExternalLoader(
     _ req: RPCRequest
   ) throws -> PreparedExternalLoaderRegistration {
-    guard approval.externalLoaderLibraryUIAvailable else {
-      throw SBError(
-        .policyForbidden,
-        "external loaders require an updated SecretBroker app to review the definition")
-    }
+    try approval.needsApp(.externalLoader)
     guard let draft = req.externalLoader else {
       throw SBError(.invalidArgs, "external loader definition required")
     }
@@ -615,17 +699,17 @@ final class Broker {
 
   func addExternalLoader(
     _ prepared: PreparedExternalLoaderRegistration,
-    _ client: ClientIdentity, _ rid: String
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalLoaderApp(client, action: "add an external loader")
     let loader = prepared.loader
     let decision = try approval.decideProvisioning(
-      scopeDisplay: "-", label: displayLabel(client),
+      context, scopeDisplay: "-", label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client), mode: "external-loader-add",
       credentialName: loader.name, kind: "external-loader-add",
       summary: "Add reusable Loader “\(sanitizedDisplay(loader.name))”.\n"
         + prepared.resolved.summary,
-      reason: "Add the \(loader.name) external loader")
+      reason: "Add the \(loader.name) external loader", app: .externalLoader)
     try requireManagementApproval(
       decision, client: client, scope: "-", mode: "external-loader-add",
       credentialID: loader.id, rid: rid)
@@ -643,7 +727,7 @@ final class Broker {
 
   func updateExternalLoader(
     _ prepared: PreparedExternalLoaderRegistration,
-    _ client: ClientIdentity, _ rid: String
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalLoaderApp(client, action: "update an external loader")
     guard let expectedRevision = prepared.expectedRevision,
@@ -653,6 +737,17 @@ final class Broker {
       throw SBError(.policyForbidden, "external loader changed; reload it before saving")
     }
     let dependents = externalStore.dependentRecords(loaderID: current.id)
+    func validateUpdate() throws {
+      guard externalStore.loader(id: current.id)?.revision == expectedRevision else {
+        throw SBError(.policyForbidden, "external loader changed; reload it before saving")
+      }
+      let revisions = Set(dependents.map(\.revision))
+      let currentRevisions = Set(
+        externalStore.dependentRecords(loaderID: current.id).map(\.revision))
+      guard revisions == currentRevisions else {
+        throw SBError(.policyForbidden, "dependent external secrets changed; review them again")
+      }
+    }
     let impact = dependents.map { record in
       "• \(sanitizedDisplay(record.name)): "
         + record.scopes.map(sanitizedDisplay).joined(separator: ", ")
@@ -666,10 +761,12 @@ final class Broker {
       throw SBError(.invalidArgs, "external loader impact summary exceeds 32 KiB")
     }
     let decision = try approval.decideProvisioning(
-      scopeDisplay: "-", label: displayLabel(client),
+      context, scopeDisplay: "-", label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client), mode: "external-loader-update",
       credentialName: prepared.loader.name, kind: "external-loader-update",
-      summary: summary, reason: "Update the \(prepared.loader.name) external loader")
+      summary: summary, reason: "Update the \(prepared.loader.name) external loader",
+      app: .externalLoader,
+      validate: validateUpdate)
     try requireManagementApproval(
       decision, client: client, scope: "-", mode: "external-loader-update",
       credentialID: prepared.loader.id, rid: rid)
@@ -721,14 +818,22 @@ final class Broker {
   }
 
   private func getExternalLoader(
-    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalLoaderApp(client, action: "edit an external loader")
-    guard try Biometry.authenticate(reason: "Edit an External Loader definition") else {
-      throw SBError(.approvalDenied, "edit approval denied")
-    }
     guard let id = req.credentialSetID, let loader = externalStore.loader(id: id) else {
       throw SBError(.scopeNotFound, "external loader not found")
+    }
+    guard
+      try approval.authenticate(
+        context, reason: "Edit an External Loader definition",
+        validate: {
+          guard externalStore.loader(id: id)?.revision == loader.revision else {
+            throw SBError(.policyForbidden, "external loader changed; reload it and retry")
+          }
+        })
+    else {
+      throw SBError(.approvalDenied, "edit approval denied")
     }
     var response = RPCResponse(ok: true, requestID: rid)
     response.externalLoader = loader
@@ -764,11 +869,7 @@ final class Broker {
   func prepareExternalSecret(
     _ req: RPCRequest, testing: Bool = false
   ) throws -> PreparedExternalSecretRegistration {
-    guard approval.externalSecretUIAvailable else {
-      throw SBError(
-        .policyForbidden,
-        "external secrets require an updated SecretBroker app to review the loader")
-    }
+    try approval.needsApp(.externalSecret)
     guard let source = req.externalSource else {
       throw SBError(.invalidArgs, "external secret source required")
     }
@@ -819,23 +920,31 @@ final class Broker {
 
   func updateExternalSecret(
     _ prepared: PreparedExternalSecretRegistration,
-    _ client: ClientIdentity, _ rid: String
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalApp(client, action: "update an external secret")
     guard let expectedRevision = prepared.expectedRevision else {
       throw SBError(.invalidArgs, "external secret update revision required")
     }
-    guard externalStore.record(id: prepared.record.id) != nil else {
-      throw SBError(.scopeNotFound, "external secret not found")
-    }
     let record = prepared.record
+    func validateUpdate() throws {
+      guard let current = externalStore.record(id: record.id) else {
+        throw SBError(.scopeNotFound, "external secret not found")
+      }
+      guard current.revision == expectedRevision else {
+        throw SBError(.policyForbidden, "external secret changed; reload it before saving")
+      }
+      try requireLoaderBinding(record)
+    }
+    try validateUpdate()
     let decision = try approval.decideProvisioning(
-      scopeDisplay: prepared.firstScope, label: displayLabel(client),
+      context, scopeDisplay: prepared.firstScope, label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client), mode: "external-update",
       credentialName: record.name, kind: "external-update",
       summary: "Update external secret “\(sanitizedDisplay(record.name))”.\n"
         + prepared.recipe.summary,
-      reason: "Update the \(record.name) external secret")
+      reason: "Update the \(record.name) external secret", app: .externalSecret,
+      validate: validateUpdate)
     try requireManagementApproval(
       decision, client: client, scope: prepared.firstScope, mode: "external-update",
       credentialID: record.id, rid: rid)
@@ -860,14 +969,20 @@ final class Broker {
   }
 
   private func getExternalSecret(
-    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalApp(client, action: "edit an external secret")
-    guard try Biometry.authenticate(reason: "Edit an External Secret definition") else {
-      throw SBError(.approvalDenied, "edit approval denied")
-    }
     guard let id = req.credentialSetID, let record = externalStore.record(id: id) else {
       throw SBError(.scopeNotFound, "external secret not found")
+    }
+    guard
+      try approval.authenticate(
+        context, reason: "Edit an External Secret definition",
+        validate: {
+          try requireExternalRevision(record)
+        })
+    else {
+      throw SBError(.approvalDenied, "edit approval denied")
     }
     var response = RPCResponse(ok: true, requestID: rid)
     response.externalSource = record.source
@@ -880,7 +995,7 @@ final class Broker {
 
   func addExternalSecret(
     _ prepared: PreparedExternalSecretRegistration,
-    _ client: ClientIdentity, _ rid: String
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalApp(client, action: "add an external secret")
     let record = prepared.record
@@ -889,10 +1004,11 @@ final class Broker {
       + record.scopes.map(sanitizedDisplay).joined(separator: ", ") + ".\n"
       + prepared.recipe.summary
     let decision = try approval.decideProvisioning(
-      scopeDisplay: prepared.firstScope, label: displayLabel(client),
+      context, scopeDisplay: prepared.firstScope, label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client),
       mode: "external-add", credentialName: record.name, kind: "external-add",
-      summary: summary, reason: "Connect the \(record.name) external secret")
+      summary: summary, reason: "Connect the \(record.name) external secret", app: .externalSecret,
+      validate: { try requireLoaderBinding(record) })
     try requireManagementApproval(
       decision, client: client, scope: prepared.firstScope, mode: "external-add",
       credentialID: record.id, rid: rid)
@@ -916,17 +1032,18 @@ final class Broker {
 
   func startExternalTest(
     _ prepared: PreparedExternalSecretRegistration,
-    _ client: ClientIdentity, _ rid: String
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalApp(client, action: "test an external loader")
     let summary =
       "Test this unsaved external loader. The resulting plaintext is validated "
       + "and discarded.\n" + prepared.recipe.summary
     let decision = try approval.decideProvisioning(
-      scopeDisplay: "-", label: displayLabel(client),
+      context, scopeDisplay: "-", label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client), mode: "external-test",
       credentialName: prepared.record.name, kind: "external-test",
-      summary: summary, reason: "Test the unsaved external loader")
+      summary: summary, reason: "Test the unsaved external loader", app: .externalSecret,
+      validate: { try requireLoaderBinding(prepared.record) })
     try requireManagementApproval(
       decision, client: client, scope: "-", mode: "external-test",
       credentialID: prepared.record.id, rid: rid)
@@ -940,7 +1057,7 @@ final class Broker {
   }
 
   private func refreshExternal(
-    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     try requireExternalApp(client, action: "refresh an external secret")
     if req.acquisitionID != nil {
@@ -949,13 +1066,15 @@ final class Broker {
     guard let id = req.credentialSetID, let record = externalStore.record(id: id) else {
       throw SBError(.scopeNotFound, "external secret not found")
     }
-    let recipe = try resolveExternalRecord(record)
+    let recipe = try context.prepare { try resolveExternalRecord(record) }
+    try requireExternalRevision(record)
     let decision = try approval.decideProvisioning(
-      scopeDisplay: record.scopes.first ?? "-", label: displayLabel(client),
+      context, scopeDisplay: record.scopes.first ?? "-", label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client), mode: "external-refresh",
       credentialName: record.name, kind: "external-refresh",
       summary: "Refresh “\(sanitizedDisplay(record.name))”.\n" + recipe.summary,
-      reason: "Refresh the \(record.name) external secret")
+      reason: "Refresh the \(record.name) external secret", app: .externalSecret,
+      validate: { try requireExternalRevision(record) })
     try requireManagementApproval(
       decision, client: client, scope: record.scopes.first ?? "-",
       mode: "external-refresh", credentialID: record.id, rid: rid)
@@ -998,6 +1117,34 @@ final class Broker {
         : "External secret refreshed"
     }
     return response
+  }
+
+  private func requireCommandTestApp(_ client: ClientIdentity) throws {
+    guard client.trusted == true, client.role == .app,
+      client.capabilities?.contains(Contract.commandProviderCapability) == true
+    else {
+      throw SBError(.policyForbidden, "only the current SecretBroker app can test a command")
+    }
+  }
+
+  private func requireExternalRevision(_ record: ExternalSecretRecord) throws {
+    guard externalStore.record(id: record.id)?.revision == record.revision else {
+      throw SBError(.policyForbidden, "external secret changed; reload it and retry")
+    }
+    try requireLoaderBinding(record)
+  }
+
+  private func requireStoredRevision(id: String, revision: UUID?) throws {
+    guard storedRevisions[id] == revision, vault.all.contains(where: { $0.id == id }) else {
+      throw SBError(.approvalDenied, "credential changed during approval")
+    }
+  }
+
+  private func requireLoaderBinding(_ record: ExternalSecretRecord) throws {
+    let binding = record.source.loader
+    guard externalStore.loader(id: binding.loaderID)?.revision == binding.approvedRevision else {
+      throw SBError(.policyForbidden, "selected external loader revision is no longer current")
+    }
   }
 
   private func requireExternalApp(_ client: ClientIdentity, action: String) throws {
@@ -1047,7 +1194,8 @@ final class Broker {
   }
 
   private func modifyScopes(
-    _ req: RPCRequest, adding: Bool, client: ClientIdentity, _ rid: String
+    _ req: RPCRequest, adding: Bool, client: ClientIdentity, _ rid: String,
+    _ context: BrokerState.Request
   ) throws -> RPCResponse {
     guard let id = req.credentialSetID else {
       throw SBError(.invalidArgs, "credential id required")
@@ -1057,9 +1205,10 @@ final class Broker {
     guard let existing = vault.all.first(where: { $0.id == id }) else {
       throw SBError(.scopeNotFound, "no credential \(id)")
     }
+    let revision = storedRevisions[id]
     let newTargets = targets.filter { !existing.scopes.contains($0) }
     if adding, !newTargets.isEmpty, existing.commandSource != nil {
-      guard approval.commandProviderUIAvailable,
+      guard
         case .command(let recipe) = try resolver.prepare(
           credential: existing, scope: Scope(newTargets[0]))
       else {
@@ -1072,11 +1221,12 @@ final class Broker {
         + newTargets.map(sanitizedDisplay).joined(separator: ", ") + ".\n"
         + recipe.summary
       let decision = try approval.decideProvisioning(
-        scopeDisplay: newTargets[0], label: displayLabel(client),
+        context, scopeDisplay: newTargets[0], label: displayLabel(client),
         identityDisplay: verifiedIdentityDisplay(client),
         mode: "provider-scope-add", credentialName: existing.name,
         kind: "provider-add", summary: summary,
-        reason: "Expand the \(existing.name) command-provider scopes")
+        reason: "Expand the \(existing.name) command-provider scopes", app: .commandProvider,
+        validate: { try requireStoredRevision(id: id, revision: revision) })
       guard decision.outcome == "approved" else {
         let timedOut = decision.outcome == "timeout"
         audit.append(
@@ -1099,8 +1249,15 @@ final class Broker {
       }
     }
     guard found else { throw SBError(.scopeNotFound, "no credential \(id)") }
-    approval.reset()
     let cred = vault.all.first { $0.id == id }
+    if cred?.scopes != existing.scopes {
+      storedRevisions[id] = UUID()
+      approval.reset()
+      if !adding {
+        _ = acquisitions.cancel(credentialID: id, message: "credential scopes changed")
+        revokeCredentialGrants(id)
+      }
+    }
     if existing.commandSource != nil {
       audit.append(
         client: client, scope: targets.joined(separator: ","),
@@ -1187,8 +1344,58 @@ final class Broker {
       detail: ["accounts": candidates.map(\.name).joined(separator: ", ")])
   }
 
+  private struct ProvisionOptions: Encodable {
+    let scope: String
+    let mode: GrantMode
+    let account: String?
+    let command: [String]?
+    let envNames: [String]
+    let format: String?
+    let ttl: Int
+    let maxUses: Int
+
+    init(
+      request: RPCRequest, scope: Scope, mode: GrantMode, policy: Policy, envNames: [String]
+    ) throws {
+      self.scope = scope.raw
+      self.mode = mode
+      self.account = request.account
+      self.command = mode == .exec ? request.command : nil
+      self.envNames = envNames
+      self.format = mode == .state ? (request.format ?? "playwright") : nil
+      if let value = request.ttl {
+        guard let parsed = parseDuration(value) else {
+          throw SBError(.invalidArgs, "invalid TTL '\(value)'")
+        }
+        self.ttl = parsed
+      } else {
+        self.ttl = policy.defaultTTL
+      }
+      // Grant expiry must fit in the four-digit year used on the ISO8601 wire.
+      guard ttl > 0, Date().timeIntervalSince1970 + TimeInterval(ttl) < 253_402_300_799
+      else { throw SBError(.invalidArgs, "grant TTL is out of range") }
+      self.maxUses = request.maxUses ?? policy.defaultMaxUses
+      guard maxUses > 0 else { throw SBError(.invalidArgs, "max uses must be positive") }
+    }
+
+    func fingerprint(source: String, revision: UUID?, policy: Policy) throws -> String {
+      struct Binding: Encodable {
+        let delivery: ProvisionOptions
+        let source: String
+        let revision: UUID?
+        let policy: Policy
+      }
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      let binding = Binding(delivery: self, source: source, revision: revision, policy: policy)
+      let digest = SHA256.hash(data: try encoder.encode(binding))
+      return digest.map { String(format: "%02x", $0) }.joined()
+    }
+  }
+
   private struct Provisioned {
     let grant: Grant
+    let options: ProvisionOptions
     let cookies: [Cookie]
     let credential: CredentialSet
     let token: String?
@@ -1200,223 +1407,208 @@ final class Broker {
   }
 
   private func provision(
-    _ req: RPCRequest, _ client: ClientIdentity,
-    mode: GrantMode, _ rid: String
+    _ req: RPCRequest, _ client: ClientIdentity, mode: GrantMode, _ rid: String,
+    _ context: BrokerState.Request
   ) throws -> ProvisionResult {
     guard let scopeStr = req.scope else { throw SBError(.invalidArgs, "scope required") }
     let scope = try Scope(scopeStr)
-    let selected = try selectProvisioningCredential(
-      scope: scope, scopeStr: scopeStr, account: req.account)
-    if case .external(let record) = selected {
-      return try provisionExternal(
-        req, client, mode: mode, rid, scope: scope, scopeStr: scopeStr,
-        record: record)
-    }
-    guard case .stored(let cred) = selected else {
-      throw SBError(.internal, "unsupported credential source")
-    }
-    let prepared = try resolver.prepare(credential: cred, scope: scope)
-
     let label = displayLabel(client)
     let identityKey = verifiedIdentityKey(client)
-    let pol = policies.resolve(
-      scopeHost: scope.host,
-      clientLabel: client.codeIdentifier ?? identityKey)
-    let reason =
-      "Release '\(scopeStr)' to \(verifiedIdentityDisplay(client)) "
-      + "(self-reported label: \(label), \(mode.rawValue))"
-    let operationSummary = try approvalSummary(req, mode: mode)
-    let requestFingerprint = acquisitionRequestFingerprint(
-      req, mode: mode, sourceFingerprint: prepared.fingerprint,
-      operationSummary: operationSummary)
+    let identityDisplay = verifiedIdentityDisplay(client)
+    let policyClient = client.codeIdentifier ?? identityKey
+    let policy = policies.resolve(scopeHost: scope.host, clientLabel: policyClient)
+    let environment =
+      mode == .exec ? try validatedEnvironmentNames(req.envNames ?? []).sorted() : []
+    let options = try ProvisionOptions(
+      request: req, scope: scope, mode: mode, policy: policy, envNames: environment)
+    let summary = try approvalSummary(options)
+    let selected = try selectProvisioningCredential(
+      scope: scope, scopeStr: scopeStr, account: req.account)
+    let storedRevision = storedRevisions[selected.id]
 
-    if case .command(let recipe) = prepared {
-      guard approval.commandProviderUIAvailable else {
-        throw SBError(
-          .policyForbidden,
-          "command providers require an updated SecretBroker app to review the recipe")
+    func validate() throws {
+      guard policies.resolve(scopeHost: scope.host, clientLabel: policyClient) == policy
+      else { throw SBError(.approvalDenied, "release policy changed during approval") }
+      switch selected {
+      case .stored:
+        try requireStoredRevision(id: selected.id, revision: storedRevision)
+      case .external(let record):
+        try requireExternalRevision(record)
       }
-      guard client.capabilities?.contains(Contract.commandProviderCapability) == true else {
-        throw SBError(
-          .invalidArgs,
-          "this credential requires a client with command-provider support")
+      guard
+        try selectProvisioningCredential(
+          scope: scope, scopeStr: scopeStr, account: req.account
+        ).id == selected.id
+      else { throw SBError(.approvalDenied, "selected credential changed during approval") }
+    }
+
+    func decide(
+      sourceFingerprint: String, requestFingerprint: String, sensitive: Bool,
+      forceOnce: Bool = false, app: Approval.AppRequirement = .none,
+      detail: String = ""
+    ) throws -> Approval.Decision {
+      let decision = try approval.decide(
+        context, scopeDisplay: scope.raw, label: label, identityKey: identityKey,
+        identityDisplay: identityDisplay, mode: forceOnce ? .eachTime : policy.mode,
+        requestMode: mode.rawValue, sensitive: sensitive,
+        credentialName: String(sanitizedDisplay(selected.name).prefix(128)),
+        credentialFingerprint: sourceFingerprint, requestFingerprint: requestFingerprint,
+        policyWindowSecs: policy.window ?? 300, requestSummary: summary + detail,
+        reason:
+          "Release '\(scope.raw)' to \(identityDisplay) (self-reported label: \(label), \(mode.rawValue))",
+        grantTTLSeconds: options.ttl, proxyMaxUses: mode == .proxy ? options.maxUses : nil,
+        app: app,
+        validate: validate)
+      try requireApproval(
+        decision, client: client, scope: scope.raw, mode: mode,
+        credentialID: selected.id, rid: rid)
+      return decision
+    }
+
+    switch selected {
+    case .stored(let credential):
+      let prepared = try context.prepare {
+        try resolver.prepare(credential: credential, scope: scope)
       }
+      try validate()
+      let fingerprint = try options.fingerprint(
+        source: prepared.fingerprint, revision: storedRevision, policy: policy)
+      switch prepared {
+      case .command(let recipe):
+        guard mode == .exec || mode == .proxy else {
+          throw SBError(.invalidArgs, "command providers support exec and proxy delivery only")
+        }
+        guard client.capabilities?.contains(Contract.commandProviderCapability) == true else {
+          throw SBError(
+            .invalidArgs, "this credential requires a client with command-provider support")
+        }
+        try approval.needsApp(.commandProvider)
+        if let acquisitionID = req.acquisitionID {
+          try context.check()
+          switch try acquisitions.consume(
+            id: acquisitionID, client: client, credentialID: credential.id,
+            requestFingerprint: fingerprint)
+          {
+          case .pending(let info): return .acquisition(info)
+          case .ready(let secret, let issuedVia):
+            return .ready(
+              prepareProvision(options, resolver.withToken(recipe, token: secret), issuedVia))
+          }
+        }
+        let decision = try decide(
+          sourceFingerprint: recipe.fingerprint, requestFingerprint: fingerprint, sensitive: true,
+          forceOnce: true, app: .commandProvider,
+          detail: "\nCredential provider:\n" + recipe.summary)
+        return .acquisition(
+          acquisitions.start(
+            recipe: recipe, scope: scope.raw, requestFingerprint: fingerprint,
+            requestID: rid, client: client, issuedVia: decision.issuedVia))
+      case .ready(let resolved):
+        guard req.acquisitionID == nil else {
+          throw SBError(.policyForbidden, "acquisition is not bound to this credential")
+        }
+        let decision = try decide(
+          sourceFingerprint: resolved.fingerprint, requestFingerprint: fingerprint,
+          sensitive: credential.sensitive)
+        guard resolved.cookies.allSatisfy({ !$0.isExpired }) else {
+          throw SBError(.credentialExpired, "cookies expired during approval")
+        }
+        return .ready(prepareProvision(options, resolved, decision.issuedVia))
+      }
+    case .external(let record):
       guard mode == .exec || mode == .proxy else {
-        throw SBError(
-          .invalidArgs, "command providers support exec and proxy delivery only")
+        throw SBError(.invalidArgs, "external secrets support exec and proxy delivery only")
       }
+      guard client.capabilities?.contains(Contract.externalSecretCapability) == true else {
+        throw SBError(
+          .invalidArgs, "this credential requires a client with external-secret support")
+      }
+      try approval.needsApp(.externalSecret)
+      let recipe = try context.prepare { try resolveExternalRecord(record) }
+      try validate()
+      let fingerprint = try options.fingerprint(
+        source: recipe.fingerprint, revision: nil, policy: policy)
       if let acquisitionID = req.acquisitionID {
-        switch try acquisitions.consume(
-          id: acquisitionID, client: client, credentialID: cred.id,
-          requestFingerprint: requestFingerprint)
+        try context.check()
+        switch try externalSecrets.consume(
+          id: acquisitionID, client: client, credentialID: record.id,
+          revision: record.revision, requestFingerprint: fingerprint)
         {
         case .pending(let info): return .acquisition(info)
         case .ready(let secret, let issuedVia):
-          let resolved = resolver.withToken(recipe, token: secret)
           return .ready(
-            try issueProvision(
-              req, client: client, mode: mode, rid: rid, scope: scope,
-              resolved: resolved, issuedVia: issuedVia, policy: pol))
+            prepareProvision(options, resolver.withToken(recipe, token: secret), issuedVia))
         }
       }
-
-      let providerSummary = operationSummary + "\nCredential provider:\n" + recipe.summary
-      let decision = try approval.decide(
-        scopeDisplay: scopeStr, label: label,
-        identityKey: identityKey, identityDisplay: verifiedIdentityDisplay(client),
-        mode: .eachTime, requestMode: mode.rawValue,
-        sensitive: true,
-        credentialName: String(sanitizedDisplay(cred.name).prefix(128)),
-        credentialFingerprint: recipe.fingerprint,
-        policyWindowSecs: pol.window ?? 300,
-        requestSummary: providerSummary, reason: reason,
-        allowReusable: false, requireApp: true)
-      try requireApproval(
-        decision, client: client, scope: scopeStr, mode: mode,
-        credentialID: cred.id, rid: rid)
+      if let secret = externalSecrets.cachedValue(for: record) {
+        let resolved = resolver.withToken(recipe, token: secret)
+        let decision = try decide(
+          sourceFingerprint: resolved.fingerprint, requestFingerprint: fingerprint, sensitive: true,
+          app: .externalSecret)
+        guard externalSecrets.cachedValue(for: record) == secret else {
+          throw SBError(.credentialExpired, "external secret changed or expired during approval")
+        }
+        return .ready(prepareProvision(options, resolved, decision.issuedVia))
+      }
+      guard record.source.refresh.loadOnDemand else {
+        throw SBError(
+          .credentialExpired,
+          "external secret is not loaded and on-demand loading is disabled")
+      }
+      let decision = try decide(
+        sourceFingerprint: recipe.fingerprint, requestFingerprint: fingerprint, sensitive: true,
+        forceOnce: true, app: .externalSecret, detail: "\nExternal loader:\n" + recipe.summary)
       return .acquisition(
-        acquisitions.start(
-          recipe: recipe, scope: scopeStr, requestFingerprint: requestFingerprint,
+        externalSecrets.start(
+          recipe: recipe, scope: scope.raw, requestFingerprint: fingerprint,
           requestID: rid, client: client, issuedVia: decision.issuedVia))
     }
-
-    guard case .ready(let resolved) = prepared else {
-      throw SBError(.internal, "unsupported credential source")
-    }
-    let decision = try approval.decide(
-      scopeDisplay: scopeStr, label: label,
-      identityKey: identityKey, identityDisplay: verifiedIdentityDisplay(client),
-      mode: pol.mode, requestMode: mode.rawValue,
-      sensitive: cred.sensitive,
-      credentialName: String(sanitizedDisplay(cred.name).prefix(128)),
-      credentialFingerprint: resolved.fingerprint,
-      policyWindowSecs: pol.window ?? 300,
-      requestSummary: operationSummary, reason: reason)
-    try requireApproval(
-      decision, client: client, scope: scopeStr, mode: mode,
-      credentialID: cred.id, rid: rid)
-    return .ready(
-      try issueProvision(
-        req, client: client, mode: mode, rid: rid, scope: scope,
-        resolved: resolved, issuedVia: decision.issuedVia, policy: pol))
   }
 
-  private func provisionExternal(
-    _ req: RPCRequest, _ client: ClientIdentity, mode: GrantMode, _ rid: String,
-    scope: Scope, scopeStr: String, record: ExternalSecretRecord
-  ) throws -> ProvisionResult {
-    guard client.capabilities?.contains(Contract.externalSecretCapability) == true else {
-      throw SBError(
-        .invalidArgs, "this credential requires a client with external-secret support")
-    }
-    guard approval.externalSecretUIAvailable else {
-      throw SBError(
-        .policyForbidden,
-        "external secrets require an updated SecretBroker app to display loader activity")
-    }
-    guard mode == .exec || mode == .proxy else {
-      throw SBError(.invalidArgs, "external secrets support exec and proxy delivery only")
-    }
-    let recipe = try resolveExternalRecord(record)
-    let operationSummary = try approvalSummary(req, mode: mode)
-    let requestFingerprint = acquisitionRequestFingerprint(
-      req, mode: mode, sourceFingerprint: recipe.fingerprint,
-      operationSummary: operationSummary)
-    let identityKey = verifiedIdentityKey(client)
-    let label = displayLabel(client)
-    let policy = policies.resolve(
-      scopeHost: scope.host, clientLabel: client.codeIdentifier ?? identityKey)
-
-    if let acquisitionID = req.acquisitionID {
-      switch try externalSecrets.consume(
-        id: acquisitionID, client: client, credentialID: record.id,
-        revision: record.revision, requestFingerprint: requestFingerprint)
-      {
-      case .pending(let info): return .acquisition(info)
-      case .ready(let secret, let issuedVia):
-        return .ready(
-          try issueProvision(
-            req, client: client, mode: mode, rid: rid, scope: scope,
-            resolved: resolver.withToken(recipe, token: secret),
-            issuedVia: issuedVia, policy: policy))
-      }
-    }
-
-    if let secret = externalSecrets.cachedValue(for: record) {
-      let resolved = resolver.withToken(recipe, token: secret)
-      let decision = try approval.decide(
-        scopeDisplay: scopeStr, label: label, identityKey: identityKey,
-        identityDisplay: verifiedIdentityDisplay(client), mode: policy.mode,
-        requestMode: mode.rawValue, sensitive: true,
-        credentialName: String(sanitizedDisplay(record.name).prefix(128)),
-        credentialFingerprint: resolved.fingerprint,
-        policyWindowSecs: policy.window ?? 300, requestSummary: operationSummary,
-        reason: "Release '\(scopeStr)' to \(verifiedIdentityDisplay(client)) "
-          + "(self-reported label: \(label), \(mode.rawValue))")
-      try requireApproval(
-        decision, client: client, scope: scopeStr, mode: mode,
-        credentialID: record.id, rid: rid)
-      return .ready(
-        try issueProvision(
-          req, client: client, mode: mode, rid: rid, scope: scope,
-          resolved: resolved, issuedVia: decision.issuedVia, policy: policy))
-    }
-
-    guard record.source.refresh.loadOnDemand else {
-      throw SBError(
-        .credentialExpired,
-        "external secret is not loaded and on-demand loading is disabled")
-    }
-    let summary = operationSummary + "\nExternal loader:\n" + recipe.summary
-    let decision = try approval.decide(
-      scopeDisplay: scopeStr, label: label, identityKey: identityKey,
-      identityDisplay: verifiedIdentityDisplay(client), mode: .eachTime,
-      requestMode: mode.rawValue, sensitive: true,
-      credentialName: String(sanitizedDisplay(record.name).prefix(128)),
-      credentialFingerprint: recipe.fingerprint,
-      policyWindowSecs: policy.window ?? 300, requestSummary: summary,
-      reason: "Load and release '\(scopeStr)' to \(verifiedIdentityDisplay(client))",
-      allowReusable: false, requireApp: true)
-    try requireApproval(
-      decision, client: client, scope: scopeStr, mode: mode,
-      credentialID: record.id, rid: rid)
-    return .acquisition(
-      externalSecrets.start(
-        recipe: recipe, scope: scopeStr, requestFingerprint: requestFingerprint,
-        requestID: rid, client: client, issuedVia: decision.issuedVia))
+  private func prepareProvision(
+    _ options: ProvisionOptions, _ resolved: ResolvedCredential, _ issuedVia: String
+  ) -> Provisioned {
+    let grant = grants.prepare(
+      scope: options.scope, mode: options.mode.rawValue, credentialSetID: resolved.credential.id,
+      ttl: options.ttl, maxUses: options.maxUses, issuedVia: issuedVia)
+    return Provisioned(
+      grant: grant, options: options, cookies: resolved.cookies,
+      credential: resolved.credential, token: resolved.token)
   }
 
-  private func issueProvision(
-    _ req: RPCRequest, client: ClientIdentity, mode: GrantMode, rid: String,
-    scope: Scope, resolved: ResolvedCredential, issuedVia: String, policy: Policy
-  ) throws -> Provisioned {
-    let ttl: Int
-    if let value = req.ttl {
-      guard let parsed = parseDuration(value) else {
-        throw SBError(.invalidArgs, "invalid TTL '\(value)'")
-      }
-      ttl = parsed
+  private func commitProvision(_ grant: Grant, client: ClientIdentity, rid: String) {
+    grants.commit(grant)
+    if externalStore.record(id: grant.credentialSetID) != nil {
+      externalStore.touchUsed(id: grant.credentialSetID)
     } else {
-      ttl = policy.defaultTTL
-    }
-    let maxUses = req.maxUses ?? policy.defaultMaxUses
-    guard maxUses > 0 else { throw SBError(.invalidArgs, "max uses must be positive") }
-    let grant = grants.issue(
-      scope: scope.raw, mode: mode.rawValue, credentialSetID: resolved.credential.id,
-      ttl: ttl, maxUses: maxUses, issuedVia: issuedVia)
-    if externalStore.record(id: resolved.credential.id) != nil {
-      externalStore.touchUsed(id: resolved.credential.id)
-    } else {
-      vault.touchUsed(id: resolved.credential.id)
+      vault.touchUsed(id: grant.credentialSetID)
     }
     audit.append(
-      client: client, scope: scope.raw, mode: mode.rawValue, decision: "approved",
-      issuedVia: issuedVia, grantID: grant.grantID,
-      credentialSetID: resolved.credential.id, rawExposure: mode == .raw,
-      result: "OK", requestID: rid)
-    return Provisioned(
-      grant: grant, cookies: resolved.cookies, credential: resolved.credential,
-      token: resolved.token)
+      client: client, scope: grant.scope, mode: grant.mode, decision: "approved",
+      issuedVia: grant.issuedVia, grantID: grant.grantID, credentialSetID: grant.credentialSetID,
+      rawExposure: false, result: "OK", requestID: rid)
+  }
+
+  private func createMaterial(
+    for grant: Grant, _ context: BrokerState.Request, client: ClientIdentity, rid: String,
+    write: (String) throws -> String
+  ) throws -> String {
+    do {
+      let directory = try MaterialWriter.prepareDir(grant.grantID)
+      let path = try write(directory)
+      try context.check()
+      return path
+    } catch {
+      MaterialWriter.shred(grantID: grant.grantID)
+      audit.append(
+        client: client, scope: grant.scope, mode: grant.mode, decision: "approved",
+        issuedVia: grant.issuedVia, grantID: nil, credentialSetID: grant.credentialSetID,
+        rawExposure: false,
+        result: (error as? SBError)?.code.rawValue ?? SBErrorCode.internal.rawValue,
+        requestID: rid)
+      if let error = error as? SBError { throw error }
+      throw SBError(.internal, "could not write grant material")
+    }
   }
 
   private func requireApproval(
@@ -1437,36 +1629,26 @@ final class Broker {
     }
   }
 
-  private func acquisitionRequestFingerprint(
-    _ req: RPCRequest, mode: GrantMode, sourceFingerprint: String,
-    operationSummary: String
-  ) -> String {
-    let components = [
-      req.scope ?? "", mode.rawValue, req.account ?? "", req.ttl ?? "",
-      req.maxUses.map(String.init) ?? "", operationSummary, sourceFingerprint,
-    ]
-    let digest = SHA256.hash(data: Data(components.joined(separator: "\u{1f}").utf8))
-    return digest.map { String(format: "%02x", $0) }.joined()
-  }
-
-  private func approvalSummary(_ req: RPCRequest, mode: GrantMode) throws -> String {
-    switch mode {
+  private func approvalSummary(_ options: ProvisionOptions) throws -> String {
+    switch options.mode {
     case .exec:
-      let command = (req.command ?? []).map(shellQuoted).joined(separator: " ")
-      guard !command.isEmpty else {
-        throw SBError(.invalidArgs, "exec requires a command")
+      guard let arguments = options.command, let executable = arguments.first, !executable.isEmpty,
+        arguments.allSatisfy({ !$0.contains("\0") })
+      else {
+        throw SBError(.invalidArgs, "exec requires a nonempty command with valid arguments")
       }
+      let command = arguments.map(shellQuoted).joined(separator: " ")
       guard command.utf8.count <= 1_024 else {
         throw SBError(.invalidArgs, "command display exceeds 1024 bytes")
       }
-      let environment = try validatedEnvironmentNames(req.envNames ?? []).sorted()
+      let environment = options.envNames
       if environment.isEmpty {
         return "Command: \(command)"
       }
       return "Command: \(command)\nEnvironment names: \(environment.joined(separator: ", "))"
     case .state:
-      let format = req.format ?? "playwright"
-      guard ["playwright", "netscape", "header"].contains(format) else {
+      guard let format = options.format, ["playwright", "netscape", "header"].contains(format)
+      else {
         throw SBError(.invalidArgs, "unsupported state format")
       }
       return "Create a plaintext \(format) state file."
@@ -1485,17 +1667,21 @@ final class Broker {
     return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
   }
 
-  private func exec(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
+  private func exec(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws
     -> RPCResponse
   {
-    let provisioned = try provision(req, client, mode: .exec, rid)
+    let provisioned = try provision(req, client, mode: .exec, rid, context)
     guard case .ready(let p) = provisioned else {
       var response = RPCResponse(ok: true, requestID: rid)
       if case .acquisition(let info) = provisioned { response.acquisition = info }
       return response
     }
-    let dir = try MaterialWriter.prepareDir(p.grant.grantID)
-    let jar = try MaterialWriter.writeCookieJarNetscape(cookies: p.cookies, dir: dir)
+    let jar = try createMaterial(for: p.grant, context, client: client, rid: rid) { dir in
+      try MaterialWriter.writeCookieJarNetscape(cookies: p.cookies, dir: dir)
+    }
+    commitProvision(p.grant, client: client, rid: rid)
 
     var r = RPCResponse(ok: true, requestID: rid)
     r.grant = p.grant
@@ -1505,33 +1691,38 @@ final class Broker {
       env["SECRETBROKER_TOKEN"] = token  // generic, always set
       env["KEYBROKER_TOKEN"] = token  // compatibility for pre-rename child commands
       // Union of the credential's stored env names + any per-call names.
-      let requestedNames = try validatedEnvironmentNames(req.envNames ?? [])
-      let names = Set((p.credential.injectEnv ?? []) + requestedNames)
+      let names = Set((p.credential.injectEnv ?? []) + p.options.envNames)
       for n in names where !n.isEmpty { env[n] = token }  // e.g. OPENAI_API_KEY, OPENAI_TOKEN
     }
     r.injectEnv = env
-    if let cmd = req.command?.first, (cmd as NSString).lastPathComponent == "curl" {
+    if let cmd = p.options.command?.first, (cmd as NSString).lastPathComponent == "curl" {
       r.injectArgs = ["--cookie", jar]
     }
     return r
   }
 
-  private func state(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
+  private func state(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws
     -> RPCResponse
   {
-    let provisioned = try provision(req, client, mode: .state, rid)
+    let provisioned = try provision(req, client, mode: .state, rid, context)
     guard case .ready(let p) = provisioned else {
       throw SBError(.internal, "state provisioning unexpectedly became asynchronous")
     }
-    let dir = try MaterialWriter.prepareDir(p.grant.grantID)
-    let format = req.format ?? "playwright"
-    let path: String
-    switch format {
-    case "netscape": path = try MaterialWriter.writeCookieJarNetscape(cookies: p.cookies, dir: dir)
-    case "header": path = try MaterialWriter.writeHeader(cookies: p.cookies, dir: dir)
-    case "playwright": path = try MaterialWriter.writeStorageState(cookies: p.cookies, dir: dir)
-    default: throw SBError(.invalidArgs, "unsupported state format '\(format)'")
+    guard let format = p.options.format else {
+      throw SBError(.internal, "validated state format is missing")
     }
+    let path = try createMaterial(for: p.grant, context, client: client, rid: rid) { dir in
+      switch format {
+      case "netscape":
+        return try MaterialWriter.writeCookieJarNetscape(cookies: p.cookies, dir: dir)
+      case "header": return try MaterialWriter.writeHeader(cookies: p.cookies, dir: dir)
+      case "playwright": return try MaterialWriter.writeStorageState(cookies: p.cookies, dir: dir)
+      default: throw SBError(.invalidArgs, "unsupported state format '\(format)'")
+      }
+    }
+    commitProvision(p.grant, client: client, rid: rid)
     var r = RPCResponse(ok: true, requestID: rid)
     r.grant = p.grant
     r.stateFile = StateFileResult(
@@ -1540,10 +1731,12 @@ final class Broker {
     return r
   }
 
-  private func grantProxy(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
+  private func grantProxy(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws
     -> RPCResponse
   {
-    let provisioned = try provision(req, client, mode: .proxy, rid)
+    let provisioned = try provision(req, client, mode: .proxy, rid, context)
     guard case .ready(let p) = provisioned else {
       var response = RPCResponse(ok: true, requestID: rid)
       if case .acquisition(let info) = provisioned { response.acquisition = info }
@@ -1571,7 +1764,9 @@ final class Broker {
       cookies: p.cookies,
       authHeaderName: authName, authHeaderValue: authValue,
       expiresAt: p.grant.expiresAt, usesRemaining: p.grant.maxUses)
+    try context.check()
     proxyStore.add(pg)
+    commitProvision(p.grant, client: client, rid: rid)
 
     var r = RPCResponse(ok: true, requestID: rid)
     r.grant = p.grant
@@ -1580,7 +1775,9 @@ final class Broker {
     return r
   }
 
-  private func getRaw(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
+  private func getRaw(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws
     -> RPCResponse
   {
     guard req.raw == true else { throw SBError(.invalidArgs, "get requires --raw in MVP") }
@@ -1594,13 +1791,22 @@ final class Broker {
     let selected = try selectProvisioningCredential(
       scope: scope, scopeStr: scopeStr, account: req.account)
     if case .external(let record) = selected {
-      guard let value = externalSecrets.cachedValue(for: record) else {
+      guard externalSecrets.cachedValue(for: record) != nil else {
         throw SBError(
           .credentialExpired,
           "external secret is not loaded; refresh it in the SecretBroker app")
       }
-      guard try Biometry.authenticate(reason: "Expose RAW secret for '\(scopeStr)'") else {
+      guard
+        try approval.authenticate(
+          context, reason: "Expose RAW secret for '\(scopeStr)'",
+          validate: {
+            try requireExternalRevision(record)
+          })
+      else {
         throw SBError(.approvalDenied, "approval denied")
+      }
+      guard let value = externalSecrets.cachedValue(for: record) else {
+        throw SBError(.credentialExpired, "external secret is no longer loaded")
       }
       audit.append(
         client: client, scope: scopeStr, mode: "raw", decision: "approved",
@@ -1619,7 +1825,12 @@ final class Broker {
         "command provider values are request-scoped; use exec or proxy instead of raw output")
     }
     // Raw always forces a fresh biometric approval regardless of policy.
-    guard try Biometry.authenticate(reason: "Expose RAW secret for '\(scopeStr)'") else {
+    let revision = storedRevisions[cred.id]
+    guard
+      try approval.authenticate(
+        context, reason: "Expose RAW secret for '\(scopeStr)'",
+        validate: { try requireStoredRevision(id: cred.id, revision: revision) })
+    else {
       audit.append(
         client: client, scope: scopeStr, mode: "raw", decision: "denied",
         issuedVia: "each-time", grantID: nil, credentialSetID: cred.id,
@@ -1631,11 +1842,12 @@ final class Broker {
     case .cookieSet:
       let cookies: [Cookie]
       if let live = cred.live {
-        cookies = try fetchLiveCookies(
-          scope: scope,
-          profile: live.profile,
-          browser: Browser(rawValue: live.browser) ?? .chrome
-        )
+        cookies = try context.prepare {
+          try fetchLiveCookies(
+            scope: scope, profile: live.profile,
+            browser: Browser(rawValue: live.browser) ?? .chrome)
+        }
+        try requireStoredRevision(id: cred.id, revision: revision)
       } else {
         cookies = cred.cookies.filter {
           scope.matches(cookieHost: $0.host, cookiePath: $0.path) && !$0.isExpired
@@ -1657,20 +1869,27 @@ final class Broker {
   /// Return a credential's plaintext only to the signed app, after a fresh
   /// daemon-side biometric/password check. The app also authenticates before
   /// asking, providing defense in depth.
-  private func reveal(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
+  private func reveal(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws
     -> RPCResponse
   {
     guard client.trusted == true, client.role == .app
     else {
       throw SBError(.policyForbidden, "reveal is only allowed from the signed SecretBroker app")
     }
-    guard try Biometry.authenticate(reason: "Reveal a stored SecretBroker credential") else {
-      throw SBError(.approvalDenied, "reveal approval denied")
-    }
     guard let id = req.credentialSetID else {
       throw SBError(.invalidArgs, "credential id required")
     }
+    let reason = "Reveal a stored SecretBroker credential"
     if let external = externalStore.record(id: id) {
+      guard
+        try approval.authenticate(
+          context, reason: reason,
+          validate: {
+            try requireExternalRevision(external)
+          })
+      else { throw SBError(.approvalDenied, "reveal approval denied") }
       guard let value = externalSecrets.cachedValue(for: external) else {
         throw SBError(
           .credentialExpired,
@@ -1692,6 +1911,14 @@ final class Broker {
         .policyForbidden,
         "command provider values are never persisted and cannot be revealed")
     }
+    let revision = storedRevisions[id]
+    guard
+      try approval.authenticate(
+        context, reason: reason,
+        validate: {
+          try requireStoredRevision(id: id, revision: revision)
+        })
+    else { throw SBError(.approvalDenied, "reveal approval denied") }
     let value: String
     switch cred.type {
     case .cookieSet:
@@ -1701,9 +1928,12 @@ final class Broker {
           throw SBError(.scopeNotFound, "live cookie credential has no scope")
         }
         let scope = try Scope(scopeValue)
-        cookies = try fetchLiveCookies(
-          scope: scope, profile: live.profile,
-          browser: Browser(rawValue: live.browser) ?? .chrome)
+        cookies = try context.prepare {
+          try fetchLiveCookies(
+            scope: scope, profile: live.profile,
+            browser: Browser(rawValue: live.browser) ?? .chrome)
+        }
+        try requireStoredRevision(id: id, revision: revision)
       } else {
         cookies = cred.cookies
       }
@@ -1730,6 +1960,7 @@ final class Broker {
     let removedExternal = try externalStore.remove(id: id)
     let removed = removedLocal || removedExternal
     if removed {
+      storedRevisions[id] = nil
       approval.reset()
       _ = acquisitions.cancel(credentialID: id, message: "credential was removed")
       externalSecrets.clear(id: id, message: "external secret was removed")
@@ -1749,18 +1980,25 @@ final class Broker {
     guard MaterialWriter.isValidGrantID(gid) else {
       throw SBError(.invalidArgs, "invalid grant_id")
     }
-    grants.revoke(id: gid)
-    proxyStore.revoke(id: gid)
-    MaterialWriter.shred(grantID: gid)
+    discardGrant(gid)
     var r = RPCResponse(ok: true, requestID: rid)
     r.message = "released \(gid)"
     return r
   }
 
   private func revokeCredentialGrants(_ credentialID: String) {
-    for grantID in grants.revoke(credentialSetID: credentialID) {
-      proxyStore.revoke(id: grantID)
-      MaterialWriter.shred(grantID: grantID)
+    discardGrantMaterials(grants.revoke(credentialSetID: credentialID))
+  }
+
+  private func discardGrant(_ id: String) {
+    grants.revoke(id: id)
+    discardGrantMaterials([id])
+  }
+
+  private func discardGrantMaterials(_ ids: [String]) {
+    for id in ids {
+      proxyStore.revoke(id: id)
+      MaterialWriter.shred(grantID: id)
     }
   }
 

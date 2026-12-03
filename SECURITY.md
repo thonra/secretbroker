@@ -49,6 +49,10 @@ SecretBroker does not defend against:
 - a user-configured External Loader, Parse command, interpreter, JVM, or
   child process that reads or exfiltrates a remote or cached credential;
 - a same-user process that reads an active state file;
+- upstream services that return sensitive data to the caller, including
+  credentials echoed in the response;
+- continued access to credentials, files, or responses already copied before
+  [revocation](docs/guide.md#audit-and-emergency-revocation);
 - compromise of the browser profile, login Keychain, daemon process, or signing identity;
 - deletion or wholesale replacement of the audit log by a process with filesystem access.
 
@@ -139,8 +143,8 @@ Never enable these variables for production use:
 - `SECRETBROKER_DEV_APPROVE=1` bypasses user authentication.
 - `SECRETBROKER_DEV_FILEKEY=1` stores the vault key in an owner-readable file.
 - `SECRETBROKER_DEV_ALLOW_UNSIGNED=1` trusts unsigned socket peers.
-- `SECRETBROKER_ALLOW_RAW=1` enables explicit plaintext CLI output; caller-signature
-  and fresh daemon-side authentication checks still apply.
+- `SECRETBROKER_ALLOW_RAW=1` in the daemon environment enables explicit plaintext
+  CLI output, with caller-signature and fresh daemon-side authentication checks.
 
 The `SECRETBROKER_DEV_*` switches are compiled out of release builds. Production
 deployments must set `SECRETBROKER_APPROVER_ID` to the 10-character Apple Developer

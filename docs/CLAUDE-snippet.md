@@ -18,12 +18,14 @@ through SecretBroker. Approved commands can read injected plaintext, so use only
 trusted commands. Treat state-file paths and proxy tokens as short-lived bearer
 capabilities.
 
-A "scope" is the exact host you are calling, e.g. `api.github.com`, `api.bilibili.com`.
+Use the destination host as the scope. Add a path prefix to narrow it when
+appropriate.
 
 - **MCP tools** (preferred): `sb_list_scopes` discovers scopes; `sb_exec` gives
   curl a private cookie jar or injects a Secret through environment variables;
   `sb_get_state_file` creates a Playwright state or cookie-jar file; `sb_grant`
-  creates a scope-locked proxy that injects HTTP authentication headers.
+  returns a local endpoint and proxy token. Send the HTTP request separately
+  with `X-SecretBroker-Token` and treat upstream response data as sensitive.
 - **CLI** (without MCP): use `secretbroker scopes`, `secretbroker exec`,
   `secretbroker state`, and `secretbroker grant` for the same operations.
 
