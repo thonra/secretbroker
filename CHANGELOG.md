@@ -29,6 +29,14 @@ This file records user-visible changes to SecretBroker.
   program starts and reaches SecretBroker. It opens once on first launch when
   neither agent is connected, and it changes an agent's settings only through
   that agent's own command after confirmation.
+- **Active Grants** in the menu bar lists access that needs no further approval,
+  including remembered approvals, and ends a single item without Touch ID. The
+  menu shows how many are active.
+- **History** in the menu bar shows requests, approvals, and changes, with
+  filters by credential and result and the state of the record chain.
+- Audit records include the credential name, the approved operation with known
+  credential values masked, expiry, use limits, and why access ended. Grants that
+  expire or run out of uses are recorded.
 
 ### Changed
 
@@ -62,6 +70,12 @@ This file records user-visible changes to SecretBroker.
 - A damaged audit log no longer prevents startup. SecretBroker keeps the damaged
   file, starts a new log, and shows in the app and CLI that the record chain is
   interrupted.
+- When audit logs fill up, approvals, changes, and credential use are kept
+  separately from requests that had no effect. History and `secretbroker audit`
+  show since when the records are complete. A full log is verified before it is
+  replaced, and a changed one is kept and reported.
+- Ending a grant in the app also forgets the approval that issued it.
+- `secretbroker audit` includes older logs.
 - Adding a credential scope, relaxing a policy, importing a login session, and
   deleting a credential now need approval in the menu-bar app when requested
   outside it. These commands fail when the app is not running, so scripts that

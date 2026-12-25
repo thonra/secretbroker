@@ -65,6 +65,7 @@ swift run secretbroker-check
 ./test-protocol.sh
 ./test-command-provider.sh
 ./test-external-secret.sh
+python3 scripts/test-activity.py
 ./test-app-lifecycle.sh
 python3 scripts/test-first-launch.py
 ```

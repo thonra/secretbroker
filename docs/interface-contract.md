@@ -844,7 +844,26 @@ Run `secretbroker help` for parameters.
 `release` takes a `grantID` and removes that grant's proxy access and
 broker-managed files. Use `secretbroker release --grant <id>` with the ID
 printed by `grant`, or with `grant.grantID` from the JSON receipt. Release
-leaves cached approvals intact.
+by the CLI or MCP leaves cached approvals intact. When the App releases a grant,
+the daemon also forgets the cached approval that issued it.
+
+`release` also accepts the `ap_` ID of a cached approval from `list_grants`.
+The next identical request asks again; grants already issued stay active.
+Ending access needs no approval.
+
+`list_grants` returns `activeGrants`: `grants`, `count`, and `nextExpiry`.
+`count` can exceed the number of returned items. Each item has `id`, `kind`
+(`grant` or `remembered-approval`), `credentialName`, `scope`, `mode`,
+`operation`, `client`, `startedAt`, `expiresAt`, and `limits`. `expiresAt` is
+absent when access lasts until the daemon stops. Readers must accept unknown
+kinds and more than one limit.
+
+An approver that advertises `active-grants-v1` receives the count on connection
+and whenever it changes:
+
+```json
+{"op":"grants_changed","count":2,"nextExpiry":"2026-01-01T00:05:00Z"}
+```
 
 `panic` withdraws pending approvals, clears approval reuse, revokes grants,
 cancels active acquisitions, clears cached External Secret values, and removes
@@ -1014,19 +1033,101 @@ values never appear in audit fields.
 
 The audit file is append-only by convention and owner-only by permissions. `audit --verify` rejects malformed records and hash mismatches. Rotation starts a new independent chain.
 
+### Event details
+
+`detail` is an optional string that holds a JSON object. Readers must ignore
+fields they do not know:
+
+| Field | Meaning |
+|---|---|
+| `credentialName` | Credential name when the event was recorded |
+| `operation` | The operation text shown for approval, such as the command, directory, and program |
+| `reusedApproval` | `true` when an earlier approval was reused without asking |
+| `expiresAt` | When access ends or would have ended |
+| `limits` | Array of `operation`, `max`, and `remaining` |
+| `endReason` | `released`, `ended-by-user`, `expired`, or `used-up` |
+| `unchanged` | `true` when the request had nothing to change |
+
+An operation can contain sensitive arguments. It has the same escaping as the
+approval prompt and holds at most 8,192 bytes; the approval limits apply before
+that. Known values of the selected credential are replaced with `[REDACTED]` in
+their plain, escaped, shell-quoted, and percent-encoded forms. Other encodings,
+such as Base64, cookie values shorter than four characters, and secrets that do
+not belong to the credential are not recognized. An on-demand value is known
+only after it loads. Pass secrets through the environment, not as arguments.
+
+`hash` does not cover `detail`. A second chain does:
+`detailHash = SHA256(previous detailHash + hash + detail)`, starting at
+`genesis` and skipping events without details. Daemons that do not know these
+fields ignore them and still verify the log; current daemons verify both
+chains. Removing the details of the newest events cannot be detected, like
+removing the newest events themselves while the daemon is stopped.
+
+### Rotation and retention
+
+A log larger than `SECRETBROKER_AUDIT_MAX_BYTES` is verified in the background,
+then renamed to `audit.log.1`. If it was changed or lost records, it is kept as
+a damaged log instead, with a notice. The file that `audit.log.1` replaces is
+also verified, then condensed into `audit.log.kept`. That file is a chain of its
+own and has a separate limit for each kind of record:
+
+| Kind | Limit relative to the rotation size |
+|---|---|
+| The user was asked, or acted in the App | 1 |
+| Changes that need no approval, such as a stricter policy | 1/4 |
+| Credential use without asking, and the end of any access | 1/2 |
+
+Requests that had no effect are not kept, such as ending an unknown grant or
+denials that never reached the user. A kind can displace only its own older
+records, so repeating requests that need no approval cannot remove approvals.
+When a kind exceeds its limit, its oldest records are removed. The three files
+together stay below about four times the rotation size, plus records written
+while a rotation runs. If a rotation fails, the log keeps growing instead of
+losing records.
+
+Older daemons use `audit.log` and `audit.log.1` as before and ignore
+`audit.log.kept`. Their rotation replaces `audit.log.1` without condensing it.
+
+### Reading history
+
+`audit` without `limit` returns the events of `audit.log` in `audit`, oldest
+first and without details. With `limit` (1 to 200) it returns `auditPage`,
+newest first, across all three files:
+
+```json
+{"op":"audit","limit":100,"credentialSetID":"cs_...","outcome":"denied"}
+```
+
+`outcome` is `allowed`, `denied`, `no-answer`, `failed`, or `ended`. `since`
+also applies. `nextCursor` is opaque; send it as `cursor` for the next page. If
+its file was condensed meanwhile, records from one second can repeat. A page can
+hold fewer events than `limit`. `coverage` tells how far the history reaches:
+
+| Field | Meaning |
+|---|---|
+| `recordsSince` | Time of the oldest record |
+| `completeSince` | Present once records were removed; every record since then is present |
+| `approvalsSince`, `changesSince`, `usesSince` | Present when that kind exceeded its limit; its older records are gone |
+
+`audit` with `verify: true` checks all three files and adds `auditChain` with
+`intact` and `verifiedEvents`.
+
+### Management events
+
 Management changes are audited when they succeed, are denied, time out, or fail
 for lack of an App. Modes are `add`, `import`, `scope-add`, `scope-rm`,
 `policy-set`, `policy-rm`, `rm`, `release`, and `panic`, with a `provider-`
 prefix for command-provider scope changes. For `add`, scope, policy, and `rm`
 events, `scope` holds a description that names the credential or policy and the
 change. `issuedVia` is the approval kind, `app` for a change made in the App,
-or absent when no approval was needed; `decision` is then `n/a`. The record
-format is unchanged, so older daemons can still verify the log.
+or absent when no approval was needed; `decision` is then `n/a`. Mode `expire`
+records access that ended by time or use limit.
 
 ### Damaged log
 
-At startup the daemon verifies `audit.log`. If verification fails, it renames
-the file without changing its contents and starts a new chain:
+At startup the daemon verifies `audit.log`, and rotation verifies each file it
+handles. If verification fails, the daemon renames the file without changing its
+contents. A damaged `audit.log` is followed by a new chain:
 
 | New name | Finding |
 |---|---|
@@ -1035,7 +1136,7 @@ the file without changing its contents and starts a new chain:
 
 An interrupted write leaves an incomplete last record, but so can an edit. The
 daemon reports both findings as an interrupted chain and never calls either one
-harmless. The first event of the new chain has mode `audit-recovery` and result
+harmless. An event in the current chain has mode `audit-recovery` and result
 `CHAIN_INTERRUPTED`. Its `scope` holds the new file name, the number of valid
 events before the damage, and the SHA-256 of the kept file. If the rename
 fails, the daemon does not start.

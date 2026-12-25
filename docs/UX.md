@@ -177,6 +177,24 @@ Delete asks for confirmation and permanently removes the encrypted credential
 or External Secret definition. It also revokes that credential's active grants,
 removes temporary material, cancels active loads, and clears cached plaintext.
 
+### Activity
+
+**Active Grants (N)…** and **History…** in the menu open one window with two
+tabs. The count beside the menu-bar icon appears after a second, so a short
+command does not make it flicker.
+
+- Active Grants shows each grant and remembered approval, its time and uses
+  left, and the approved operation. **End Access** or Command-Delete ends the
+  selected one at once.
+- History shows events in plain language, loads older pages while scrolling, and
+  filters by credential and result.
+- A caller's verified identity and the name it reported are separate fields.
+- Audit problems appear in the window as the text of the existing menu notice,
+  not as another alert.
+- The status line tells whether the record chain is intact and where it starts.
+
+**Revoke All Grants** stays in the menu.
+
 ### Panic
 
 “Revoke All Grants”:
@@ -372,8 +390,9 @@ Tool errors return `isError: true` with a SecretBroker error code and message.
 - Playwright state excludes localStorage.
 - Ad-hoc signing is for local development and does not establish publisher trust.
 - The fallback biometric path may not work in a headless context.
-- Audit records are available through the CLI; the app has no live audit browser.
-  It does show a warning icon and menu item for an interrupted log or failed writes.
+- History does not update while open; choose Reload or press Command-R.
+- History does not record the end of grants that stop because the app quits.
+- The verified caller is a SecretBroker program, not the agent that started it.
 - Command providers run as the current user and are not a process sandbox.
 - Swift strings cannot guarantee physical memory zeroization; provider values
   are discarded after the exec request or proxy-grant lifetime, but same-user

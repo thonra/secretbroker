@@ -62,9 +62,13 @@ SecretBroker does not defend against:
   [revocation](docs/guide.md#audit-and-emergency-revocation);
 - compromise of the browser profile, login Keychain, daemon process, or signing identity;
 - deletion or wholesale replacement of the audit log by a process with filesystem access,
-  or removal of a kept damaged log and its notice;
+  or removal of a kept damaged log and its notice. Removing only the newest
+  records while the daemon is stopped is not detected;
 - operations that complete while the audit log cannot be written. They produce a
-  warning but no record.
+  warning but no record. If the daemon stops before writing works again, the gap
+  is not recorded either;
+- secrets in approved command arguments other than the selected credential's known
+  values. The audit log records the approved operation.
 
 Command-provider recipes are user-approved code that runs with the current
 macOS user's permissions. When Parse is configured, SecretBroker pipes at most
