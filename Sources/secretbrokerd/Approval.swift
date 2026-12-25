@@ -242,6 +242,7 @@ final class Approval {
   }
 
   private static func authenticate(_ prompt: BrokerState.Prompt, reason: String) throws -> Bool? {
+    prompt.markShown()
     let approved = try Biometry.authenticate(
       reason: reason, cancelled: { prompt.cancelled || prompt.expired })
     return prompt.expired ? nil : approved

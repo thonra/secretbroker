@@ -16,6 +16,11 @@ import SecretBrokerCore
 /// A full log becomes `audit.log.1`. The log it replaces there is condensed into
 /// `audit.log.kept`, a chain of its own with a separate size limit for each
 /// `AuditKept` kind. Files are ordered in time: kept, `.1`, current.
+///
+/// A log that replaces another starts with an `audit-retention` event naming the
+/// last hash of the one before; the kept log names the first hash of the one
+/// after. A missing or replaced file is noticed that way, and `coverage` then
+/// claims only what follows it.
 final class AuditLog {
   /// Called with every current notice whenever the list changes.
   var onNotices: (([String]) -> Void)?
@@ -27,9 +32,11 @@ final class AuditLog {
   private var rotationSize = Contract.auditMaxBytes
   private var rotating = false
   private let rotationQueue = DispatchQueue(label: "com.secretbroker.audit.rotation")
-  private var lastHash: String = "genesis"
-  private var lastDetailHash: String = "genesis"
+  /// The current log. Its chain advances only when a record is on disk.
+  private var chain = Inspection()
   private var needsNewline = false
+  /// Results for the older logs, which change only when they are replaced.
+  private var olderLogs: [String: (file: FileState, found: Inspection)] = [:]
   private var preservedNotices: [String] = []
   private var lostEvents = 0
   private var everLost = false
@@ -55,10 +62,62 @@ final class AuditLog {
 
   private struct Inspection {
     var count = 0
+    var firstHash: String?
     var lastHash = "genesis"
     var lastDetailHash = "genesis"
     var damage: Damage?
     var endsWithNewline = true
+    /// Time of the first event, and of the first that is not a retention event.
+    var start: Date?
+    var oldestRecord: Date?
+    var link: Link?
+    /// Records are missing before this time.
+    var gapEnd: Date?
+
+    mutating func add(_ event: AuditEvent) {
+      if count == 0 {
+        firstHash = event.hash
+        start = event.ts
+        if event.mode == AuditEvent.retentionMode {
+          link =
+            event.detail.flatMap {
+              try? WireJSON.decoder.decode(Link.self, from: Data($0.utf8))
+            } ?? Link()
+        }
+      }
+      if oldestRecord == nil, event.mode != AuditEvent.retentionMode { oldestRecord = event.ts }
+      if ["audit-gap", "audit-recovery"].contains(event.mode) {
+        gapEnd = AuditLog.after(event.ts)
+      }
+      count += 1
+      lastHash = event.hash
+      lastDetailHash = event.detailHash ?? lastDetailHash
+    }
+  }
+
+  /// Detail of a retention event.
+  private struct Link: Codable {
+    /// In a log that replaced another. Absent when that one was not there.
+    var previousLog: String?
+    /// In the kept log.
+    var nextLog: String?
+    var coverage: AuditCoverage?
+  }
+
+  private struct FileState: Equatable {
+    let inode: UInt64
+    let size: Int64
+    let seconds: Int
+    let nanoseconds: Int
+
+    init?(_ path: String) {
+      var info = stat()
+      guard stat(path, &info) == 0 else { return nil }
+      inode = UInt64(info.st_ino)
+      size = Int64(info.st_size)
+      seconds = info.st_mtimespec.tv_sec
+      nanoseconds = info.st_mtimespec.tv_nsec
+    }
   }
 
   private static let canonical: JSONEncoder = {
@@ -77,12 +136,19 @@ final class AuditLog {
       if let damage = found.damage {
         record(try setAside(path, damage, data: data, validCount: found.count))
       } else {
-        lastHash = found.lastHash
-        lastDetailHash = found.lastDetailHash
+        chain = found
         needsNewline = !found.endsWithNewline
       }
     }
+    if chain.count == 0, lostEvents == 0,
+      [rotatedPath, keptPath].contains(where: FileManager.default.fileExists(atPath:))
+    {
+      // The log that followed these is gone.
+      record(linkEvent(previousLog: nil))
+    }
     preservedNotices = Self.preservedNotices(besides: path)
+    // Reading them takes a while, and the first page of the history needs it.
+    rotationQueue.async { [weak self] in _ = self?.coverage() }
   }
 
   /// Problems the user should see: interrupted chains and lost records.
@@ -114,12 +180,13 @@ final class AuditLog {
       {
         lostEvents = 0
       }
-      let event = AuditEvent(
-        ts: Date(), requestID: requestID, client: client, scope: scope,
-        mode: mode, decision: decision, issuedVia: issuedVia,
-        grantID: grantID, credentialSetID: credentialSetID,
-        rawExposure: rawExposure, result: result,
-        prevHash: "", hash: "", detail: details.flatMap(Self.encoded))
+      let event = Self.bounded(
+        AuditEvent(
+          ts: Date(), requestID: requestID, client: client, scope: scope,
+          mode: mode, decision: decision, issuedVia: issuedVia,
+          grantID: grantID, credentialSetID: credentialSetID,
+          rawExposure: rawExposure, result: result,
+          prevHash: "", hash: "", detail: details.flatMap(Self.encoded)))
       // Never record an event after a gap that is itself unrecorded.
       if lostEvents > 0 || !write(event) {
         lostEvents += 1
@@ -146,7 +213,9 @@ final class AuditLog {
     let cutoff = sinceSeconds.map { Date().addingTimeInterval(TimeInterval(-$0)) }
     var events: [AuditEvent] = []
     for line in data.split(separator: UInt8(ascii: "\n")) {
-      guard var ev = try? WireJSON.decoder.decode(AuditEvent.self, from: line) else { continue }
+      guard var ev = try? WireJSON.decoder.decode(AuditEvent.self, from: line),
+        ev.mode != AuditEvent.retentionMode
+      else { continue }
       if let cutoff, ev.ts < cutoff { continue }
       // This unpaged form must stay as small as it was before details existed.
       ev.detail = nil
@@ -205,7 +274,7 @@ final class AuditLog {
           return false
         }
         guard var event = try? WireJSON.decoder.decode(AuditEvent.self, from: line),
-          event.mode != Self.keptHeader,
+          event.mode != AuditEvent.retentionMode,
           cutoff.map({ event.ts >= $0 }) ?? true,
           resumeAt.map({ event.ts <= $0 }) ?? true,
           credentialID == nil || event.credentialSetID == credentialID,
@@ -229,16 +298,27 @@ final class AuditLog {
   private static let pageBytes = 400_000
   private static let maxPageLineBytes = 32_768
 
-  /// Long caller-supplied text must not make a page too large to send.
-  private static func shortened(_ event: AuditEvent) -> AuditEvent {
+  /// Limits text that a request can choose, so that no event needs much space.
+  private static func bounded(_ event: AuditEvent) -> AuditEvent {
     var event = event
-    func short(_ text: String) -> String {
-      text.utf8.count <= 1_024 ? text : String(text.prefix(256)) + "…"
+    let name = ActivityText.maxNameBytes
+    event.client.declaredLabel = event.client.declaredLabel.map { shortenedText($0, bytes: name) }
+    event.client.exePath = shortenedText(event.client.exePath, bytes: 1_024)
+    event.client.codeSignature = shortenedText(event.client.codeSignature, bytes: 512)
+    event.client.codeIdentifier = event.client.codeIdentifier.map { shortenedText($0, bytes: name) }
+    event.client.capabilities = event.client.capabilities.map {
+      $0.prefix(16).map { shortenedText($0, bytes: 64) }
     }
-    event.client.declaredLabel = event.client.declaredLabel.map(short)
-    event.client.exePath = short(event.client.exePath)
+    event.scope = shortenedText(event.scope, bytes: 2_048)
+    event.grantID = event.grantID.map { shortenedText($0, bytes: 128) }
+    event.credentialSetID = event.credentialSetID.map { shortenedText($0, bytes: 128) }
+    return event
+  }
+
+  /// Logs from earlier versions can hold events that are too large to send.
+  private static func shortened(_ event: AuditEvent) -> AuditEvent {
+    var event = bounded(event)
     event.client.capabilities = nil
-    event.scope = short(event.scope)
     if let detail = event.detail, detail.utf8.count > maxPageLineBytes / 2 {
       event.detail = nil
       event.detailHash = nil
@@ -285,7 +365,7 @@ final class AuditLog {
   func verify() -> (ok: Bool, count: Int, brokenAt: Int?) {
     // Hash outside the queue, so that a long log does not delay new records.
     let (data, expected) = queue.sync {
-      (try? Data(contentsOf: URL(fileURLWithPath: path)), lastHash)
+      (try? Data(contentsOf: URL(fileURLWithPath: path)), chain.lastHash)
     }
     guard let data else {
       let missing = !FileManager.default.fileExists(atPath: path)
@@ -335,10 +415,8 @@ final class AuditLog {
           found.damage = .invalid
           return found
         }
-        found.lastDetailHash = event.detailHash ?? found.lastDetailHash
       }
-      found.lastHash = event.hash
-      found.count += 1
+      found.add(event)
       each?(event, line.count + 1)
     }
     return found
@@ -436,12 +514,10 @@ final class AuditLog {
 
   // MARK: - rotation
 
-  private static let keptHeader = "audit-retention"
-
   private static func keptBytes(_ kind: AuditKept) -> Int {
     switch kind {
     case .approval: return Contract.auditMaxBytes
-    case .change: return Contract.auditMaxBytes / 4
+    case .refusal, .credential, .change: return Contract.auditMaxBytes / 4
     case .use: return Contract.auditMaxBytes / 2
     }
   }
@@ -458,7 +534,7 @@ final class AuditLog {
       let checked = data[..<(data.lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? 0)]
       let found = inspect(checked)
       let condensed = Result {
-        found.damage == nil ? try condenseRotated() : (damaged: [], prepared: false)
+        found.damage == nil ? try condenseRotated(before: found) : (damaged: [], prepared: false)
       }
       queue.sync {
         let before = currentNotices
@@ -483,7 +559,7 @@ final class AuditLog {
       if found.damage == nil {
         found = data.map { inspect($0.dropFirst(checkedBytes), after: found) } ?? found
         // Catches missing records at the end, too.
-        if found.damage == nil, data == nil || found.lastHash != lastHash {
+        if found.damage == nil, data == nil || found.lastHash != chain.lastHash {
           found.damage = .invalid
         }
       }
@@ -492,11 +568,12 @@ final class AuditLog {
       } else {
         if prepared { try Self.move(keptPath + ".new", to: keptPath) }
         try Self.move(path, to: rotatedPath)
+        olderLogs[rotatedPath] = FileState(rotatedPath).map { ($0, found) }
       }
-      lastHash = "genesis"
-      lastDetailHash = "genesis"
+      chain = Inspection()
       needsNewline = false
       rotationSize = Contract.auditMaxBytes
+      if found.damage == nil { record(linkEvent(previousLog: found.lastHash)) }
       damaged.forEach(record)
     } catch {
       let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int) ?? 0
@@ -515,36 +592,36 @@ final class AuditLog {
 
   /// Prepares `audit.log.kept.new` with what must outlive `audit.log.1`, which
   /// this rotation replaces. Also returns events for logs found damaged.
-  private func condenseRotated() throws -> (damaged: [AuditEvent], prepared: Bool) {
+  private func condenseRotated(
+    before current: Inspection
+  ) throws -> (damaged: [AuditEvent], prepared: Bool) {
     let prepared = keptPath + ".new"
     unlink(prepared)
     typealias Record = (event: AuditEvent, bytes: Int)
     var damaged: [AuditEvent] = []
-    func load(_ file: String) throws -> [Record]? {
+    func load(_ file: String) throws -> (records: [Record], found: Inspection)? {
       guard FileManager.default.fileExists(atPath: file) else { return nil }
       var records: [Record] = []
       let data = try? Data(contentsOf: URL(fileURLWithPath: file))
       let found =
         data.map { inspect($0) { records.append(($0, $1)) } } ?? Inspection(damage: .invalid)
-      guard let damage = found.damage else { return records }
+      guard let damage = found.damage else { return (records, found) }
       damaged.append(try setAside(file, damage, data: data, validCount: found.count))
       return nil
     }
     guard let retired = try load(rotatedPath) else { return (damaged, false) }
-    let retained = retired.filter { $0.event.kept != nil }
-    if retained.isEmpty, FileManager.default.fileExists(atPath: keptPath) {
-      return (damaged, false)
-    }
+    let older = try load(keptPath)
+    var coverage = Self.reach(kept: older?.found, rotated: retired.found, current: current).kinds
 
-    var records = try load(keptPath) ?? []
-    var coverage = AuditCoverage()
-    if let header = records.first?.event, header.mode == Self.keptHeader {
-      coverage = Self.coverage(from: header)
-      records.removeFirst()
-    }
+    var records = older?.records ?? []
     // Both logs hold the same records if an earlier attempt stopped halfway.
     let known = Set(records.map { Self.identity($0.event) })
-    records += retained.filter { !known.contains(Self.identity($0.event)) }
+    records += retired.records.map { record in
+      // An earlier version did not limit the text.
+      guard record.bytes > 8_192 else { return record }
+      let event = Self.bounded(record.event)
+      return (event, (try? Self.canonical.encode(event).count + 1) ?? record.bytes)
+    }.filter { !known.contains(Self.identity($0.event)) }
     var used: [AuditKept: Int] = [:]
     var full: Set<AuditKept> = []
     var newestFirst: [AuditEvent] = []
@@ -554,15 +631,12 @@ final class AuditLog {
       if !full.contains(kind), used[kind, default: 0] <= Self.keptBytes(kind) {
         newestFirst.append(event)
       } else if full.insert(kind).inserted {
-        coverage[kind] = event.ts
+        coverage[kind] = max(coverage[kind] ?? event.ts, Self.after(event.ts))
       }
     }
 
-    var header = internalEvent(
-      mode: Self.keptHeader, scope: "records kept from older logs", result: "OK")
-    header.detail = (try? Self.canonical.encode(coverage)).map {
-      String(decoding: $0, as: UTF8.self)
-    }
+    let header = retentionEvent(
+      "records kept from older logs", Link(nextLog: current.firstHash, coverage: coverage))
     var output = Data()
     var hash = "genesis"
     var detailHash = "genesis"
@@ -588,34 +662,109 @@ final class AuditLog {
     ]
   }
 
-  private static func coverage(from header: AuditEvent) -> AuditCoverage {
-    header.detail.flatMap {
-      try? WireJSON.decoder.decode(AuditCoverage.self, from: Data($0.utf8))
-    } ?? AuditCoverage()
+  private func retentionEvent(_ scope: String, _ link: Link) -> AuditEvent {
+    var event = internalEvent(mode: AuditEvent.retentionMode, scope: scope, result: "OK")
+    event.detail = (try? Self.canonical.encode(link)).map { String(decoding: $0, as: UTF8.self) }
+    return event
+  }
+
+  private func linkEvent(previousLog: String?) -> AuditEvent {
+    retentionEvent(
+      previousLog == nil ? "the previous log is missing" : "continues audit.log.1",
+      Link(previousLog: previousLog))
+  }
+
+  // MARK: - coverage
+
+  /// The start of the next second. Records hold whole seconds, so a missing one
+  /// can share its time with one that is present.
+  private static func after(_ time: Date) -> Date {
+    Date(timeIntervalSince1970: time.timeIntervalSince1970.rounded(.down) + 1)
+  }
+
+  /// Since when every record is present, and since when for each kind. What
+  /// happened before the oldest log is unknown and counts as missing.
+  private static func reach(
+    kept: Inspection?, rotated: Inspection?, current: Inspection
+  ) -> (all: Date, kinds: AuditCoverage) {
+    var oldest = current
+    var gap = current.gapEnd ?? .distantPast
+    var next = [current.firstHash]
+    var isFirst = rotated == nil
+    // Versions that did not name the previous log replaced it only by rotation.
+    if let rotated, rotated.damage == nil, rotated.count > 0,
+      current.link == nil || current.link?.previousLog == rotated.lastHash
+    {
+      oldest = rotated
+      gap = max(gap, rotated.gapEnd ?? .distantPast)
+      next.append(rotated.firstHash)
+      isFirst = true
+    }
+    var older = AuditCoverage()
+    if let kept {
+      isFirst = false
+      if kept.damage == nil, let link = kept.link, let first = link.nextLog, next.contains(first) {
+        older = link.coverage ?? older
+      }
+    }
+    let start = oldest.start ?? Date()
+    let all = isFirst && oldest.link == nil ? start : after(start)
+    var kinds = AuditCoverage()
+    for kind in AuditKept.allCases { kinds[kind] = max(older[kind] ?? all, gap) }
+    return (max(all, gap), kinds)
   }
 
   private func coverage() -> AuditCoverage {
-    let kept = Self.firstEvents(in: keptPath)
-    let recent = Self.firstEvents(in: rotatedPath).first ?? Self.firstEvents(in: path).first
-    guard let header = kept.first, header.mode == Self.keptHeader else {
-      var coverage = AuditCoverage()
-      coverage.recordsSince = recent?.ts
-      return coverage
+    for _ in 0..<5 {
+      let coverage = queue.sync { knownCoverage() }
+      if let coverage { return coverage }
+      // Not on the queue, so that a long log does not delay new records.
+      for file in [rotatedPath, keptPath] {
+        guard let state = FileState(file) else { continue }
+        let data = try? Data(contentsOf: URL(fileURLWithPath: file))
+        let found = data.map { inspect($0) } ?? Inspection(damage: .invalid)
+        queue.sync { if FileState(file) == state { olderLogs[file] = (state, found) } }
+      }
     }
-    var coverage = Self.coverage(from: header)
-    coverage.completeSince = recent?.ts ?? header.ts
-    coverage.recordsSince = kept.dropFirst().first?.ts ?? coverage.completeSince
+    // The files keep changing.
+    var coverage = AuditCoverage()
+    coverage.recordsSince = Date()
     return coverage
   }
 
-  /// Up to two events from the start of a log.
-  private static func firstEvents(in file: String) -> [AuditEvent] {
-    guard let handle = FileHandle(forReadingAtPath: file) else { return [] }
+  /// Nil until the older logs have been inspected.
+  private func knownCoverage() -> AuditCoverage? {
+    var older: [Inspection?] = []
+    for file in [keptPath, rotatedPath] {
+      let state = FileState(file)
+      guard state == nil || olderLogs[file]?.file == state else { return nil }
+      older.append(state == nil ? nil : olderLogs[file]?.found)
+    }
+    var current = chain
+    if lostEvents > 0 || (chain.count > 0 && Self.firstHash(in: path) != chain.firstHash) {
+      current.gapEnd = Self.after(Date())
+    }
+    var (all, coverage) = Self.reach(kept: older[0], rotated: older[1], current: current)
+    coverage.recordsSince = (older + [current]).compactMap { $0?.oldestRecord }.first
+    guard let oldest = coverage.recordsSince, oldest < all else {
+      // Nothing older is on hand, so the start of the records says it all.
+      var whole = AuditCoverage()
+      whole.recordsSince = coverage.recordsSince
+      return whole
+    }
+    for kind in AuditKept.allCases { coverage[kind] = min(coverage[kind] ?? all, all) }
+    coverage.completeSince = all
+    return coverage
+  }
+
+  private static func firstHash(in file: String) -> String? {
+    guard let handle = FileHandle(forReadingAtPath: file) else { return nil }
     defer { try? handle.close() }
-    // Longer than two records with full details and ordinary client text.
-    let data = (try? handle.read(upToCount: 131_072)) ?? Data()
-    return data.split(separator: UInt8(ascii: "\n"), maxSplits: 2).prefix(2).compactMap {
-      try? WireJSON.decoder.decode(AuditEvent.self, from: $0)
+    // Longer than a record can be, unless an earlier version wrote it.
+    var data = (try? handle.read(upToCount: 65_536)) ?? Data()
+    if !data.contains(UInt8(ascii: "\n")) { data += (try? handle.readToEnd()) ?? Data() }
+    return data.split(separator: UInt8(ascii: "\n"), maxSplits: 1).first.flatMap {
+      try? WireJSON.decoder.decode(AuditEvent.self, from: $0).hash
     }
   }
 
@@ -629,17 +778,15 @@ final class AuditLog {
     return event
   }
 
-  /// Links the event to the chain and writes it whole or not at all. The chain
-  /// advances only when the record is on disk.
+  /// Links the event to the chain and writes it whole or not at all.
   private func write(_ event: AuditEvent) -> Bool {
-    let event = linked(event, hash: lastHash, detailHash: lastDetailHash)
+    let event = linked(event, hash: chain.lastHash, detailHash: chain.lastDetailHash)
     do {
       var line = needsNewline ? Data("\n".utf8) : Data()
       line += try AuditLog.canonical.encode(event)
       line += Data("\n".utf8)
       try Self.append(line, to: path)
-      lastHash = event.hash
-      lastDetailHash = event.detailHash ?? lastDetailHash
+      chain.add(event)
       needsNewline = false
       writeError = nil
       return true

@@ -20,7 +20,7 @@ enum CLIClient {
 
   /// Collects every page, because a full log does not fit in one response.
   /// Returns the events oldest first.
-  static func readAudit(_ request: RPCRequest) throws -> RPCResponse {
+  static func readAudit(_ request: RPCRequest, json: Bool) throws -> RPCResponse {
     var request = request
     request.limit = 200
     var events: [AuditEvent] = []
@@ -32,7 +32,7 @@ enum CLIClient {
       guard let next = page.nextCursor else {
         response.auditPage = nil
         response.audit = events.reversed()
-        if let coverage = page.coverage, coverage.completeSince != nil {
+        if let coverage = page.coverage, !json || coverage.completeSince != nil {
           response.message = ActivityText.coverage(coverage)
         }
         return response

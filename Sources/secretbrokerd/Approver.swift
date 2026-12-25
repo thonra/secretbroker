@@ -43,6 +43,7 @@ final class Approver {
       }
     }
     guard write(data) else { return nil }
+    prompt.markShown()
 
     while !prompt.cancelled && !prompt.expired && alive {
       if let result = lock.withLock({ decision }), !prompt.cancelled, !prompt.expired {

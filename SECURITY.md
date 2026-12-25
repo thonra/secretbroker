@@ -62,8 +62,11 @@ SecretBroker does not defend against:
   [revocation](docs/guide.md#audit-and-emergency-revocation);
 - compromise of the browser profile, login Keychain, daemon process, or signing identity;
 - deletion or wholesale replacement of the audit log by a process with filesystem access,
-  or removal of a kept damaged log and its notice. Removing only the newest
+  or removal of a kept damaged log and its notice. History no longer claims to be
+  complete for the time before a missing or damaged log. Removing only the newest
   records while the daemon is stopped is not detected;
+- the loss of older audit records when the log is full. Records of what the user
+  approved have their own space, which requests without approval do not use;
 - operations that complete while the audit log cannot be written. They produce a
   warning but no record. If the daemon stops before writing works again, the gap
   is not recorded either;

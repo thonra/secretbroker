@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -86,16 +87,38 @@ class ActivityTest(unittest.TestCase):
             self.daemon = None
             self.sock.unlink(missing_ok=True)
 
-    def rpc(self, **request):
-        channel = Channel(self.sock)
+    def rpc(self, _name=None, **request):
+        channel = Channel.__new__(Channel)
+        channel.socket = lifecycle.socket.socket(lifecycle.socket.AF_UNIX)
+        channel.socket.connect(str(self.sock))
+        channel.buffer = b""
         try:
+            channel.send(op="hello", contract="0.1", clientLabel=_name)
+            channel.read()
             channel.send(**request)
             return channel.read()
         finally:
             channel.close()
 
-    def ok(self, **request):
-        return succeeds(self.rpc(**request))
+    def ok(self, _name=None, **request):
+        return succeeds(self.rpc(_name, **request))
+
+    def answer(self, approved):
+        """Connect an App that answers every prompt, or none when `approved` is None."""
+        app = Channel(self.sock, approver=True)
+
+        def run():
+            while True:
+                try:
+                    prompt = app.read(timeout=60)
+                except (AssertionError, OSError, TimeoutError, ValueError):
+                    return
+                if prompt["op"] == "approval_request" and approved is not None:
+                    app.send(op="approval_decision", id=prompt["id"], approved=approved,
+                             grantScope="once")
+
+        threading.Thread(target=run, daemon=True).start()
+        self.addCleanup(app.close)
 
     def add(self, name="demo", value=TOKEN, scope=SCOPE):
         return self.ok(op="add", name=name, value=value, scopes=[scope])["credentials"][0]["id"]
@@ -420,9 +443,263 @@ class ActivityTest(unittest.TestCase):
         self.assertLess(len(events), 304)
         self.assertLess(self.log_bytes(), 6 * self.LIMIT)
         # Some use without asking is gone, and the history says since when.
-        self.assertIn("usesSince", coverage)
-        self.assertNotIn("approvalsSince", coverage)
-        self.assertNotIn("changesSince", coverage)
+        self.assertGreater(coverage["usesSince"], events[-1]["ts"])
+        self.assertEqual(coverage["approvalsSince"], events[-1]["ts"])
+        self.assertEqual(coverage["changesSince"], events[-1]["ts"])
+
+    LONG_NAME = "agent " + "x" * 900_000
+
+    def approve(self, count=3):
+        self.add()
+        self.answer(True)
+        for number in range(count):
+            self.ok(op="exec", scope=SCOPE, command=["approved", str(number)])
+
+    def approved(self):
+        return [event for event in self.events_of("exec") if event["decision"] == "approved"]
+
+    def events_of(self, *modes):
+        return [event for event in self.history()[0] if event["mode"] in modes]
+
+    def test_long_client_text_is_shortened_visibly(self):
+        self.start()
+        self.add()
+        self.ok(self.LONG_NAME, op="grant", scope=SCOPE)
+        self.rpc(self.LONG_NAME, op="rm", credentialSetID="cs_" + "y" * 100_000)
+        self.ok(op="policy_set", scope="other.example", policyClient="z" * 100_000,
+                policyMode="each-time")
+        self.ok(self.LONG_NAME, op="release", grantID="gr_" + "0" * 100_000)
+        self.assertLess(self.log_bytes(), 12_000)
+        grant = self.events("proxy")[0]
+        for client in (grant["client"], self.grants()[0]["client"]):
+            name = client["declaredLabel"]
+            self.assertLessEqual(len(name.encode()), 256)
+            self.assertTrue(name.startswith("agent xxx"), name)
+            self.assertIn("bytes omitted", name)
+        policy = self.events("policy-set")[0]["scope"]
+        self.assertTrue(policy.startswith("other.example [zzz"), policy)
+        self.assertIn("bytes omitted", policy)
+        self.assertTrue(policy.endswith("]: each-time to each-time"), policy)
+        self.assertTrue(self.ok(op="audit", verify=True)["auditChain"]["intact"])
+
+    def test_refused_requests_do_not_displace_approvals(self):
+        self.start(SECRETBROKER_AUDIT_MAX_BYTES=str(self.LIMIT))
+        self.approve()
+        self.answer(False)
+        for number in range(80):
+            self.rpc(self.LONG_NAME if number % 20 == 0 else "agent", op="exec", scope=SCOPE,
+                     command=["refused", str(number), "x" * 900])
+        self.flood(150)
+        events, coverage = self.history()
+        self.assertEqual(len(self.approved()), 3)
+        refused = [event for event in events if event["decision"] == "denied"]
+        self.assertTrue(0 < len(refused) < 80, len(refused))
+        # The oldest refusals are gone, and only the history of refusals says so.
+        self.assertGreaterEqual(coverage["refusalsSince"], refused[-1]["ts"])
+        self.assertLessEqual(coverage["approvalsSince"], self.approved()[-1]["ts"])
+
+    def test_requests_that_were_never_shown_are_told_apart_and_not_kept(self):
+        self.start(SECRETBROKER_AUDIT_MAX_BYTES=str(self.LIMIT), SECRETBROKER_APPROVAL_TIMEOUT="2")
+        self.approve()
+        self.answer(None)
+        threads = [
+            threading.Thread(target=self.rpc, kwargs=dict(
+                op="exec", scope=SCOPE, command=["waiting", str(number), "x" * 900]))
+            for number in range(40)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        waiting = [json.loads(line) for file in (self.log, self.home / "audit.log.1")
+                   if file.exists() for line in file.read_text().splitlines()]
+        waiting = [event for event in waiting if event["decision"] == "timeout"]
+        shown = [event for event in waiting if not self.details(event).get("notShown")]
+        self.assertGreater(len(waiting), len(shown) + 5)
+        self.flood(200)
+        self.assertEqual(len(self.approved()), 3)
+        kept = [event for event in self.history()[0] if event["decision"] == "timeout"]
+        self.assertTrue(0 < len(kept) < 4, len(kept))
+        self.assertFalse(any(self.details(event).get("notShown") for event in kept))
+
+    def test_changes_without_a_prompt_do_not_displace_credential_changes(self):
+        self.start(SECRETBROKER_AUDIT_MAX_BYTES=str(self.LIMIT))
+        for number in range(3):
+            self.add(name=f"demo{number}", scope=f"s{number}.example")
+        identifier = self.ok(op="list")["credentials"][0]["id"]
+        for number in range(100):
+            self.ok(self.LONG_NAME if number % 25 == 0 else "agent", op="policy_set",
+                    scope=f"h{number}.example", policyClient="c" * 5_000, policyMode="each-time",
+                    window="1m")
+            # Removing a scope that is not there changes nothing.
+            self.ok(op="scope_rm", credentialSetID=identifier, scopes=[f"absent{number}.example"])
+        self.flood(100)
+        events, coverage = self.history()
+        self.assertEqual(sum(event["mode"] == "add" for event in events), 3)
+        self.assertLess(sum(event["mode"] == "policy-set" for event in events), 100)
+        self.assertLess(self.log_bytes(), 6 * self.LIMIT)
+        self.assertLessEqual(coverage["credentialChangesSince"],
+                             [event for event in events if event["mode"] == "add"][-1]["ts"])
+
+    def test_known_values_are_masked_in_the_caller_name(self):
+        self.start()
+        self.add()
+        self.ok(f"agent {TOKEN}", op="exec", scope=SCOPE, command=["true"])
+        self.ok(f"agent {TOKEN}" + "x" * 5_000, op="grant", scope=SCOPE)
+        self.ok("agent second-fake-value", op="add", name="second", value="second-fake-value",
+                scopes=["second.example"])
+        for text in (self.log.read_text(), json.dumps(self.grants())):
+            self.assertNotIn("fake token", text)
+            self.assertNotIn("second-fake", text)
+        self.assertEqual(self.events("exec")[0]["client"]["declaredLabel"], "agent [REDACTED]")
+        # Anyone may ask this, so the answer must not confirm a guess.
+        self.assertEqual(self.ok(TOKEN, op="whoami")["identity"]["declaredLabel"], TOKEN)
+
+    # What the history claims to hold
+
+    SINCE = ["approvalsSince", "refusalsSince", "credentialChangesSince", "changesSince",
+             "usesSince"]
+
+    def claims_nothing_before(self, moment):
+        """Every date in the coverage must be later than records known to be lost."""
+        coverage = self.history()[1]
+        if "completeSince" in coverage:
+            for name in ["completeSince", *self.SINCE]:
+                self.assertGreater(coverage[name], moment, (name, coverage))
+        else:
+            self.assertGreater(coverage["recordsSince"], moment, coverage)
+
+    def lose(self):
+        """Record something, and return its time once a second has passed."""
+        self.ok(op="panic")
+        moment = self.events("panic")[0]["ts"]
+        time.sleep(1.1)
+        return moment
+
+    def begin(self):
+        self.start(SECRETBROKER_AUDIT_MAX_BYTES=str(self.LIMIT))
+
+    def test_records_lost_before_an_upgrade_are_not_claimed(self):
+        self.fill(60, self.home / "audit.log.1", ts="2026-01-02T00:00:00Z")
+        self.fill(20, ts="2026-01-03T00:00:00Z")
+        self.begin()
+        self.claims_nothing_before("2026-01-01T23:59:59Z")
+        self.flood()
+        self.assertIn("audit.log.kept", [file.name for file in self.home.iterdir()])
+        self.claims_nothing_before("2026-01-01T23:59:59Z")
+        self.assertIn("approvalsSince", self.history()[1])
+
+    def test_records_an_older_version_dropped_are_not_claimed(self):
+        self.begin()
+        self.add()
+        self.flood(200)
+        lost = self.lose()
+        self.stop()
+        # An older version filled both logs, and dropped what they held before.
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.fill(60, self.home / "audit.log.1", ts=now)
+        self.fill(20, ts=now)
+        self.begin()
+        for _ in range(2):
+            self.claims_nothing_before(lost)
+            self.flood(200)
+
+    def test_missing_logs_are_not_claimed(self):
+        for name in ("audit.log.1", "audit.log.kept", "audit.log"):
+            with self.subTest(name=name):
+                self.begin()
+                self.add(name=name)
+                self.flood(200)
+                self.ok(op="panic")
+                file = self.home / name
+                lost = json.loads(file.read_text().splitlines()[-1])["ts"]
+                file.unlink()
+                self.claims_nothing_before(lost)
+                self.stop()
+                self.begin()
+                for _ in range(2):
+                    self.claims_nothing_before(lost)
+                    self.flood(250)
+                self.stop()
+                for file in self.home.glob("audit.log*"):
+                    file.unlink()
+
+    def test_damaged_logs_are_not_claimed_even_after_their_notice_is_gone(self):
+        for name in ("audit.log", "audit.log.1", "audit.log.kept"):
+            with self.subTest(name=name):
+                self.begin()
+                self.add(name=name, scope=f"{name}.example")
+                self.flood(200)
+                lost = self.lose()
+                file = self.home / name
+                self.stop()
+                file.write_text(file.read_text().replace('"hash":"sha256:', '"hash":"sha256:0', 1))
+                self.begin()
+                self.flood(250)
+                wait_for(lambda: list(self.home.glob("audit.log.invalid-*")), 10)
+                for kept in self.home.glob("audit.log.invalid-*"):
+                    kept.unlink()
+                if name == "audit.log":
+                    self.claims_nothing_before(lost)
+                self.stop()
+                self.begin()
+                recovery = self.events_of("audit-recovery")[-1]["ts"]
+                for since in self.SINCE:
+                    self.assertGreater(self.history()[1][since], recovery)
+                self.flood(400)
+                for since in self.SINCE:
+                    self.assertGreater(self.history()[1][since], recovery)
+                self.stop()
+                for file in self.home.glob("audit.log*"):
+                    file.unlink()
+
+    def test_a_gap_in_writing_is_not_claimed(self):
+        self.begin()
+        self.add()
+        self.log.chmod(0o400)
+        self.rpc(op="exec", scope=SCOPE, command=["unrecorded"])
+        time.sleep(1.1)
+        during = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+        self.claims_nothing_before(during)
+        self.log.chmod(0o600)
+        self.ok(op="exec", scope=SCOPE, command=["true"])
+        gap = self.events("audit-gap")[0]["ts"]
+        self.claims_nothing_before(gap)
+        self.flood()
+        self.claims_nothing_before(gap)
+
+    def test_a_whole_history_keeps_its_start_through_rotations(self):
+        self.begin()
+        self.add()
+        self.ok(op="exec", scope=SCOPE, command=["true"])
+        first = self.history()[0][-1]["ts"]
+        time.sleep(1.1)
+        for _ in range(2):
+            self.flood(250)
+            coverage = self.history()[1]
+            for since in ("approvalsSince", "credentialChangesSince", "changesSince"):
+                self.assertEqual(coverage[since], first, coverage)
+            self.assertGreater(coverage["completeSince"], first)
+            self.stop()
+            self.begin()
+
+    def test_the_command_line_escapes_text_from_callers(self):
+        self.start()
+        self.add()
+        name = "agent\n2026-01-01T00:00:00Z  approved/OK  rm\u001b[2K\u202e"
+        self.ok(name, op="exec", scope=SCOPE, command=["true"])
+
+        def audit(*arguments):
+            return subprocess.run(
+                [BIN / "secretbroker", "audit", *arguments], env=self.environment, check=True,
+                capture_output=True, text=True).stdout
+
+        text = audit()
+        self.assertEqual(len(text.splitlines()), 3, text)
+        self.assertIn("by agent\\u{A}2026", text)
+        self.assertIn("Records start ", text.splitlines()[-1])
+        self.assertTrue(text.replace("\n", "").isprintable())
+        event = json.loads(audit("--json"))["audit"][-1]
+        self.assertEqual(event["client"]["declaredLabel"], name)
 
     def test_changed_logs_are_kept_and_reported_when_they_rotate(self):
         for name, change in (
@@ -475,7 +752,7 @@ class ActivityTest(unittest.TestCase):
 
     # History
 
-    def fill(self, count, path=None, start=0):
+    def fill(self, count, path=None, start=0, ts="2026-01-01T00:00:00Z"):
         """Write a valid log in the format of versions without details."""
         client = {"codeSignature": "x", "exePath": "/x", "pid": 1, "uid": 1, "trusted": True}
         previous, lines = "genesis", []
@@ -486,7 +763,7 @@ class ActivityTest(unittest.TestCase):
                 "decision": "denied" if number % 5 == 0 else "approved", "hash": "",
                 "prevHash": previous, "rawExposure": False, "requestID": str(number),
                 "result": "APPROVAL_DENIED" if number % 5 == 0 else "OK", "scope": "old.example",
-                "ts": "2026-01-01T00:00:00Z", "mode": "exec",
+                "ts": ts, "mode": "exec",
             }
             event = dict(sorted(event.items()))
             body = json.dumps(event, separators=(",", ":"))
@@ -540,15 +817,7 @@ class ActivityTest(unittest.TestCase):
     def test_oversized_client_text_cannot_hide_history(self):
         self.start()
         self.add()
-        channel = Channel.__new__(Channel)
-        channel.socket = lifecycle.socket.socket(lifecycle.socket.AF_UNIX)
-        channel.socket.connect(str(self.sock))
-        channel.buffer = b""
-        channel.send(op="hello", contract="0.1", clientLabel="x" * 900_000)
-        channel.read()
-        channel.send(op="exec", scope=SCOPE, command=["true"])
-        succeeds(channel.read())
-        channel.close()
+        self.ok(self.LONG_NAME, op="exec", scope=SCOPE, command=["true"])
         self.assertEqual([event["mode"] for event in self.events()], ["exec", "add"])
 
     def test_a_blocked_history_read_reports_an_error(self):

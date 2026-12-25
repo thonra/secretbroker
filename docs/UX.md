@@ -201,7 +201,9 @@ command does not make it flicker.
 
 - Active Grants shows each grant and remembered approval, its time and uses
   left, and the approved operation. **End Access** or Command-Delete ends the
-  selected one at once.
+  selected one at once. If that fails, the message stays until the next action.
+  When the selected grant ends by itself, nothing is selected, so that a click
+  cannot end another one.
 - History shows events in plain language, loads older pages while scrolling, and
   filters by credential and result.
 - A caller's verified identity and the name it reported are separate fields.
@@ -211,7 +213,8 @@ command does not make it flicker.
   once SecretBroker runs again. A failed start appears in History afterwards.
 - Audit problems appear in the window as the text of the existing menu notice,
   not as another alert.
-- The status line tells whether the record chain is intact and where it starts.
+- The status line tells whether the record chain is intact and since when the
+  records are complete, always with a date.
 
 **Revoke All Grants** stays in the menu.
 

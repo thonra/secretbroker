@@ -1095,11 +1095,18 @@ fields they do not know:
 | `limits` | Array of `operation`, `max`, and `remaining` |
 | `endReason` | `released`, `ended-by-user`, `expired`, or `used-up` |
 | `unchanged` | `true` when the request had nothing to change |
+| `notShown` | `true` when a request that needed approval ended before the user saw it |
+
+Text that a request can choose is limited before it is recorded: 256 bytes for
+the caller's name, 2,048 for `scope`, and 128 for identifiers. At most 16
+capabilities are recorded. A longer text keeps its start and end, with
+`…[N bytes omitted]…` between them.
 
 An operation can contain sensitive arguments. It has the same escaping as the
 approval prompt and holds at most 8,192 bytes; the approval limits apply before
 that. Known values of the selected credential are replaced with `[REDACTED]` in
-their plain, escaped, shell-quoted, and percent-encoded forms. Other encodings,
+their plain, escaped, shell-quoted, and percent-encoded forms, both in the
+operation and in the caller's name. Other encodings,
 such as Base64, cookie values shorter than four characters, and secrets that do
 not belong to the credential are not recognized. An on-demand value is known
 only after it loads, and a replaced value is no longer known. Pass secrets through the environment, not as arguments.
@@ -1121,17 +1128,27 @@ own and has a separate limit for each kind of record:
 
 | Kind | Limit relative to the rotation size |
 |---|---|
-| The user was asked, or acted in the App | 1 |
-| Changes that need no approval, such as a stricter policy | 1/4 |
+| The user agreed, or acted in the App | 1 |
+| The user was asked, and refused or did not answer | 1/4 |
+| A credential was added or lost a scope without approval | 1/4 |
+| Other changes that need no approval, such as a stricter policy | 1/4 |
 | Credential use without asking, and the end of any access | 1/2 |
 
-Requests that had no effect are not kept, such as ending an unknown grant or
-denials that never reached the user. A kind can displace only its own older
-records, so repeating requests that need no approval cannot remove approvals.
-When a kind exceeds its limit, its oldest records are removed. The three files
-together stay below about four times the rotation size, plus records written
-while a rotation runs. If a rotation fails, the log keeps growing instead of
-losing records.
+Interruptions of the log are kept with the first kind. Requests that had no
+effect are not kept, such as ending an unknown grant, or requests that ended
+before the user saw them. A kind can displace only its own older records, so
+requests that the user did not approve cannot remove approvals. When a kind
+exceeds its limit, its oldest records are removed. The three files together stay
+below about four and a half times the rotation size, plus records written while
+a rotation runs. If a rotation fails, the log keeps growing instead of losing
+records.
+
+The files name each other, so a missing or replaced one is noticed. A log that
+replaces another starts with an event of mode `audit-retention`. Its `detail`
+holds `previousLog`, the last `hash` of `audit.log.1` at that time. The field is
+absent when the previous log was missing. `audit.log.kept` starts with the same
+mode and holds `nextLog`, the first `hash` of the log that follows it, and
+`coverage`. Responses to `audit` omit these events.
 
 Older daemons use `audit.log` and `audit.log.1` as before and ignore
 `audit.log.kept`. Their rotation replaces `audit.log.1` without condensing it.
@@ -1154,8 +1171,13 @@ hold fewer events than `limit`. `coverage` tells how far the history reaches:
 | Field | Meaning |
 |---|---|
 | `recordsSince` | Time of the oldest record |
-| `completeSince` | Present once records were removed; every record since then is present |
-| `approvalsSince`, `changesSince`, `usesSince` | Present when that kind exceeded its limit; its older records are gone |
+| `completeSince` | Present when older records are missing or may be; every record since then is present |
+| `approvalsSince`, `refusalsSince`, `credentialChangesSince`, `changesSince`, `usesSince` | Present with `completeSince`; every record of that kind since then is present |
+
+What happened before the oldest log is unknown, for example because an earlier
+version removed it, and counts as missing. A file that is missing or damaged, and
+an interval in which records could not be written, move all dates to the time
+after it. They stay there when the damaged file is moved away.
 
 `audit` with `verify: true` checks all three files and adds `auditChain` with
 `intact` and `verifiedEvents`.

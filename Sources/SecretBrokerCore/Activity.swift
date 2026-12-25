@@ -29,11 +29,13 @@ public struct AuditDetails: Codable, Sendable, Equatable {
   public var endReason: String?
   /// True when the request changed nothing, such as ending an unknown grant.
   public var unchanged: Bool?
+  /// True when a request that needed approval ended before the user saw it.
+  public var notShown: Bool?
 
   public init(
     credentialName: String? = nil, operation: String? = nil, reusedApproval: Bool? = nil,
     expiresAt: Date? = nil, limits: [UseLimit]? = nil, endReason: String? = nil,
-    unchanged: Bool? = nil
+    unchanged: Bool? = nil, notShown: Bool? = nil
   ) {
     self.credentialName = credentialName
     self.operation = operation
@@ -42,6 +44,7 @@ public struct AuditDetails: Codable, Sendable, Equatable {
     self.limits = limits
     self.endReason = endReason
     self.unchanged = unchanged
+    self.notShown = notShown
   }
 }
 
@@ -158,11 +161,13 @@ public struct AuditPage: Codable, Sendable {
 public struct AuditCoverage: Codable, Sendable, Equatable {
   /// The oldest record.
   public var recordsSince: Date?
-  /// Set once records were removed: requests without effect are missing before
-  /// this date.
+  /// Set when older records are missing or may be: every record since this date
+  /// is present. The dates below are then set, too.
   public var completeSince: Date?
-  /// Set for each kind that is itself missing records up to this date.
+  /// Every record of one kind since its date is present.
   public var approvalsSince: Date?
+  public var refusalsSince: Date?
+  public var credentialChangesSince: Date?
   public var changesSince: Date?
   public var usesSince: Date?
 
@@ -172,6 +177,8 @@ public struct AuditCoverage: Codable, Sendable, Equatable {
     get {
       switch kind {
       case .approval: return approvalsSince
+      case .refusal: return refusalsSince
+      case .credential: return credentialChangesSince
       case .change: return changesSince
       case .use: return usesSince
       }
@@ -179,6 +186,8 @@ public struct AuditCoverage: Codable, Sendable, Equatable {
     set {
       switch kind {
       case .approval: approvalsSince = newValue
+      case .refusal: refusalsSince = newValue
+      case .credential: credentialChangesSince = newValue
       case .change: changesSince = newValue
       case .use: usesSince = newValue
       }
@@ -187,11 +196,15 @@ public struct AuditCoverage: Codable, Sendable, Equatable {
 }
 
 /// Records kept after their log is retired. Each kind has its own space, so
-/// requests that need no approval cannot push out what the user approved.
+/// requests the user did not approve cannot push out what the user approved.
 public enum AuditKept: CaseIterable, Sendable {
-  /// The user was asked, or acted in the App.
+  /// The user agreed, or acted in the App. Also interruptions of the log.
   case approval
-  /// A change that needs no approval, such as a stricter policy.
+  /// The user was asked, and refused or did not answer.
+  case refusal
+  /// A credential was added or limited without a prompt.
+  case credential
+  /// Another change that needs no approval, such as a stricter policy.
   case change
   /// Credential use under an earlier approval or an automatic policy, and the
   /// end of any access.
@@ -210,16 +223,20 @@ public struct AuditChain: Codable, Sendable {
 }
 
 extension AuditEvent {
+  /// Links the files of the log. Not part of the history.
+  public static let retentionMode = "audit-retention"
+
   public var details: AuditDetails? {
     detail.flatMap { try? WireJSON.decoder.decode(AuditDetails.self, from: Data($0.utf8)) }
   }
 
   /// Nil for requests that had no effect; they go when their log is retired.
   public var kept: AuditKept? {
+    if mode == Self.retentionMode { return nil }
     let details = details
     switch decision {
-    case "denied" where result == "APPROVAL_DENIED": return .approval
-    case "timeout": return .approval
+    case "denied" where result == "APPROVAL_DENIED", "timeout":
+      return details?.notShown == true ? nil : .refusal
     case "approved":
       switch issuedVia {
       case nil, "auto", "daemon": return .use
@@ -236,7 +253,8 @@ extension AuditEvent {
     guard result == "OK", details?.unchanged != true else { return nil }
     if mode == "release" { return scope == "-" ? nil : .use }
     if ["expire", "panic"].contains(mode) || decision == "completed" { return .use }
-    return .change
+    return ["add", "rm"].contains(mode) || mode.contains("scope-")
+      || mode.hasPrefix("credential-") ? .credential : .change
   }
 
   public var outcome: AuditOutcome {

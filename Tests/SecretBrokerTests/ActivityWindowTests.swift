@@ -19,6 +19,68 @@ final class ActivityWindowTests: XCTestCase {
   }
 
   @MainActor
+  func testAFailedEndIsShownUntilTheNextAction() {
+    let daemon = StubDaemon()
+    let activity = ActivityWindowController(send: daemon.respond)
+    activity.show(.active)
+    defer { activity.window.close() }
+    wait { activity.items.count == 2 }
+    daemon.refusesRelease = true
+    activity.endAccess()
+    let failure = "Could not end access to demo. Use Revoke All Grants in the menu."
+    wait { activity.statusText == failure }
+    // The list refreshes by itself, also when the selected item is gone.
+    activity.grantsChanged()
+    pause()
+    XCTAssertEqual(activity.statusText, failure)
+    daemon.expire("gr_0")
+    activity.grantsChanged()
+    wait { activity.items.count == 1 }
+    XCTAssertEqual(activity.statusText, failure)
+    daemon.stopped = true
+    activity.grantsChanged()
+    wait { activity.loadFailed }
+    XCTAssertEqual(activity.statusText, failure)
+    daemon.stopped = false
+    activity.grantsChanged()
+    wait { activity.items.count == 1 }
+    activity.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    XCTAssertTrue(activity.statusText.hasPrefix("SecretBroker asks again"))
+  }
+
+  @MainActor
+  func testSelectionIsClearedWhenItsGrantEndsByItself() {
+    let daemon = StubDaemon()
+    let activity = ActivityWindowController(send: daemon.respond)
+    activity.show(.active)
+    defer { activity.window.close() }
+    wait { activity.items.count == 2 }
+    daemon.expire("gr_0")
+    activity.grantsChanged()
+    wait { activity.items.count == 1 }
+    XCTAssertEqual(activity.table.selectedRow, -1)
+    activity.endAccess()
+    // Later refreshes must not select anything either.
+    activity.grantsChanged()
+    pause()
+    XCTAssertEqual(activity.table.selectedRow, -1)
+    XCTAssertEqual(daemon.released, [])
+    daemon.expire("gr_1")
+    activity.grantsChanged()
+    wait { activity.items.isEmpty }
+    daemon.expired = []
+    activity.grantsChanged()
+    wait { activity.items.count == 2 }
+    XCTAssertEqual(activity.table.selectedRow, -1)
+    activity.table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+    activity.endAccess()
+    wait { activity.items.count == 1 }
+    XCTAssertEqual(daemon.released, ["gr_1"])
+    // After ending one, the next is selected as before.
+    XCTAssertEqual(activity.table.selectedRow, 0)
+  }
+
+  @MainActor
   func testDeleteKeyEndsTheSelectedGrant() throws {
     let daemon = StubDaemon()
     let activity = ActivityWindowController(send: daemon.respond)
@@ -96,6 +158,9 @@ final class ActivityWindowTests: XCTestCase {
   }
 
   @MainActor
+  private func pause() { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
+
+  @MainActor
   private func wait(_ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(5)
     while !condition(), Date() < deadline {
@@ -111,7 +176,18 @@ private final class StubDaemon: @unchecked Sendable {
   private var pageCount = 0
 
   private var isStopped = false
+  private var refuses = false
+  private var expiredIDs: [String] = []
 
+  var refusesRelease: Bool {
+    get { lock.withLock { refuses } }
+    set { lock.withLock { refuses = newValue } }
+  }
+  var expired: [String] {
+    get { lock.withLock { expiredIDs } }
+    set { lock.withLock { expiredIDs = newValue } }
+  }
+  func expire(_ id: String) { lock.withLock { expiredIDs.append(id) } }
   var stopped: Bool {
     get { lock.withLock { isStopped } }
     set { lock.withLock { isStopped = newValue } }
@@ -125,7 +201,7 @@ private final class StubDaemon: @unchecked Sendable {
       var response = RPCResponse(ok: true, requestID: "r")
       switch request.op {
       case "list_grants":
-        let grants = ["gr_0", "gr_1"].filter { !releasedIDs.contains($0) }.map {
+        let grants = ["gr_0", "gr_1"].filter { !(releasedIDs + expiredIDs).contains($0) }.map {
           ActiveGrant(
             id: $0, kind: ActiveGrant.grantKind, credentialName: "demo", scope: "one.example",
             mode: "proxy", operation: "x", client: Self.client, startedAt: Date(),
@@ -133,6 +209,7 @@ private final class StubDaemon: @unchecked Sendable {
         }
         response.activeGrants = ActiveGrantList(
           grants: grants, count: grants.count, nextExpiry: nil)
+      case "release" where refuses: return nil
       case "release": releasedIDs.append(request.grantID ?? "")
       case "audit" where request.verify == true:
         response.auditChain = AuditChain(intact: true, verifiedEvents: 1_000)

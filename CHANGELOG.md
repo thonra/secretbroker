@@ -79,10 +79,17 @@ This file records user-visible changes to SecretBroker.
 - A damaged audit log no longer prevents startup. SecretBroker keeps the damaged
   file, starts a new log, and shows in the app and CLI that the record chain is
   interrupted.
-- When audit logs fill up, approvals, changes, and credential use are kept
-  separately from requests that had no effect. History and `secretbroker audit`
-  show since when the records are complete. A full log is verified before it is
-  replaced, and a changed one is kept and reported.
+- When audit logs fill up, approvals, refusals, credential changes, other
+  changes, and credential use are kept separately, and longer than requests that
+  had no effect. A full log is verified before it is replaced, and a changed one
+  is kept and reported.
+- History and `secretbroker audit` give the date since when the records are
+  complete. Records that an earlier version removed, that were in a missing or
+  damaged file, or that could not be written are not counted as present.
+- Audit records limit the length of callers' names and other text from requests,
+  and mark where it was shortened. Known credential values are masked in names.
+- `secretbroker audit` escapes control characters and line breaks. Its `--json`
+  output is unchanged.
 - Ending a grant in the app also forgets the approval that issued it.
 - `secretbroker audit` includes older logs.
 - Adding a credential scope, relaxing a policy, importing a login session, and

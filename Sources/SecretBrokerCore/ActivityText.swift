@@ -62,6 +62,11 @@ public enum ActivityText {
           ? "All access was withdrawn." : "The requester finished using this access."
       }
     }
+    if event.details?.notShown == true,
+      ["APPROVAL_DENIED", "APPROVAL_TIMEOUT"].contains(event.result)
+    {
+      return "The request ended before SecretBroker could show it to you."
+    }
     if event.outcome == .noAnswer { return "Nobody answered before the request expired." }
     if event.decision == "timed-out" { return "It took too long and was stopped." }
     if event.decision == "cancelled" { return "It was cancelled before it finished." }
@@ -123,12 +128,15 @@ public enum ActivityText {
       ? "\(component), unsigned development build" : component
   }
 
+  /// For names that come with a request, in records and on screen.
+  public static let maxNameBytes = 256
+
   /// The name the caller gave itself, which nothing verifies.
   public static func reportedName(_ client: ClientIdentity) -> String? {
     guard client.codeSignature != "daemon-internal",
       let label = client.declaredLabel, !label.isEmpty
     else { return nil }
-    return String(sanitizedDisplay(label).prefix(128))
+    return shortenedText(sanitizedDisplay(label), bytes: maxNameBytes)
   }
 
   /// Management events describe their subject in `scope`.
@@ -193,26 +201,38 @@ public enum ActivityText {
     }.joined(separator: ", ")
   }
 
-  /// Where the history starts, and which records a full log removed.
+  /// Where the history starts, and since when each kind of record is complete.
   public static func coverage(_ coverage: AuditCoverage) -> String? {
     guard let complete = coverage.completeSince else {
       return coverage.recordsSince.map { "Records start \(date($0))." }
     }
-    func since(_ kind: AuditKept) -> String {
-      coverage[kind].map { " since \(date($0))" } ?? ""
+    let names: [(AuditKept, String)] = [
+      (.approval, "approvals"), (.refusal, "refusals"), (.credential, "credential changes"),
+      (.change, "other changes"), (.use, "other credential use"),
+    ]
+    var groups: [(names: [String], since: String)] = []
+    for (kind, name) in names {
+      guard let since = coverage[kind], since < complete else { continue }
+      if let index = groups.firstIndex(where: { $0.since == date(since) }) {
+        groups[index].names.append(name)
+      } else {
+        groups.append(([name], date(since)))
+      }
     }
-    return "Complete since \(date(complete)). Older records were removed to save space, except "
-      + "approvals\(since(.approval)), changes\(since(.change)) and other credential use"
-      + "\(since(.use))."
+    let start = "Complete since \(date(complete)). Older records may be missing"
+    guard !groups.isEmpty else { return start + "." }
+    let kept = groups.map { "\($0.names.joined(separator: ", ")) since \($0.since)" }
+    return start + ", except \(kept.joined(separator: "; "))."
   }
 
   /// The interface is in English, so dates do not follow the system language.
+  /// Seconds matter where records are missing.
   public static func date(_ date: Date) -> String { formatter.string(from: date) }
 
   private static let formatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "MMM d, yyyy 'at' HH:mm"
+    formatter.dateFormat = "MMM d, yyyy 'at' HH:mm:ss"
     return formatter
   }()
 }

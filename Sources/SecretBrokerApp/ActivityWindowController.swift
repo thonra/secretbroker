@@ -39,7 +39,14 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
   private var chain: AuditChain?
   private var coverage: AuditCoverage?
   private var chainChecked = false
-  private var actionMessage: String?
+  /// The result of ending access. A failure stays until the user does something.
+  private var actionResult: (text: String, failed: Bool)?
+  private var endedID: String?
+  /// The selected grant ended by itself. Selecting another one could make a
+  /// click on End Access end the wrong grant.
+  private var selectionEnded = false
+  private var updatingSelection = false
+  var statusText: String { status.stringValue }
 
   /// The notices the menu shows, repeated here without another alert.
   var notices: [String] = [] {
@@ -112,7 +119,7 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
     updateCredentialFilter()
     filters = NSStackView(views: [credentialFilter, outcomeFilter])
     filters.spacing = 8
-    let reload = NSButton(title: "Reload", target: self, action: #selector(reload))
+    let reload = NSButton(title: "Reload", target: self, action: #selector(reloadByUser))
     reload.bezelStyle = .rounded
     reload.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
     reload.imagePosition = .imageLeading
@@ -257,8 +264,12 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
     updateBanner()
     items = []
     events = []
-    actionMessage = nil
+    clearAction()
+    // The new list starts with a selection.
+    selectionEnded = false
+    updatingSelection = true
     table.reloadData()
+    updatingSelection = false
     refreshTimer?.invalidate()
     refreshTimer = nil
     if tab == .active {
@@ -273,7 +284,17 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
     reload()
   }
 
-  @objc private func reload() {
+  private func clearAction() {
+    actionResult = nil
+    endedID = nil
+  }
+
+  @objc private func reloadByUser() {
+    clearAction()
+    reload()
+  }
+
+  private func reload() {
     generation += 1
     loading = false
     if tab == .active {
@@ -308,16 +329,22 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
       let items = (response?.activeGrants?.grants ?? []).map { ActivityItem(grant: $0, now: now) }
       self.replaceItems(items)
       let hidden = (response?.activeGrants?.count ?? 0) - items.count
-      self.setStatus(
-        self.loadFailed
-          ? "Could not load active grants from the daemon"
-          : self.actionMessage
-            ?? (hidden > 0
-              ? "Showing the newest \(items.count). \(hidden) more are active; "
-                + "Revoke All Grants in the menu ends them too."
-              : "SecretBroker asks again before anything not listed here, unless a policy allows it."),
-        failed: self.loadFailed)
+      if let result = self.actionResult, result.failed || !self.loadFailed {
+        self.setStatus(result.text, failed: result.failed)
+      } else if self.loadFailed {
+        self.setStatus("Could not load active grants from the daemon", failed: true)
+      } else {
+        self.showGrantStatus(hidden: hidden)
+      }
     }
+  }
+
+  private func showGrantStatus(hidden: Int = 0) {
+    setStatus(
+      hidden > 0
+        ? "Showing the newest \(items.count). \(hidden) more are active; "
+          + "Revoke All Grants in the menu ends them too."
+        : "SecretBroker asks again before anything not listed here, unless a policy allows it.")
   }
 
   private func loadHistory() {
@@ -418,26 +445,42 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
     let selected = items.indices.contains(index) ? items[index].id : nil
     let sameRows = new.map(\.id) == items.map(\.id)
     items = new
+    updatingSelection = true
+    defer {
+      updatingSelection = false
+      updateDetail()
+    }
     if sameRows, !new.isEmpty {
       // Keep the scroll position and keyboard focus while times change.
       table.reloadData(
         forRowIndexes: IndexSet(integersIn: new.indices), columnIndexes: IndexSet(integer: 0))
     } else {
       table.reloadData()
-      if !new.isEmpty {
+      let row = new.firstIndex { $0.id == selected }
+      if tab == .active, let selected, row == nil, selected != endedID { selectionEnded = true }
+      if selectionEnded {
+        table.deselectAll(nil)
+      } else if !new.isEmpty {
         // Without the selected item, stay near an ended grant or show the newest event.
         let fallback = tab == .active ? min(max(index, 0), new.count - 1) : 0
-        let row = new.firstIndex { $0.id == selected } ?? fallback
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        table.scrollRowToVisible(row)
+        table.selectRowIndexes(IndexSet(integer: row ?? fallback), byExtendingSelection: false)
+        table.scrollRowToVisible(row ?? fallback)
       }
     }
-    updateDetail()
   }
 
   func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
-  func tableViewSelectionDidChange(_ notification: Notification) { updateDetail() }
+  func tableViewSelectionDidChange(_ notification: Notification) {
+    // `replaceItems` updates the details itself.
+    guard !updatingSelection else { return }
+    selectionEnded = false
+    if actionResult?.failed == true {
+      clearAction()
+      showGrantStatus()
+    }
+    updateDetail()
+  }
 
   func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
     if tab == .history, nextCursor != nil, row >= items.count - 20 {
@@ -497,6 +540,8 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
         )
       case (_, true):
         ("exclamationmark.circle", "Nothing to show", "Reload to try the daemon again.")
+      case (.active, _) where !items.isEmpty:
+        ("lock", "No grant selected", "The access shown before is no longer listed.")
       case (.active, _):
         (
           "lock", "No active grants",
@@ -533,6 +578,7 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
       NSSound.beep()
       return
     }
+    clearAction()
     var release = RPCRequest(op: "release")
     release.grantID = item.id
     // A list requested before this change must not bring the item back.
@@ -541,13 +587,14 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
     request(release) { [weak self] response in
       guard let self else { return }
       self.loading = false
-      self.actionMessage = response == nil ? nil : "Ended access to \(item.title)."
       if response == nil {
-        self.setStatus(
-          "Could not end access to \(item.title). Use Revoke All Grants in the menu.",
-          failed: true)
+        let text = "Could not end access to \(item.title). Use Revoke All Grants in the menu."
+        self.actionResult = (text, true)
+        self.setStatus(text, failed: true)
         return
       }
+      self.actionResult = ("Ended access to \(item.title).", false)
+      self.endedID = item.id
       self.loadGrants()
     }
   }

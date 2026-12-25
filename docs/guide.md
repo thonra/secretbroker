@@ -784,19 +784,27 @@ end it or it expires.
 **History** in the menu shows what was requested, approved, and changed, newest
 first. Filter it by credential or result. **Verified caller** is the program
 whose signature SecretBroker checked; the name below it is what the caller said.
-The status line shows whether the record chain is intact and when the records
-start. Records from earlier versions have fewer details. Editing a credential is
-recorded without its old or new value. If SecretBroker could not start, for
-example because the key was missing, History shows the reason once it runs again.
+The status line shows whether the record chain is intact and since when the
+records are complete. Records from earlier versions have fewer details. Editing
+a credential is recorded without its old or new value. If SecretBroker could not
+start, for example because the key was missing, History shows the reason once it
+runs again.
 
 History includes the approved command or operation. SecretBroker masks known
-values of that credential but cannot recognize other secrets in arguments, so
-avoid passing them on a command line. See
+values of that credential there and in the caller's name, but cannot recognize
+other secrets in arguments, so avoid passing them on a command line. See
 [event details](interface-contract.md#event-details) for the exact limits.
 
-The log has a size limit. Approvals, changes, and credential use are kept longer
-than requests that had no effect, and each has its own space. When older records
-were removed, History and `secretbroker audit` say since when it is complete.
+The log has a size limit. What you approved, what you refused or left
+unanswered, credential changes, other changes, and credential use each have
+their own space and are kept longer than requests that had no effect. Requests
+that ended before you saw them count as having no effect. Long names from
+callers are shortened, and the text says how much is missing.
+
+History and `secretbroker audit` give the date since when the records are
+complete. If older records may be missing, they add a date for each kind that is
+complete for longer. This includes records removed by an earlier version, lost
+with a missing or damaged file, or not written because the disk was full.
 Earlier versions still read and verify the log after a downgrade. They do not
 show the details or the kept older records, and they discard older records when
 the log fills up.

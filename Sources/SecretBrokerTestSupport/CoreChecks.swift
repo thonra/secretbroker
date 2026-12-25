@@ -146,7 +146,13 @@ public func runCoreChecks() -> [String] {
   check("requests that need no approval cannot displace approvals") {
     let reused = #"{"reusedApproval":true}"#
     return activityEvent(issuedVia: "window", detail: "{}").kept == .approval
-      && activityEvent(decision: "denied", result: "APPROVAL_DENIED").kept == .approval
+      && activityEvent(decision: "denied", result: "APPROVAL_DENIED").kept == .refusal
+      && activityEvent(decision: "timeout", result: "APPROVAL_TIMEOUT").kept == .refusal
+      && activityEvent(
+        decision: "timeout", result: "APPROVAL_TIMEOUT", detail: #"{"notShown":true}"#
+      ).kept == nil
+      && activityEvent(mode: "add", decision: "n/a", issuedVia: nil).kept == .credential
+      && activityEvent(mode: "scope-rm", decision: "n/a", issuedVia: nil).kept == .credential
       && activityEvent(mode: "rm", issuedVia: "app").kept == .approval
       && activityEvent(mode: "audit-recovery", decision: "n/a", result: "CHAIN_INTERRUPTED").kept
         == .approval
@@ -163,6 +169,15 @@ public func runCoreChecks() -> [String] {
       && activityEvent(mode: "rm", decision: "n/a", result: "SCOPE_NOT_FOUND", issuedVia: nil).kept
         == nil
   }
+  check("shortened text says so and stays within its limit") {
+    let long = "start" + String(repeating: "é", count: 5_000) + "end"
+    let short = shortenedText(long, bytes: 256)
+    // One visible character of any length.
+    let stacked = shortenedText("a" + String(repeating: "\u{301}", count: 5_000), bytes: 256)
+    return short.utf8.count <= 256 && short.hasPrefix("starté") && short.hasSuffix("éend")
+      && short.contains(" bytes omitted]") && shortenedText(short, bytes: 256) == short
+      && stacked.utf8.count <= 256 && shortenedText("name", bytes: 256) == "name"
+  }
   check("history says where it starts and what is missing") {
     let day = Date(timeIntervalSince1970: 1_767_225_600)
     var coverage = AuditCoverage()
@@ -170,14 +185,18 @@ public func runCoreChecks() -> [String] {
     coverage.recordsSince = day
     let whole = ActivityText.coverage(coverage)
     coverage.completeSince = day
-    let condensed = ActivityText.coverage(coverage)
-    coverage.usesSince = day
-    let date = ActivityText.date(day)
-    return empty == nil && whole == "Records start \(date)."
-      && condensed == "Complete since \(date). Older records were removed to save space, "
-        + "except approvals, changes and other credential use."
-      && ActivityText.coverage(coverage) == "Complete since \(date). Older records were removed "
-        + "to save space, except approvals, changes and other credential use since \(date)."
+    for kind in AuditKept.allCases { coverage[kind] = day }
+    let nothingOlder = ActivityText.coverage(coverage)
+    let earlier = day.addingTimeInterval(-86_400)
+    coverage.approvalsSince = earlier
+    coverage.changesSince = earlier
+    coverage.usesSince = day.addingTimeInterval(-1)
+    return empty == nil && whole == "Records start \(ActivityText.date(day))."
+      && nothingOlder == "Complete since \(ActivityText.date(day)). Older records may be missing."
+      && ActivityText.coverage(coverage) == "Complete since \(ActivityText.date(day)). "
+        + "Older records may be missing, except approvals, other changes since "
+        + "\(ActivityText.date(earlier)); other credential use since "
+        + "\(ActivityText.date(day.addingTimeInterval(-1)))."
   }
   check("remaining time rounds up and never reads as ended early") {
     ActivityText.duration(seconds: 1) == "1 second"
