@@ -99,8 +99,16 @@ GIT_TRACE_CURL="$TMP/trace.log" GIT_TRACE_REDACT=0 GIT_CONFIG_COUNT=1 \
   GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$TMP" sbgit fetch origin || fail "fetch"
 [ ! -e "$TMP/helper.log" ] || fail "a configured credential helper ran"
 [ ! -e "$TMP/trace.log" ] || fail "an inherited trace setting was honored"
+for target in normalTarget perfTarget eventTarget; do
+  git config --global "trace2.$target" "$TMP/trace2.log"
+done
+git config --global trace2.envVars SECRETBROKER_TOKEN
+sbgit fetch origin || fail "fetch"
+git config --global --remove-section trace2
+# The loopback server also runs Git with this configuration and creates the file.
+! grep -q fake-git-token "$TMP/trace2.log" || fail "Git used a configured trace2 target"
 ! GIT_DIR="$TMP/seed/.git" sbgit fetch origin || fail "accepted an inherited GIT_DIR"
-echo "PASS: inherited Git variables and credential helpers are not used"
+echo "PASS: inherited Git variables, trace2 output, and credential helpers are not used"
 
 before=$(prompts)
 printf '#!/bin/sh\nexit 0\n' >.git/hooks/pre-push; chmod +x .git/hooks/pre-push

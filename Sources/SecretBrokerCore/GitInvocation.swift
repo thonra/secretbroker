@@ -135,6 +135,8 @@ public struct GitInvocation: Sendable, Equatable {
       // DEVELOPER_DIR selects the Git behind Apple's /usr/bin/git launcher.
       return !["DEVELOPER_DIR", "SSLKEYLOGFILE"].contains(name) && !name.hasPrefix("DYLD_")
     }
+    // These take precedence over trace2 targets in the user's Git configuration.
+    for name in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] { environment[name] = "0" }
     environment["GIT_TERMINAL_PROMPT"] = "0"
     environment["GIT_MERGE_AUTOEDIT"] = "no"
     environment["GIT_ALLOW_PROTOCOL"] = scope.isLoopback ? "https:http" : "https"

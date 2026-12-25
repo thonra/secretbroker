@@ -766,6 +766,7 @@ gets no answer. The wrapper also:
   clears configured credential helpers, and disables terminal prompting;
 - removes inherited `GIT_*` variables except author and committer identity and
   `GIT_LFS_SKIP_SMUDGE`, along with `DEVELOPER_DIR` and `SSLKEYLOGFILE`;
+- runs Git without trace2 output, including targets from Git configuration;
 - refuses inherited variables that select another repository, such as `GIT_DIR`;
 - refuses `http.sslVerify=false` when it applies to the approved host.
 
