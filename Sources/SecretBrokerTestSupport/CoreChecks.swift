@@ -312,8 +312,12 @@ public func runCoreChecks() -> [String] {
         [global, policy("*", "c", .eachTime), policy("a", "*", .session)]) == ["a|c"]
       && loosened([policy("a", "*", .window, 60)], [policy("a", "*", .window, 61)]) == ["a|*"]
       && loosened([policy("a", "*", .window, 60)], [policy("a", "*", .window, 59)]).isEmpty
-      && loosened([policy("a", "*", .session)], [policy("a", "*", .auto)]) == ["a|*"]
-      && loosened([policy("a", "*", .auto)], [policy("a", "*", .session)]).isEmpty
+      // `auto` asks every time, so leaving it for reuse is looser.
+      && loosened([policy("a", "*", .auto)], [policy("a", "*", .session)]) == ["a|*"]
+      && loosened([policy("a", "*", .auto)], [policy("a", "*", .window, 60)]) == ["a|*"]
+      && loosened([policy("a", "*", .session)], [policy("a", "*", .auto)]).isEmpty
+      && loosened([policy("a", "*", .eachTime)], [policy("a", "*", .auto)]).isEmpty
+      && loosened([policy("a", "*", .auto)], [policy("a", "*", .eachTime)]).isEmpty
   }
   check("registered command steps retain their daemon hash binding") {
     let step = CommandStep(

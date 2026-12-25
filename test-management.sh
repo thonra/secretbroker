@@ -168,6 +168,13 @@ expect 0 "$SB" policy set one.example --mode window --window 2m
 [ "$(prompts)" = "$((COUNT + 3))" ]
 expect 0 "$SB" policy set one.example --mode window --window 30s
 [ "$(prompts)" = "$((COUNT + 3))" ]
+expect 0 "$SB" policy set one.example --mode auto
+[ "$(prompts)" = "$((COUNT + 3))" ]
+expect 0 "$SB" policy set one.example --mode session
+expect 0 "$SB" policy set one.example --mode auto
+expect 0 "$SB" policy set one.example --mode window --window 9h
+[ "$(prompts)" = "$((COUNT + 5))" ]
+audited policy-set approved OK 'auto to window 32400s'
 echo "PASS: only changes that ask less often prompted"
 
 echo "### TEST 8: a new credential cannot take an existing name ###"
@@ -198,6 +205,20 @@ assert last["decision"] == "approved" and last["issuedVia"] == "app", last
 assert "demo" in last["scope"] and last["client"]["role"] == "app", last'
 "$SB" audit --verify | grep -q 'audit chain OK'
 echo "PASS: App changes audited as made in the App"
+
+echo "### TEST 10: an auto policy saved by an earlier version asks before reuse ###"
+stop_approver
+kill "$DPID"; wait "$DPID" 2>/dev/null || true
+printf '%s\n' '[{"defaultTTL":300,"clientLabel":"*","scope":"old.example","mode":"auto","defaultMaxUses":1}]' \
+    >"$SECRETBROKER_HOME/policies.json"
+"$BIN/secretbrokerd" >"$TMP/daemon.log" 2>&1 & DPID=$!
+for _ in $(seq 1 40); do "$SB" status >/dev/null 2>&1 && break; pause 0.2; done
+"$SB" policy list | grep -q 'old.example.*auto'
+expect 14 "$SB" policy set old.example --mode session
+expect 14 "$SB" policy set old.example --mode window --window 9h
+"$SB" policy list | grep -q 'old.example.*auto'
+expect 0 "$SB" policy set old.example --mode each-time
+echo "PASS: the saved policy is compared by its effect"
 
 echo
 echo "DONE"
