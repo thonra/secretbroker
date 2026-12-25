@@ -1,5 +1,7 @@
 import AppKit
+import SecretBrokerCore
 
+/// Adds a stored Secret or edits one. The sheet closes only after a successful save.
 @MainActor
 final class AddForm: NSObject {
   struct Draft {
@@ -11,7 +13,10 @@ final class AddForm: NSObject {
   }
 
   private static let width: CGFloat = 420
-  private let window = UI.formWindow(title: "Add Secret", width: AddForm.width)
+  private let window: NSWindow
+  private let storedName: String?
+  private var isEditing: Bool { storedName != nil }
+  private let save: @MainActor (Draft) async -> String?
   private let name = NSTextField()
   private let value = NSSecureTextField()
   private let scope = NSTextField()
@@ -20,25 +25,50 @@ final class AddForm: NSObject {
   private let disclosure = DisclosureButton(title: "Advanced", target: nil, action: nil)
   private let cancel = NSButton(title: "Cancel", target: nil, action: nil)
   private let add = NSButton(title: "Add", target: nil, action: nil)
+  private let problem = UI.label("", size: 12, color: .systemRed)
   private let body = UI.verticalStack([], spacing: 12)
   private let advanced = UI.verticalStack([], spacing: 12)
 
-  static func run(on parent: NSWindow) async -> Draft? {
+  /// `save` returns a message to show in the form, or nil when the change was stored.
+  static func run(
+    on parent: NSWindow, editing credential: CredentialMeta? = nil,
+    save: @escaping @MainActor (Draft) async -> String?
+  ) async -> Draft? {
     guard parent.isVisible, !parent.isMiniaturized else { return nil }
-    let form = AddForm()
+    let form = AddForm(editing: credential, save: save)
     guard await parent.beginSheet(form.window) == .OK else { return nil }
     return form.draft
   }
 
-  private override init() {
+  private init(
+    editing credential: CredentialMeta?, save: @escaping @MainActor (Draft) async -> String?
+  ) {
+    let heading = credential == nil ? "Add Secret" : "Edit Secret"
+    window = UI.formWindow(title: heading, width: Self.width)
+    storedName = credential?.name
+    self.save = save
     super.init()
-    let title = UI.label("Add Secret", size: 19, weight: .semibold)
-    let rows = [
-      row("Name", name, placeholder: "example-local"),
-      row("Value", value, placeholder: "Paste or enter a secret"),
-      row(
-        "Scope", scope, placeholder: "api.example.com",
-        help: "Optional. Separate request scopes with commas."),
+    if isEditing { add.title = "Save" }
+    let title = UI.label(heading, size: 19, weight: .semibold)
+    var primaryRows = [row("Name", name, placeholder: "example-local")]
+    if let credential {
+      name.stringValue = credential.name
+      env.stringValue = (credential.injectEnv ?? []).joined(separator: ", ")
+      header.stringValue = credential.injectHeader ?? ""
+      disclosure.state = .on
+      primaryRows.append(
+        row(
+          "New value", value, placeholder: "Leave blank to keep the current value",
+          help: "The current value is never shown here."))
+    } else {
+      primaryRows += [
+        row("Value", value, placeholder: "Paste or enter a secret"),
+        row(
+          "Scope", scope, placeholder: "api.example.com",
+          help: "Optional. Separate request scopes with commas."),
+      ]
+    }
+    let advancedRows = [
       row(
         "Environment variables", env, placeholder: "SERVICE_TOKEN, API_KEY",
         help: "Variable names for approved commands, separated by commas."),
@@ -47,7 +77,7 @@ final class AddForm: NSObject {
         help: "Defaults to Authorization: Bearer."),
     ]
     UI.sizeFormFields([name, value, scope, env, header])
-    for row in rows.suffix(2) { append(row, to: advanced) }
+    for row in advancedRows { append(row, to: advanced) }
 
     disclosure.setButtonType(.pushOnPushOff)
     disclosure.isBordered = false
@@ -76,9 +106,18 @@ final class AddForm: NSObject {
 
     body.edgeInsets = NSEdgeInsets(top: 20, left: 22, bottom: 18, right: 22)
     body.addArrangedSubview(title)
-    for row in rows.prefix(3) { append(row, to: body) }
+    for row in primaryRows { append(row, to: body) }
     body.addArrangedSubview(disclosure)
     append(advanced, to: body)
+    if isEditing {
+      append(
+        UI.label(
+          "Changing the value, environment variables, or proxy header ends this credential’s "
+            + "active grants.", size: 11, color: .secondaryLabelColor), to: body)
+    }
+    problem.setAccessibilityIdentifier("form-problem")
+    problem.isHidden = true
+    append(problem, to: body)
     append(buttons, to: body)
     body.setCustomSpacing(16, after: title)
 
@@ -138,10 +177,17 @@ final class AddForm: NSObject {
       .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
     disclosure.setAccessibilityExpanded(expanded)
 
-    let order: [NSView] =
-      [name, value, scope, disclosure] + (expanded ? [env, header] : []) + [cancel, add]
+    var order: [NSView] = [name, value]
+    if !isEditing { order.append(scope) }
+    order.append(disclosure)
+    if expanded { order += [env, header] }
+    order += [cancel, add]
     for (view, next) in zip(order, order.dropFirst() + [name]) { view.nextKeyView = next }
 
+    resize()
+  }
+
+  private func resize() {
     window.setContentSize(NSSize(width: Self.width, height: body.fittingSize.height))
   }
 
@@ -150,13 +196,45 @@ final class AddForm: NSObject {
   }
 
   @objc private func submit() {
-    guard window.makeFirstResponder(window) else { return }
-    window.sheetParent?.endSheet(window, returnCode: .OK)
+    guard add.isEnabled, window.makeFirstResponder(window) else { return }
+    let draft = draft
+    if draft.name.isEmpty { return show("Enter a name.", focus: name) }
+    if draft.value.isEmpty, !isEditing { return show("Enter a value.", focus: value) }
+    show(nil)
+    setSaving(true)
+    Task {
+      let message = await save(draft)
+      setSaving(false)
+      if let message { return show(message, focus: name) }
+      window.sheetParent?.endSheet(window, returnCode: .OK)
+    }
+  }
+
+  private func setSaving(_ saving: Bool) {
+    for control in [name, value, scope, env, header, disclosure, cancel, add] {
+      control.isEnabled = !saving
+    }
+  }
+
+  private func show(_ message: String?, focus field: NSTextField? = nil) {
+    problem.stringValue = message ?? ""
+    problem.isHidden = message == nil
+    resize()
+    if let field { window.makeFirstResponder(field) }
+    guard let message else { return }
+    NSAccessibility.post(
+      element: window, notification: .announcementRequested,
+      userInfo: [
+        .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+      ])
   }
 
   private var draft: Draft {
-    Draft(
-      name: name.stringValue.trimmingCharacters(in: .whitespaces),
+    // Trimming an untouched name would turn a value change into a rename.
+    let enteredName = name.stringValue
+    return Draft(
+      name: enteredName == storedName
+        ? enteredName : enteredName.trimmingCharacters(in: .whitespaces),
       scopes: splitList(scope.stringValue), envNames: splitList(env.stringValue),
       header: header.stringValue.trimmingCharacters(in: .whitespaces), value: value.stringValue)
   }

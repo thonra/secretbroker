@@ -90,8 +90,9 @@ public final class Vault {
     return fresh
   }
 
-  private func persist() throws {
-    let plain = try WireJSON.encoder.encode(Blob(sets: sets))
+  /// Publish a change only after it reaches disk, so a failed write leaves both unchanged.
+  private func commit(_ candidate: [CredentialSet]) throws {
+    let plain = try WireJSON.encoder.encode(Blob(sets: candidate))
     let sealed = try AES.GCM.seal(plain, using: key)
     guard let combined = sealed.combined else {
       throw SBError(.internal, "AES-GCM seal produced no combined box")
@@ -101,6 +102,7 @@ public final class Vault {
     try? FileManager.default.setAttributes(
       [.posixPermissions: 0o600],
       ofItemAtPath: path)
+    sets = candidate
   }
 
   // MARK: - CRUD
@@ -109,32 +111,31 @@ public final class Vault {
   public var count: Int { sets.count }
 
   public func add(_ cs: CredentialSet) throws {
-    sets.removeAll { $0.id == cs.id }
-    sets.append(cs)
-    try persist()
+    try commit(sets.filter { $0.id != cs.id } + [cs])
   }
 
   /// Mutate a stored credential in place and persist. Returns false if not found.
   @discardableResult
   public func update(id: String, _ body: (inout CredentialSet) -> Void) throws -> Bool {
     guard let i = sets.firstIndex(where: { $0.id == id }) else { return false }
-    body(&sets[i])
-    try persist()
+    var candidate = sets
+    body(&candidate[i])
+    try commit(candidate)
     return true
   }
 
   public func remove(id: String) throws -> Bool {
-    let before = sets.count
-    sets.removeAll { $0.id == id }
-    let changed = sets.count != before
-    if changed { try persist() }
-    return changed
+    let candidate = sets.filter { $0.id != id }
+    guard candidate.count != sets.count else { return false }
+    try commit(candidate)
+    return true
   }
 
   public func touchUsed(id: String) {
     guard let i = sets.firstIndex(where: { $0.id == id }) else { return }
-    sets[i].lastUsedAt = Date()
-    try? persist()
+    var candidate = sets
+    candidate[i].lastUsedAt = Date()
+    try? commit(candidate)
   }
 
   /// First credential set whose declared scope covers `scope`.

@@ -196,6 +196,7 @@ final class Broker {
     case "import_chrome": return try importChrome(req, client, rid, context)
     case "request_scope": return try requestScope(req, client, rid, context)
     case "add": return try addCredential(req, client, rid)
+    case "update_credential": return try updateCredential(req, client, rid)
     case "test_command": return try resumeCommandTest(req, client, rid)
     case "get_external": return try getExternalSecret(req, client, rid, context)
     case "test_external": return try resumeExternalOperation(req, client, rid, purpose: .test)
@@ -508,6 +509,82 @@ final class Broker {
     r.message =
       "added '\(validatedName)'"
       + (scopes.isEmpty ? "" : " for \(scopes.joined(separator: ", "))")
+    return r
+  }
+
+  /// App-only edit of a stored Secret. An omitted field keeps its current value; an empty
+  /// `envNames` or `header` restores the default. The old value is never returned.
+  private func updateCredential(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
+  ) throws -> RPCResponse {
+    guard client.trusted == true, client.role == .app else {
+      throw SBError(.policyForbidden, "only the current SecretBroker app can edit a credential")
+    }
+    guard let id = req.credentialSetID else {
+      throw SBError(.invalidArgs, "credential id required")
+    }
+    guard let existing = vault.all.first(where: { $0.id == id }) else {
+      throw SBError(.scopeNotFound, "no credential \(id)")
+    }
+    guard existing.type == .token, existing.commandSource == nil else {
+      throw SBError(.invalidArgs, "only a stored Secret can be edited")
+    }
+    let name = try req.name.map(validatedCredentialName) ?? existing.name
+    if name != existing.name { try requireUnusedName(name, except: id) }
+    let value = req.value ?? existing.tokenValue
+    guard value?.isEmpty == false else {
+      throw SBError(.invalidArgs, "the value must not be empty")
+    }
+    var envNames = existing.injectEnv
+    if let requested = req.envNames {
+      let validated = try validatedEnvironmentNames(requested)
+      envNames = validated.isEmpty ? nil : validated
+    }
+    let header = try req.header == nil ? existing.injectHeader : validatedHeaderName(req.header)
+
+    let deliveryChanged =
+      value != existing.tokenValue || envNames != existing.injectEnv
+      || header != existing.injectHeader
+    guard deliveryChanged || name != existing.name else {
+      var unchanged = RPCResponse(ok: true, requestID: rid)
+      unchanged.credentials = [CredentialMeta(from: existing)]
+      unchanged.message = "no changes to save"
+      return unchanged
+    }
+
+    var changes: [String] = []
+    if name != existing.name { changes.append("rename to “\(sanitizedDisplay(name))”") }
+    if value != existing.tokenValue { changes.append("replace value") }
+    if envNames != existing.injectEnv { changes.append("change environment variables") }
+    if header != existing.injectHeader { changes.append("change proxy header") }
+    func record(_ result: String) {
+      auditManagement(
+        client: client, rid: rid,
+        subject: credentialSubject(existing.name, existing.scopes) + " "
+          + changes.joined(separator: ", "),
+        mode: deliveryChanged ? "credential-update" : "credential-rename", credentialID: id,
+        issuedVia: "app", result: result)
+    }
+    do {
+      try vault.update(id: id) { credential in
+        credential.name = name
+        credential.tokenValue = value
+        credential.injectEnv = envNames
+        credential.injectHeader = header
+      }
+    } catch {
+      record(SBErrorCode.internal.rawValue)
+      throw SBError(.internal, "the vault could not be written. The credential is unchanged.")
+    }
+    // Prompts and cached approvals describe the old credential, including its name.
+    storedRevisions[id] = UUID()
+    approval.reset()
+    if deliveryChanged { revokeCredentialGrants(id) }
+    record("OK")
+
+    var r = RPCResponse(ok: true, requestID: rid)
+    r.credentials = vault.all.first { $0.id == id }.map { [CredentialMeta(from: $0)] }
+    r.message = "updated '\(name)'"
     return r
   }
 

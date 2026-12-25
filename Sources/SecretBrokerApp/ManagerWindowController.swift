@@ -235,12 +235,13 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         canReveal(credential)
         ? [detailAction("Reveal", #selector(reveal)), detailAction("Copy", #selector(copyVal))]
         : []
-      let sourceActions =
-        credential.externalSecret == true
-        ? [
-          detailAction("Refresh Secret…", #selector(refreshSecret)),
-          detailAction("Edit…", #selector(edit)),
-        ] : []
+      var sourceActions: [NSButton] = []
+      if credential.externalSecret == true {
+        sourceActions.append(detailAction("Refresh Secret…", #selector(refreshSecret)))
+      }
+      if credential.externalSecret == true || isStoredSecret(credential) {
+        sourceActions.append(detailAction("Edit…", #selector(edit)))
+      }
       let delete = detailAction("Delete Credential…", #selector(remove))
       delete.hasDestructiveAction = true
       delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
@@ -411,7 +412,16 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     }
   }
 
+  private func isStoredSecret(_ credential: CredentialMeta) -> Bool {
+    credential.type == .token && credential.externalSecret != true
+      && credential.commandProvider != true
+  }
+
   @objc private func edit() {
+    if let credential = selected, isStoredSecret(credential) {
+      Task { await editSecretValue(credential) }
+      return
+    }
     guard let credential = selected, credential.externalSecret == true else {
       NSSound.beep()
       return
@@ -701,20 +711,56 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
 
   @MainActor
   private func addSecretValue() async {
-    guard let form = await AddForm.run(on: window) else { return }
-    guard !form.name.isEmpty, !form.value.isEmpty else {
-      notify("Name and value are required.")
-      return
+    var warnings: [String] = []
+    let saved = await AddForm.run(on: window) { draft in
+      var request = RPCRequest(op: "add")
+      request.name = draft.name
+      request.value = draft.value
+      if !draft.scopes.isEmpty { request.scopes = draft.scopes }
+      if !draft.envNames.isEmpty { request.envNames = draft.envNames }
+      request.header = draft.header.isEmpty ? nil : draft.header
+      let response = await self.send(request)
+      warnings = response?.warnings ?? []
+      return Self.saveProblem(response)
     }
-    var req = RPCRequest(op: "add")
-    req.name = form.name
-    req.value = form.value
-    if !form.scopes.isEmpty { req.scopes = form.scopes }
-    if !form.envNames.isEmpty { req.envNames = form.envNames }
-    req.header = form.header.isEmpty ? nil : form.header
-    let resp = client.oneShot(req)
     reload()
-    if resp?.ok != true { notify("Add failed: \(resp?.error?.message ?? "daemon unavailable")") }
+    if let saved, !warnings.isEmpty { showSaved(saved.name, warnings: warnings) }
+  }
+
+  @MainActor
+  private func editSecretValue(_ credential: CredentialMeta) async {
+    var warnings: [String] = []
+    let saved = await AddForm.run(on: window, editing: credential) { draft in
+      var request = RPCRequest(op: "update_credential")
+      request.credentialSetID = credential.id
+      request.name = draft.name
+      request.value = draft.value.isEmpty ? nil : draft.value
+      request.envNames = draft.envNames
+      request.header = draft.header
+      let response = await self.send(request)
+      warnings = response?.warnings ?? []
+      return Self.saveProblem(response)
+    }
+    reload()
+    if let saved { showSaved(saved.name, warnings: warnings) }
+  }
+
+  /// Repeats warnings such as a failed audit write, because reloading replaces a notice
+  /// that arrived in the status line while the form was open.
+  private func showSaved(_ name: String, warnings: [String]) {
+    let message = (["Saved “\(sanitizedDisplay(name))”"] + warnings).joined(separator: ". ")
+    statusLabel.stringValue = message
+    statusLabel.toolTip = warnings.isEmpty ? nil : message
+  }
+
+  private func send(_ request: RPCRequest) async -> RPCResponse? {
+    await Task.detached { [client] in client.oneShot(request) }.value
+  }
+
+  private static func saveProblem(_ response: RPCResponse?) -> String? {
+    guard response?.ok != true else { return nil }
+    let reason = response?.error?.message ?? "the daemon is unavailable. Try again in a moment."
+    return "Not saved: \(reason)"
   }
 
   @MainActor

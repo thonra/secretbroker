@@ -22,6 +22,9 @@ This file records user-visible changes to SecretBroker.
 - Startup, on-demand, scheduled, manual, and test loads; single-flight refresh;
   optional bounded staleness; visible Terminal authentication; App Edit,
   Refresh, Reveal, Copy, and Test Connection actions.
+- **Edit…** for stored Secrets in the Credential Manager. Rename a Secret,
+  replace its value, or change its environment variables or proxy header without
+  deleting it. The form never shows the current value.
 - A reusable External Loader library with Add, Edit, Duplicate, dependency-aware
   Delete, Loader defaults, and per-Secret Parse overrides.
 - **Connect Agents** in the menu bar connects Claude Code and Codex, finds
@@ -58,7 +61,10 @@ This file records user-visible changes to SecretBroker.
   app restarts an unexpectedly exited daemon while it remains open, with bounded
   retries for rapid failures. The app login agent no longer uses KeepAlive, so
   an explicit Quit remains quit.
-
+- The Add Secret sheet checks required fields before it closes and keeps the
+  draft when a save fails.
+- A failed vault write leaves the credential list unchanged, both in the running
+  daemon and on disk.
 - A damaged audit log no longer prevents startup. SecretBroker keeps the damaged
   file, starts a new log, and shows in the app and CLI that the record chain is
   interrupted.
@@ -78,7 +84,7 @@ This file records user-visible changes to SecretBroker.
 - Approval prompts show long credential names completely.
 - Masked values no longer reveal secrets of four or fewer characters. The policy
   list uses plain wording, and the Loader window shows the actual error.
-- A new credential can no longer reuse an existing credential's name.
+- A new or renamed credential can no longer reuse an existing credential's name.
 
 ### Security
 
@@ -100,6 +106,8 @@ This file records user-visible changes to SecretBroker.
   daemon version.
 - The audit log now records credential additions, scope and policy changes, and
   releases, including changes that were denied.
+- Replacing a stored Secret's value or changing how it is delivered clears reusable
+  approvals, withdraws pending requests for it, and revokes its active grants.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,

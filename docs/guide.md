@@ -676,7 +676,17 @@ secretbroker exec --scope api.github.com --account github -- gh api user
 
 ## Manage credentials
 
-Use the menu-bar app to add, reveal, copy, delete, and refresh credentials. Revealing or copying requires Touch ID or the account password. SecretBroker clears a copied value after 30 seconds if the clipboard still contains it.
+Use the menu-bar app to add, edit, reveal, copy, delete, and refresh credentials. Revealing or copying requires Touch ID or the account password. SecretBroker clears a copied value after 30 seconds if the clipboard still contains it.
+
+To rotate a stored Secret, select it, choose **Edit…**, and enter the new value.
+Leave **New value** blank to keep the current one. The same form changes the
+name, environment variables, and proxy header. The app never shows the current
+value there. Scopes stay as they are; change them with `secretbroker scope`.
+
+After you change the value, environment variables, or proxy header, SecretBroker
+asks for approval again and ends the credential's active grants, including proxy
+access and state files. A command that already received the old value keeps it,
+so revoke the old value at the service that issued it.
 
 CLI management commands:
 
@@ -700,8 +710,8 @@ a policy from the CLI asks for approval in the menu-bar app. The command fails
 if the app is not running. Changes you make in the app's own windows do not ask
 twice. Removing a scope, tightening a policy, and revoking grants never ask.
 
-Each credential needs its own name. SecretBroker rejects a new credential whose
-name matches an existing one, even if only the case differs.
+Each credential needs its own name. SecretBroker rejects a new or renamed
+credential whose name matches an existing one, even if only the case differs.
 
 ## Configure policies
 
