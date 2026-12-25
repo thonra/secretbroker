@@ -104,6 +104,8 @@ intentionally.
 The installer refuses ad-hoc signing. If it finds `dev-master.key`, it stops
 without copying the plaintext key or its vault into a backup.
 It does not change Codex, Claude Code, or another MCP host configuration.
+The App changes an agent's configuration only from **Connect Agents**, after you
+confirm the exact commands.
 
 ## Development startup
 
@@ -134,6 +136,34 @@ The smoke test creates an isolated temporary support directory.
 their debug behavior with real credentials.
 
 ## Connect an MCP host
+
+### From the app
+
+Choose **Connect Agents** from the menu bar. The window also opens once by
+itself if neither Claude Code nor Codex is connected; choose **Skip for Now** to
+continue without connecting.
+
+For each agent, the window shows one of these results:
+
+| Result | Meaning |
+| --- | --- |
+| Ready | The entry points to the installed MCP program. The program started, completed the MCP handshake, listed its tools, and reached SecretBroker. |
+| Not connected | The agent has no SecretBroker entry. Choose **Connect**. |
+| Needs repair | An entry is outdated, turned off, or points to the wrong program. The window gives the reason. Choose **Repair**. |
+| Registered, but… | The entry is correct, but the program or the SecretBroker service did not respond. |
+| Command not found | SecretBroker could not find `claude` or `codex`. Copy the command shown and run it in Terminal. |
+| Settings could not be read | The agent's settings are damaged or its command failed. SecretBroker offers no change. |
+
+**Connect** and **Repair** show the exact commands and the settings file they
+change. Nothing runs until you confirm. SecretBroker uses the agent's own
+`mcp add` and `mcp remove` commands and does not edit the file itself.
+
+The check covers only user-level entries named `secretbroker` or `keybroker`,
+the name used before the rename. It ignores other entries and does not inspect
+project-level settings or sessions that are already open. Start a new agent
+session after a change.
+
+To register the server yourself, use the commands below.
 
 ### Codex CLI
 

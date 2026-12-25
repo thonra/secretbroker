@@ -24,6 +24,11 @@ This file records user-visible changes to SecretBroker.
   Refresh, Reveal, Copy, and Test Connection actions.
 - A reusable External Loader library with Add, Edit, Duplicate, dependency-aware
   Delete, Loader defaults, and per-Secret Parse overrides.
+- **Connect Agents** in the menu bar connects Claude Code and Codex, finds
+  outdated entries such as those left from KeyBroker, and checks that the MCP
+  program starts and reaches SecretBroker. It opens once on first launch when
+  neither agent is connected, and it changes an agent's settings only through
+  that agent's own command after confirmation.
 
 ### Changed
 

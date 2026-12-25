@@ -43,7 +43,13 @@ class FirstLaunchTest(unittest.TestCase):
         self.app = self.root / "Applications" / "SecretBroker.app"
         self.app.parent.mkdir()
         subprocess.run(["ditto", self.bundle, self.app], check=True)
+        # Agent setup reads user-level agent configuration, so never use the real home.
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.agent_config = self.home / ".claude.json"
+        self.agent_config.write_text('{"mcpServers": {}}')
         self.env = {
+            "HOME": str(self.home),
             "PATH": "/usr/bin:/bin",
             "SECRETBROKER_HOME": str(self.support),
             "SECRETBROKER_SOCK": str(self.root / "broker.sock"),
@@ -98,6 +104,19 @@ class FirstLaunchTest(unittest.TestCase):
         self.wait_until(self.healthy)
         self.assertEqual(self.bin.stat().st_ino, inode)
         self.assert_matching_tools()
+
+    def test_agent_setup_is_offered_once_and_changes_nothing_by_itself(self):
+        app = self.launch()
+        marker = self.support / "agent-setup-shown"
+        self.wait_until(marker.exists)
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.agent_config.read_text(), '{"mcpServers": {}}')
+        self.stop(app)
+        shown = marker.stat().st_mtime_ns
+        self.launch()
+        self.wait_until(self.healthy)
+        self.assertEqual(marker.stat().st_mtime_ns, shown)
+        self.assertEqual(self.agent_config.read_text(), '{"mcpServers": {}}')
 
     def test_existing_install_upgrades_at_the_same_paths(self):
         first_app = self.launch()
