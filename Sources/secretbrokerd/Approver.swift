@@ -100,6 +100,7 @@ final class Approver {
       }
     }
     disconnect()
+    log("approver disconnected")
     writeLock.withLock { _ = close(fd) }
   }
 }

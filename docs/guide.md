@@ -162,8 +162,8 @@ BIN=.build/debug ./smoke.sh
 
 The smoke test creates an isolated temporary support directory.
 `SECRETBROKER_DEV_APPROVE`, `SECRETBROKER_DEV_FILEKEY`,
-`SECRETBROKER_DEV_SAFE_STORAGE`, `SECRETBROKER_DEV_COOKIE_DIR`, and
-`SECRETBROKER_DEV_ALLOW_UNSIGNED` are compiled out of release builds. Never use
+`SECRETBROKER_DEV_SAFE_STORAGE`, `SECRETBROKER_DEV_COOKIE_DIR`,
+`SECRETBROKER_DEV_ALLOW_UNSIGNED`, and `SECRETBROKER_DEV_NO_PROMPT` are compiled out of release builds. Never use
 their debug behavior with real credentials.
 
 ## Connect an MCP host
@@ -920,6 +920,7 @@ The hash chain can detect malformed or edited records in the retained file. It c
 | `SECRETBROKER_DEV_APPROVE` | Bypass authentication | Leave unset |
 | `SECRETBROKER_DEV_FILEKEY` | Store the vault key in a file | Leave unset |
 | `SECRETBROKER_DEV_ALLOW_UNSIGNED` | Trust unsigned socket peers in debug builds | Leave unset |
+| `SECRETBROKER_DEV_NO_PROMPT` | Refuse instead of opening the system authentication dialog in debug builds | Leave unset |
 
 The pre-rename `KEYBROKER_*` spellings remain accepted for migration, with the
 new spelling taking precedence when both are set. Legacy development and raw

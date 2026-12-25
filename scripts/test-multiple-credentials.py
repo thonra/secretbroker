@@ -113,6 +113,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         environment.update(
             SECRETBROKER_HOME=str(self.home), SECRETBROKER_SOCK=str(self.sock),
             SECRETBROKER_DEV_FILEKEY="1", SECRETBROKER_DEV_ALLOW_UNSIGNED="1",
+            SECRETBROKER_DEV_NO_PROMPT="1",
             SECRETBROKER_REAP_INTERVAL="1", SECRETBROKER_APPROVAL_TIMEOUT="10")
         environment.update(extra)
         self.environment = environment

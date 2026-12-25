@@ -125,6 +125,16 @@ public enum Contract {
     #endif
   }
 
+  /// Debug-only: fail instead of opening the system authentication dialog, so
+  /// that a test whose approver is missing never asks for a real fingerprint.
+  public static var devNoPrompt: Bool {
+    #if DEBUG
+      environmentValue("SECRETBROKER_DEV_NO_PROMPT", legacy: "KEYBROKER_DEV_NO_PROMPT") == "1"
+    #else
+      false
+    #endif
+  }
+
   /// Debug-only escape hatch for isolated integration tests that use unsigned
   /// SwiftPM binaries. Release builds always return false.
   public static var devAllowUnsigned: Bool {

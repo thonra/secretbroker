@@ -22,6 +22,9 @@ public enum Biometry {
   ) throws -> Bool {
     guard !cancelled() else { return false }
     if Contract.devApprove { return true }
+    guard !Contract.devNoPrompt else {
+      throw SBError(.biometryFailed, "system authentication is turned off for this test")
+    }
 
     let ctx = LAContext()
     ctx.localizedCancelTitle = "Deny"
