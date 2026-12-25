@@ -17,11 +17,16 @@ final class DaemonProblemView: NSView {
     for label in [heading, explanation, nextStep] {
       label.alignment = .center
       label.preferredMaxLayoutWidth = 460
+      // A label sized to its text can measure one line too few and lose the last words.
+      label.widthAnchor.constraint(equalToConstant: 460).isActive = true
     }
     let retry = button("Try Again", #selector(tryAgain))
     retry.bezelColor = .controlAccentColor
     var actions = [retry]
-    if let path = problem.filePath, FileManager.default.fileExists(atPath: path) {
+    // Unlike `fileExists`, this also finds a link whose target is gone.
+    if let path = problem.filePath,
+      (try? FileManager.default.attributesOfItem(atPath: path)) != nil
+    {
       actions.append(button("Show in Finder", #selector(showFile)))
     }
     // A link in place of the log is one of the setup problems, so never follow it.

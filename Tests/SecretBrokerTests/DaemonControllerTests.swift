@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SecretBrokerCore
 import XCTest
@@ -116,6 +117,52 @@ final class DaemonControllerTests: XCTestCase {
       let problem = read(output)
       XCTAssertEqual(problem.kind, .stopped)
       XCTAssertFalse(problem.diagnostics.contains("synthetic-secret"))
+    }
+  }
+
+  /// The current file may be the only complete copy, so it must be kept first.
+  func testAdviceNeverStartsWithReplacingAFile() {
+    for failure in StartupFailure.allCases {
+      let step = DaemonProblem(.reported(failure), "synthetic").nextStep
+      guard let restore = step.range(of: "backup") else { continue }
+      let keep = step.range(of: "to another folder")
+      XCTAssertTrue(
+        keep.map { $0.lowerBound < restore.lowerBound } == true, "\(failure): \(step)")
+    }
+    for failure in [StartupFailure.vaultUnreadable, .externalSecretsUnreadable] {
+      let step = DaemonProblem(.reported(failure), "synthetic").nextStep
+      XCTAssertFalse(step.contains("backup"))
+      XCTAssertTrue(step.contains("Sharing & Permissions"))
+    }
+  }
+
+  func testEveryProblemTextIsShownCompletely() async {
+    await MainActor.run {
+      let path = "/Users/someone/Library/Application Support/SecretBroker/daemon.lock"
+      let kinds =
+        StartupFailure.allCases.map(DaemonProblem.Kind.reported)
+        + [.toolMissing, .toolSignature, .setup, .notResponding, .stopped]
+      let reasons = [
+        "could not open the instance lock: Is a directory (exit status 20)",
+        "Could not open the daemon log at \(path) because it is a folder",
+        String(repeating: "x", count: 180),
+      ]
+      for kind in kinds {
+        for reason in reasons {
+          let view = DaemonProblemView(problem: DaemonProblem(kind, reason)) {}
+          view.frame = NSRect(x: 0, y: 0, width: 720, height: 340)
+          view.layoutSubtreeIfNeeded()
+          let labels = view.subviews[0].subviews.compactMap { $0 as? NSTextField }
+          XCTAssertEqual(labels.count, 3)
+          for label in labels {
+            let bounds = NSRect(
+              x: 0, y: 0, width: label.bounds.width, height: .greatestFiniteMagnitude)
+            let needed = label.cell?.cellSize(forBounds: bounds) ?? .zero
+            XCTAssertLessThanOrEqual(needed.height, label.bounds.height + 1, label.stringValue)
+            XCTAssertLessThanOrEqual(needed.width, label.bounds.width + 1, label.stringValue)
+          }
+        }
+      }
     }
   }
 

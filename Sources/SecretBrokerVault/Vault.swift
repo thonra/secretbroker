@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import SecretBrokerCore
 
@@ -20,8 +21,8 @@ public final class Vault {
       return
     }
 
+    let sealed = try Self.readEncrypted(path, failure: .vaultUnreadable)
     do {
-      let sealed = try Data(contentsOf: URL(fileURLWithPath: path))
       let box = try AES.GCM.SealedBox(combined: sealed)
       let plain = try AES.GCM.open(box, using: key)
       self.sets = try WireJSON.decoder.decode(Blob.self, from: plain).sets
@@ -32,6 +33,33 @@ public final class Vault {
         detail: ["path": path]
       )
     }
+  }
+
+  /// Reads a file without judging its contents, so that a permission problem is
+  /// never mistaken for damage.
+  static func readEncrypted(_ path: String, failure: StartupFailure) throws -> Data {
+    do {
+      return try Data(contentsOf: URL(fileURLWithPath: path))
+    } catch {
+      throw SBError(
+        .vaultLocked, error.localizedDescription,
+        detail: ["path": path, StartupFailure.detailKey: failure.rawValue])
+    }
+  }
+
+  /// A new key could never open existing files and would hide that the old one
+  /// is gone, so only an installation without encrypted files gets one.
+  private static func newMasterKey() throws -> SymmetricKey {
+    for path in [Contract.vaultPath, Contract.externalSecretsPath] {
+      var attributes = stat()
+      // Anything other than a clear "not there" counts as an existing file.
+      guard lstat(path, &attributes) != 0, errno == ENOENT else {
+        throw SBError(
+          .vaultLocked, "encrypted files exist but the key that opens them is missing",
+          detail: ["path": path, StartupFailure.detailKey: StartupFailure.keyMissing.rawValue])
+      }
+    }
+    return SymmetricKey(size: .bits256)
   }
 
   /// Master key source. Normally the Keychain; the `SECRETBROKER_DEV_FILEKEY=1`
@@ -46,7 +74,7 @@ public final class Vault {
         if let existing = try? Data(contentsOf: URL(fileURLWithPath: p)), existing.count == 32 {
           return SymmetricKey(data: existing)
         }
-        let fresh = SymmetricKey(size: .bits256)
+        let fresh = try newMasterKey()
         let raw = fresh.withUnsafeBytes { Data($0) }
         try raw.write(to: URL(fileURLWithPath: p), options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p)
@@ -56,7 +84,7 @@ public final class Vault {
     if let existing = try Keychain.loadMasterKey() {
       return SymmetricKey(data: existing)
     }
-    let fresh = SymmetricKey(size: .bits256)
+    let fresh = try newMasterKey()
     let raw = fresh.withUnsafeBytes { Data($0) }
     try Keychain.storeMasterKey(raw)
     return fresh

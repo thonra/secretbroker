@@ -817,7 +817,7 @@ installations.
 | Multiple credentials match | Add `--account <credential-name>` |
 | Provider opens Terminal | Complete the displayed CLI flow; the original CLI/MCP call continues automatically |
 | Credential command output is rejected | Write one non-empty UTF-8 line to stdout and send status text to stderr |
-| Vault cannot be decrypted | Restore the matching vault file and Keychain or development key; do not overwrite the vault |
+| Vault cannot be decrypted | Copy the vault file to another folder first, then restore the matching Keychain or development key, or a backup of the vault |
 | Swift manifest or module-map errors | Install matching Xcode/Command Line Tools or use `./build.sh` temporarily |
 
 ### When the service does not start
@@ -828,15 +828,22 @@ service once more, even after the automatic restarts have ended.
 
 | Problem | What to do |
 |---|---|
-| The credential vault can’t be opened | Restore `vault.enc` from a backup. If the login keychain was reset or replaced, restore it too |
-| The External Secret settings can’t be opened | Restore `external-secrets.enc` from a backup, or return to the newer SecretBroker version that saved it |
-| The approval policies can’t be read | Restore `policies.json`, or move it to another folder to be asked for every approval |
+| The credential vault can’t be read, or the External Secret settings can’t be read | The file may be intact, so do not replace it. In Finder, choose **File > Get Info** and allow only your account to read and write |
+| The key for your credentials is missing | Keep the credential files. Copy the current login keychain to another folder, then restore the one that holds the `com.secretbroker.vault` item |
+| The credential vault can’t be opened | First copy `vault.enc` and the login keychain to another folder, because the vault may be intact. If the keychain was reset or replaced, restore the old one. Otherwise restore `vault.enc` from a backup |
+| The External Secret settings can’t be opened | Return to the newer SecretBroker version that saved them. Otherwise copy `external-secrets.enc` to another folder, then restore it from a backup |
+| The approval policies can’t be read | Move `policies.json` to another folder. Put a backup in its place, or leave it out to be asked for every approval |
 | The damaged audit log can’t be set aside | Make `audit.log` and its folder writable |
 | The vault key can’t be read | Unlock the login keychain |
+| A file or folder named daemon.lock is in the way | Move `daemon.lock` out of the support folder |
 | Another SecretBroker is already running | Quit the other copy, or find `secretbrokerd` in Activity Monitor |
 | Part of SecretBroker is missing, or its signature can’t be verified | Replace the app with a new copy from GitHub Releases |
 
-SecretBroker never deletes or recreates a vault it cannot open. If you have no
+A backup lacks every credential saved after it was made. Keep the copy of the
+current file until you have checked the result.
+
+SecretBroker never deletes or recreates a vault it cannot open. It creates a key
+only when neither `vault.enc` nor `external-secrets.enc` exists. If you have no
 backup, you can move `vault.enc` and `external-secrets.enc` to another folder and
 start with an empty vault. Keep the moved files; you must add your credentials
 again.

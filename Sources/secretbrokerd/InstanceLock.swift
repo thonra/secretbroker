@@ -14,7 +14,9 @@ enum InstanceLock {
     let path = "\(Contract.supportDir)/daemon.lock"
     let descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else {
-      throw SBError(.internal, "could not open the instance lock: \(reason())")
+      throw SBError(
+        .internal, "could not open daemon.lock: \(reason())",
+        detail: [StartupFailure.detailKey: StartupFailure.lockFile.rawValue])
     }
     let deadline = Date().addingTimeInterval(waitSeconds)
     while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {

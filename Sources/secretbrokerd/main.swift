@@ -72,6 +72,9 @@ do {
   let known = error as? SBError
   // The vault reports unreadable contents as locked; anything else is its key.
   if startupFailure == .vault, known?.code != .vaultLocked { startupFailure = .keychain }
+  if let exact = known?.detail?[StartupFailure.detailKey].flatMap(StartupFailure.init) {
+    startupFailure = exact
+  }
   let step = startupFailure.map { " (\($0.rawValue))" } ?? ""
   log("fatal\(step): " + (known.map { "\($0.code.rawValue): \($0.message)" } ?? "\(error)"))
   exit(known?.code.exitCode ?? 1)

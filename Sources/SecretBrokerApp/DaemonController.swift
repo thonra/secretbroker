@@ -259,7 +259,13 @@ final class DaemonController {
     let flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
     let descriptor = open(path, flags, 0o600)
     guard descriptor >= 0 else {
-      throw SBError(.internal, "Could not open the daemon log at \(path). Check its permissions.")
+      let cause: String
+      switch errno {
+      case EISDIR: cause = "because it is a folder. Move it out of its folder."
+      case ELOOP: cause = "because it is a link. Move it out of its folder."
+      default: cause = "(\(String(cString: strerror(errno)))). Check its permissions."
+      }
+      throw SBError(.internal, "Could not open the daemon log at \(path) \(cause)")
     }
     var attributes = stat()
     guard fstat(descriptor, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG,

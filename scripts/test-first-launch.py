@@ -133,6 +133,7 @@ class FirstLaunchTest(unittest.TestCase):
         self.support.mkdir(mode=0o700, parents=True)
         vault = self.support / "vault.enc"
         vault.write_bytes(b"damaged synthetic vault")
+        (self.support / "dev-master.key").write_bytes(bytes(32))
         self.launch()
         self.wait_until(lambda: "The credential vault can’t be opened" in self.app_log())
         self.assertIn("fatal (vault): VAULT_LOCKED", (self.support / "daemon.log").read_text())
@@ -141,6 +142,62 @@ class FirstLaunchTest(unittest.TestCase):
         time.sleep(1.5)
         self.assertEqual((self.support / "daemon.log").read_text().count("fatal"), 6)
         self.assertEqual(vault.read_bytes(), b"damaged synthetic vault")
+
+    def saved_vault(self):
+        """Run once with a synthetic credential, then return the closed vault and its key."""
+        app = self.launch()
+        self.wait_until(self.healthy)
+        subprocess.run([
+            self.bin / "secretbroker", "add", "--name", "kept", "--scope", "example.invalid",
+        ], env=self.env, input=b"synthetic-token\n", capture_output=True, check=True)
+        self.stop(app)
+        return self.support / "vault.enc", self.support / "dev-master.key"
+
+    def assert_reopens(self, app):
+        self.stop(app)
+        self.launch()
+        self.wait_until(self.healthy)
+        listed = subprocess.check_output([self.bin / "secretbroker", "list"], env=self.env)
+        self.assertIn(b"kept", listed)
+
+    def test_a_missing_key_is_never_replaced(self):
+        vault, key = self.saved_vault()
+        contents, saved_key = vault.read_bytes(), key.read_bytes()
+        key.unlink()
+        app = self.launch()
+        self.wait_until(lambda: "The key for your credentials is missing" in self.app_log())
+        self.assertFalse(key.exists())
+        self.assertEqual(vault.read_bytes(), contents)
+        key.write_bytes(saved_key)
+        self.assert_reopens(app)
+
+    def test_a_missing_key_is_not_replaced_for_external_secrets_alone(self):
+        self.support.mkdir(mode=0o700, parents=True)
+        registry = self.support / "external-secrets.enc"
+        registry.write_bytes(b"synthetic registry")
+        self.launch()
+        self.wait_until(lambda: "The key for your credentials is missing" in self.app_log())
+        self.assertFalse((self.support / "dev-master.key").exists())
+        self.assertEqual(registry.read_bytes(), b"synthetic registry")
+
+    def test_an_unreadable_vault_is_not_called_damaged(self):
+        vault, _ = self.saved_vault()
+        vault.chmod(0)
+        app = self.launch()
+        self.wait_until(lambda: "The credential vault can’t be read" in self.app_log())
+        self.assertNotIn("can’t be opened", self.app_log())
+        vault.chmod(0o600)
+        self.assert_reopens(app)
+
+    def test_a_blocked_lock_file_is_named(self):
+        (self.support / "daemon.lock").mkdir(mode=0o700, parents=True)
+        self.launch()
+        self.wait_until(lambda: "daemon.lock is in the way" in self.app_log())
+
+    def test_a_folder_in_place_of_the_log_is_named(self):
+        (self.support / "daemon.log").mkdir(mode=0o700, parents=True)
+        self.launch()
+        self.wait_until(lambda: "daemon.log because it is a folder" in self.app_log())
 
     def test_a_second_app_names_the_running_one_and_leaves_it_alone(self):
         self.launch()

@@ -47,6 +47,11 @@ struct DaemonProblem: Error, Equatable {
     switch kind {
     case .reported(.vault): return "The credential vault can’t be opened"
     case .reported(.externalSecrets): return "The External Secret settings can’t be opened"
+    case .reported(.vaultUnreadable): return "The credential vault can’t be read"
+    case .reported(.externalSecretsUnreadable):
+      return "The External Secret settings can’t be read"
+    case .reported(.keyMissing): return "The key for your credentials is missing"
+    case .reported(.lockFile): return "A file or folder named daemon.lock is in the way"
     case .reported(.policies): return "The approval policies can’t be read"
     case .reported(.auditLog): return "The damaged audit log can’t be set aside"
     case .reported(.keychain): return "The vault key can’t be read"
@@ -67,6 +72,17 @@ struct DaemonProblem: Error, Equatable {
     case .reported(.externalSecrets):
       return "external-secrets.enc is damaged, was saved by a newer version, or no longer matches "
         + "its key in your login keychain. SecretBroker has not changed or deleted it."
+    case .reported(.vaultUnreadable):
+      return "macOS did not let SecretBroker read vault.enc. Your credentials may be intact."
+    case .reported(.externalSecretsUnreadable):
+      return "SecretBroker can’t read external-secrets.enc, or other accounts can access it. Your "
+        + "settings may be intact."
+    case .reported(.keyMissing):
+      return "Your saved credentials are still here, but your login keychain has no key for them. "
+        + "SecretBroker has not created a new key or changed any file."
+    case .reported(.lockFile):
+      return "SecretBroker uses this file to make sure that only one copy is running, but it "
+        + "can’t open it."
     case .reported(.policies):
       return "policies.json is damaged or can’t be read. SecretBroker has not changed it."
     case .reported(.auditLog):
@@ -85,14 +101,24 @@ struct DaemonProblem: Error, Equatable {
   var nextStep: String {
     switch kind {
     case .reported(.vault):
-      return "Restore vault.enc from a backup, such as Time Machine, then choose Try Again. If you "
-        + "reset your login keychain or changed Macs, restore that keychain too."
+      return "First copy vault.enc and your login keychain to another folder. If you reset that "
+        + "keychain or changed Macs, restore the old one. Otherwise restore vault.enc from a "
+        + "backup. Then choose Try Again."
     case .reported(.externalSecrets):
-      return "Restore external-secrets.enc from a backup, then choose Try Again. If you went back "
-        + "to an older version of SecretBroker, install the newer one again."
+      return "If you went back to an older version of SecretBroker, install the newer one again. "
+        + "Otherwise copy external-secrets.enc to another folder, restore it from a backup, and "
+        + "choose Try Again."
+    case .reported(.vaultUnreadable), .reported(.externalSecretsUnreadable):
+      return "Don’t replace the file. Choose Show in Finder, then File > Get Info. Under Sharing & "
+        + "Permissions, allow only your account to read and write. Then choose Try Again."
+    case .reported(.keyMissing):
+      return "Keep your credential files. Copy your current login keychain to another folder, "
+        + "restore the one that holds the key from a backup, and choose Try Again."
+    case .reported(.lockFile):
+      return "Move daemon.lock out of the SecretBroker folder, then choose Try Again."
     case .reported(.policies):
-      return "Restore policies.json from a backup, or move it to another folder to be asked for "
-        + "every approval. Then choose Try Again."
+      return "Move policies.json to another folder. Put a backup in its place, or leave it out to "
+        + "be asked for every approval. Then choose Try Again."
     case .reported(.auditLog):
       return "Check that audit.log and its folder are not locked or read-only, then choose Try "
         + "Again."
@@ -117,8 +143,11 @@ struct DaemonProblem: Error, Equatable {
   /// The stored file to look at, if there is one.
   var filePath: String? {
     switch kind {
-    case .reported(.vault): return Contract.vaultPath
-    case .reported(.externalSecrets): return Contract.externalSecretsPath
+    case .reported(.vault), .reported(.vaultUnreadable), .reported(.keyMissing):
+      return Contract.vaultPath
+    case .reported(.lockFile): return "\(Contract.supportDir)/daemon.lock"
+    case .reported(.externalSecrets), .reported(.externalSecretsUnreadable):
+      return Contract.externalSecretsPath
     case .reported(.policies): return Contract.policyPath
     case .reported(.auditLog): return Contract.auditPath
     default: return nil

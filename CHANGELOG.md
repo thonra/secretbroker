@@ -69,6 +69,8 @@ This file records user-visible changes to SecretBroker.
 - When the service cannot start, the app explains why, suggests a next step, and
   offers **Try Again**, **Open Log**, and **Copy Diagnostics**. **Try Again** now
   always starts the service again. A vault that cannot be opened is left as is.
+- If saved credentials exist but their Keychain key is missing, SecretBroker
+  stops and explains this instead of creating a new key that cannot open them.
 - Reopening the app right after quitting waits for the previous service to exit.
   Only one daemon can use a support directory at a time.
 - Adding a scope to an on-demand command credential is now presented as expanding
