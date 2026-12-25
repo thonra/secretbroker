@@ -829,7 +829,7 @@ public func runCoreChecks() -> [String] {
       Contract.commandProviderCapability, Contract.externalSecretCapability,
       Contract.externalLoaderLibraryCapability, Contract.managementApprovalCapability,
       Contract.activeGrantsCapability, Contract.multipleCredentialsCapability,
-      Contract.taskApprovalCapability,
+      Contract.taskApprovalCapability, Contract.taskPullRequestCapability,
     ]
   }
   check("a captured command does not wait for one started at the same time") {

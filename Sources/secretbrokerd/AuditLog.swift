@@ -153,6 +153,8 @@ final class AuditLog {
 
   /// Problems the user should see: interrupted chains and lost records.
   var notices: [String] { queue.sync { currentNotices } }
+  /// Some events were lost and could not be noted in the log since then.
+  var isIncomplete: Bool { queue.sync { lostEvents > 0 } }
 
   /// Set while records cannot be written, for the callers affected by it.
   var writeWarning: String? {

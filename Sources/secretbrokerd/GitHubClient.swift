@@ -33,8 +33,8 @@ final class Interruption {
 struct GitHubClient {
   struct Response {
     let status: Int
-    let contentType: String?
     let data: Data
+    let header: (String) -> String?
   }
 
   struct Failure: Error {
@@ -88,6 +88,29 @@ struct GitHubClient {
       throw SBError(.policyForbidden, "GitHub's description of \(repository) could not be used")
     }
     return found.defaultBranch
+  }
+
+  /// One request to the API about a repository. `path` follows the name of the
+  /// repository, and its variable parts are already escaped.
+  func api(
+    _ method: String = "GET", _ path: String, body: [String: String]? = nil,
+    of repository: GitHubRepository, token: String, interruption: Interruption
+  ) throws -> Response {
+    var request = try request("\(Contract.gitHub.api)/repos/\(repository.name)/\(path)")
+    request.httpMethod = method
+    request.httpBody = try body.map { try JSONEncoder().encode($0) }
+    if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+    return try send(request, timeout: 30, limit: 16 * 1_024 * 1_024, interruption: interruption)
+  }
+
+  /// Downloads a log without the credential. The limit applies to the data
+  /// after decompression.
+  func download(_ url: URL, interruption: Interruption) throws -> Response {
+    try send(
+      URLRequest(url: url), timeout: 60, limit: TaskLimits.maxLogBytes, interruption: interruption)
   }
 
   /// Lists the branches as Git needs them before a push.
@@ -163,8 +186,8 @@ struct GitHubClient {
       throw Failure(message: "no response", certainlyNotSent: false)
     }
     return Response(
-      status: http.statusCode, contentType: http.value(forHTTPHeaderField: "Content-Type"),
-      data: exchange.data)
+      status: http.statusCode, data: exchange.data,
+      header: { http.value(forHTTPHeaderField: $0) })
   }
 
   /// Collects one response. Read only after `done`.

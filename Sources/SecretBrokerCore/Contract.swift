@@ -12,13 +12,17 @@ public enum Contract {
   public static let multipleCredentialsCapability = "multiple-credentials-v1"
   /// A window that shows a task before it starts. Also declared by the daemon.
   public static let taskApprovalCapability = "task-approval-v1"
-  public static let daemonCapabilities = [multipleCredentialsCapability, taskApprovalCapability]
+  /// The same for tasks that do more than push.
+  public static let taskPullRequestCapability = "task-pull-request-v1"
+  public static let daemonCapabilities = [
+    multipleCredentialsCapability, taskApprovalCapability, taskPullRequestCapability,
+  ]
   public static let maxCredentialsPerCommand = 8
   public static let maxEnvironmentNames = 32
   public static let appCapabilities = [
     commandProviderCapability, externalSecretCapability, externalLoaderLibraryCapability,
     managementApprovalCapability, activeGrantsCapability, multipleCredentialsCapability,
-    taskApprovalCapability,
+    taskApprovalCapability, taskPullRequestCapability,
   ]
   public static let externalLoaderProtocol = "secretbroker.external-loader.v1"
   public static let maxCommandOutputBytes = 65_536
@@ -160,6 +164,16 @@ public enum Contract {
       }
     #endif
     return ("https://github.com", "https://api.github.com")
+  }
+
+  /// Debug-only: logs of the loopback stand-in for GitHub.
+  public static func isDevLogAddress(_ url: URL) -> Bool {
+    #if DEBUG
+      let base = gitHub.git
+      return base.hasPrefix("http://127.0.0.1:") && url.absoluteString.hasPrefix(base + "/logs/")
+    #else
+      return false
+    #endif
   }
 
   /// Debug-only: a shorter life for tasks, so that a test can see one end.

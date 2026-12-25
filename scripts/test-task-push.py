@@ -51,6 +51,9 @@ class FakeGitHub:
         self.extra_answer = b""  # sent after the answer to a push
         self.extra_api = {}
         self.drop_upload = False
+        # Answers other API requests, or None. "drop" closes the connection.
+        self.api = lambda method, path, query, body: None
+        self.log = lambda path, headers: (404,)  # downloads, which need no login
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -77,10 +80,20 @@ class FakeGitHub:
                 body = self.rfile.read(length)
                 path, _, query = self.path.partition("?")
                 fake.requests.append((self.command, self.path, len(body)))
+                if path.startswith("/logs/"):
+                    status, *rest = fake.log(self.path, self.headers)
+                    return self.answer(status, *rest[:2], **(rest[2] if len(rest) > 2 else {}))
                 scheme, _, value = self.headers.get("Authorization", "").partition(" ")
                 if path.startswith("/api/"):
                     if (scheme, value) != ("Bearer", TOKEN):
                         return self.answer(401)
+                    reply = fake.api(self.command, path, query, body)
+                    if reply == "drop":
+                        self.close_connection = True
+                        return self.connection.shutdown(socket.SHUT_RDWR)
+                    if reply:
+                        status, value, headers = (*reply, {})[:3]
+                        return self.answer(status, json.dumps(value).encode(), **headers)
                     name = path.removeprefix("/api/repos/")
                     if fake.api_status != 200:
                         return self.answer(fake.api_status, Location="http://127.0.0.1:9/stolen")
@@ -122,7 +135,7 @@ class FakeGitHub:
                 if not pushing:
                     fake.after_list()
 
-            do_GET = do_POST = serve
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = serve
 
         class Server(http.server.ThreadingHTTPServer):
             def handle_error(self, *_):  # interrupted connections are expected
