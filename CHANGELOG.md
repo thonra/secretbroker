@@ -22,6 +22,9 @@ This file records user-visible changes to SecretBroker.
 - Startup, on-demand, scheduled, manual, and test loads; single-flight refresh;
   optional bounded staleness; visible Terminal authentication; App Edit,
   Refresh, Reveal, Copy, and Test Connection actions.
+- **Edit…** for stored Secrets in the Credential Manager. Rename a Secret,
+  replace its value, or change its environment variables or proxy header without
+  deleting it. The form never shows the current value.
 - A reusable External Loader library with Add, Edit, Duplicate, dependency-aware
   Delete, Loader defaults, and per-Secret Parse overrides.
 - **Connect Agents** in the menu bar connects Claude Code and Codex, finds
@@ -66,7 +69,13 @@ This file records user-visible changes to SecretBroker.
   app restarts an unexpectedly exited daemon while it remains open, with bounded
   retries for rapid failures. The app login agent no longer uses KeepAlive, so
   an explicit Quit remains quit.
-
+- The Add Secret sheet checks required fields before it closes and keeps the
+  draft when a save fails.
+- The Add Secret and Edit Secret forms remove line breaks at the end of a value.
+  They explain that a value must be a single line instead of saving one that
+  contains a line break elsewhere.
+- A failed vault write leaves the credential list unchanged, both in the running
+  daemon and on disk.
 - A damaged audit log no longer prevents startup. SecretBroker keeps the damaged
   file, starts a new log, and shows in the app and CLI that the record chain is
   interrupted.
@@ -80,7 +89,19 @@ This file records user-visible changes to SecretBroker.
   deleting a credential now need approval in the menu-bar app when requested
   outside it. These commands fail when the app is not running, so scripts that
   relied on them running unattended need a change.
-- A new credential can no longer reuse an existing credential's name.
+- When the service cannot start, the app explains why, suggests a next step, and
+  offers **Try Again**, **Open Log**, and **Copy Diagnostics**. **Try Again** now
+  always starts the service again. A vault that cannot be opened is left as is.
+- If saved credentials exist but their Keychain key is missing, SecretBroker
+  stops and explains this instead of creating a new key that cannot open them.
+- Reopening the app right after quitting waits for the previous service to exit.
+  Only one daemon can use a support directory at a time.
+- Adding a scope to an on-demand command credential is now presented as expanding
+  that credential's scope, not as adding a provider.
+- Approval prompts show long credential names completely.
+- Masked values no longer reveal secrets of four or fewer characters. The policy
+  list uses plain wording, and the Loader window shows the actual error.
+- A new or renamed credential can no longer reuse an existing credential's name.
 
 ### Security
 
@@ -96,12 +117,24 @@ This file records user-visible changes to SecretBroker.
   every time.
 - `secretbroker git` approvals show and bind the complete arguments, remotes,
   branch, and repository settings. Passwords are supplied only to servers in the
-  approved scope. Options that run other programs are refused, and hooks or
-  filters that will run are called out in the approval panel. The command now
-  accepts remote operations only, over HTTPS, and requires a matching CLI and
-  daemon version.
+  approved scope. The command now accepts remote operations only, over HTTPS,
+  with a fixed list of options, and requires a matching CLI and daemon version.
+  Settings that used `git -c` or `clone -c` must be made with `git config` first.
+- Git and the programs it starts can still read the Secret. The approval panel
+  says so and warns about submodules and about hooks and settings it recognizes.
+  It also shows and binds the `git-lfs` program. Editors, interactive rebase,
+  signing options, and SSH are not available in `secretbroker git`.
+- `secretbroker git` passes a fixed set of environment variables to Git, covering
+  paths, language, proxies, certificates, and commit identity. Hooks and filters
+  that rely on other variables from the calling shell must set them themselves.
+- Approval warnings stay visible above the request details, with their number,
+  when a long command needs scrolling.
+- Changing a policy from `auto` to `session` or `window` needs approval, because
+  `auto` asks every time for stored credentials.
 - The audit log now records credential additions, scope and policy changes, and
   releases, including changes that were denied.
+- Replacing a stored Secret's value or changing how it is delivered clears reusable
+  approvals, withdraws pending requests for it, and revokes its active grants.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,

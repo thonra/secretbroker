@@ -4,7 +4,7 @@ import SecretBrokerCore
 
 /// Keeps the review and authentication associated with a single live daemon request.
 final class ApprovalController {
-  private struct ProvisioningApprovalDescriptor {
+  struct ProvisioningApprovalDescriptor {
     let title: String
     let approveTitle: String
     let authenticationReason: String
@@ -67,7 +67,7 @@ final class ApprovalController {
           approveTitle: "Approve…",
           summary: request.summary, executesCode: false)
         reason = "Approve access to \(scope)"
-      } else if let descriptor = provisioningDescriptor(for: request.kind, scope: scope) {
+      } else if let descriptor = Self.provisioningDescriptor(for: request) {
         panel = ApprovalPanel(
           request: request, title: descriptor.title, approveTitle: descriptor.approveTitle,
           summary: request.summary ?? descriptor.fallbackSummary,
@@ -134,21 +134,25 @@ final class ApprovalController {
     presentNext()
   }
 
-  private func provisioningDescriptor(
-    for kind: String, scope: String
+  static func provisioningDescriptor(
+    for request: ApprovalRequest
   ) -> ProvisioningApprovalDescriptor? {
-    switch kind {
+    let scope = sanitizedDisplay(request.scope)
+    // Both provider changes share a kind on the wire; the mode tells them apart.
+    let expandsProvider = request.kind == "provider-add" && request.mode == "provider-scope-add"
+    switch request.kind {
     case "import":
       return ProvisioningApprovalDescriptor(
         title: "Login Session Import Request", approveTitle: "Import",
         authenticationReason: "Import the \(scope) login session",
         fallbackSummary: "Requests the \(scope) login session.", executesCode: false)
-    case "scope-add":
+    case "scope-add",
+      "provider-add" where expandsProvider:
       return ProvisioningApprovalDescriptor(
         title: "Expand Credential Scope?", approveTitle: "Add Scope",
         authenticationReason: "Allow a credential to be used for \(scope)",
         fallbackSummary: "Requests permission to use a credential for \(scope).",
-        executesCode: false)
+        executesCode: expandsProvider)
     case "policy-relax":
       return ProvisioningApprovalDescriptor(
         title: "Relax Approval Policy?", approveTitle: "Change Policy",

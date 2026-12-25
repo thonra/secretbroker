@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import SecretBrokerCore
 
@@ -20,8 +21,8 @@ public final class Vault {
       return
     }
 
+    let sealed = try Self.readEncrypted(path, failure: .vaultUnreadable)
     do {
-      let sealed = try Data(contentsOf: URL(fileURLWithPath: path))
       let box = try AES.GCM.SealedBox(combined: sealed)
       let plain = try AES.GCM.open(box, using: key)
       self.sets = try WireJSON.decoder.decode(Blob.self, from: plain).sets
@@ -32,6 +33,33 @@ public final class Vault {
         detail: ["path": path]
       )
     }
+  }
+
+  /// Reads a file without judging its contents, so that a permission problem is
+  /// never mistaken for damage.
+  static func readEncrypted(_ path: String, failure: StartupFailure) throws -> Data {
+    do {
+      return try Data(contentsOf: URL(fileURLWithPath: path))
+    } catch {
+      throw SBError(
+        .vaultLocked, error.localizedDescription,
+        detail: ["path": path, StartupFailure.detailKey: failure.rawValue])
+    }
+  }
+
+  /// A new key could never open existing files and would hide that the old one
+  /// is gone, so only an installation without encrypted files gets one.
+  private static func newMasterKey() throws -> SymmetricKey {
+    for path in [Contract.vaultPath, Contract.externalSecretsPath] {
+      var attributes = stat()
+      // Anything other than a clear "not there" counts as an existing file.
+      guard lstat(path, &attributes) != 0, errno == ENOENT else {
+        throw SBError(
+          .vaultLocked, "encrypted files exist but the key that opens them is missing",
+          detail: ["path": path, StartupFailure.detailKey: StartupFailure.keyMissing.rawValue])
+      }
+    }
+    return SymmetricKey(size: .bits256)
   }
 
   /// Master key source. Normally the Keychain; the `SECRETBROKER_DEV_FILEKEY=1`
@@ -46,7 +74,7 @@ public final class Vault {
         if let existing = try? Data(contentsOf: URL(fileURLWithPath: p)), existing.count == 32 {
           return SymmetricKey(data: existing)
         }
-        let fresh = SymmetricKey(size: .bits256)
+        let fresh = try newMasterKey()
         let raw = fresh.withUnsafeBytes { Data($0) }
         try raw.write(to: URL(fileURLWithPath: p), options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p)
@@ -56,14 +84,15 @@ public final class Vault {
     if let existing = try Keychain.loadMasterKey() {
       return SymmetricKey(data: existing)
     }
-    let fresh = SymmetricKey(size: .bits256)
+    let fresh = try newMasterKey()
     let raw = fresh.withUnsafeBytes { Data($0) }
     try Keychain.storeMasterKey(raw)
     return fresh
   }
 
-  private func persist() throws {
-    let plain = try WireJSON.encoder.encode(Blob(sets: sets))
+  /// Publish a change only after it reaches disk, so a failed write leaves both unchanged.
+  private func commit(_ candidate: [CredentialSet]) throws {
+    let plain = try WireJSON.encoder.encode(Blob(sets: candidate))
     let sealed = try AES.GCM.seal(plain, using: key)
     guard let combined = sealed.combined else {
       throw SBError(.internal, "AES-GCM seal produced no combined box")
@@ -73,6 +102,7 @@ public final class Vault {
     try? FileManager.default.setAttributes(
       [.posixPermissions: 0o600],
       ofItemAtPath: path)
+    sets = candidate
   }
 
   // MARK: - CRUD
@@ -81,32 +111,31 @@ public final class Vault {
   public var count: Int { sets.count }
 
   public func add(_ cs: CredentialSet) throws {
-    sets.removeAll { $0.id == cs.id }
-    sets.append(cs)
-    try persist()
+    try commit(sets.filter { $0.id != cs.id } + [cs])
   }
 
   /// Mutate a stored credential in place and persist. Returns false if not found.
   @discardableResult
   public func update(id: String, _ body: (inout CredentialSet) -> Void) throws -> Bool {
     guard let i = sets.firstIndex(where: { $0.id == id }) else { return false }
-    body(&sets[i])
-    try persist()
+    var candidate = sets
+    body(&candidate[i])
+    try commit(candidate)
     return true
   }
 
   public func remove(id: String) throws -> Bool {
-    let before = sets.count
-    sets.removeAll { $0.id == id }
-    let changed = sets.count != before
-    if changed { try persist() }
-    return changed
+    let candidate = sets.filter { $0.id != id }
+    guard candidate.count != sets.count else { return false }
+    try commit(candidate)
+    return true
   }
 
   public func touchUsed(id: String) {
     guard let i = sets.firstIndex(where: { $0.id == id }) else { return }
-    sets[i].lastUsedAt = Date()
-    try? persist()
+    var candidate = sets
+    candidate[i].lastUsedAt = Date()
+    try? commit(candidate)
   }
 
   /// First credential set whose declared scope covers `scope`.

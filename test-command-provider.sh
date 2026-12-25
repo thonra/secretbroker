@@ -360,6 +360,7 @@ PY
 "$BIN/secretbroker" scope add "$MULTI_ID" expanded.example >/dev/null
 "$BIN/secretbroker" exec --scope expanded.example -- true >/dev/null
 grep -q 'provider-scope-add' "$SECRETBROKER_HOME/audit.log"
+grep -q 'summary: Allow credential “multi-scope” to be used for: expanded.example' "$TMP/approver.log"
 echo "PASS: expanding a provider scope required fresh recipe approval and was audited"
 
 "$BIN/secretbroker" provider add \

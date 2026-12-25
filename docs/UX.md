@@ -29,6 +29,9 @@ policy-management interfaces. App loss cancels ephemeral work and stops the
 daemon; CLI and MCP calls fail closed until the app is opened again. If the
 daemon exits while the app remains open, the app restarts it after one second
 and makes at most five restart attempts after consecutive rapid failures.
+**Try Again** starts it again at any time and allows five more attempts.
+Only one daemon can use a support directory. When the app is reopened right
+after quitting, it waits up to five seconds for the previous daemon to exit.
 Quitting the app is the intentional way to stop both processes.
 
 ## First launch
@@ -38,7 +41,7 @@ Quitting the app is the intentional way to stop both processes.
 3. If neither Claude Code nor Codex is connected, the **Connect Agents** window opens once. Connect an agent or choose **Skip for Now**. The menu keeps the same entry.
 4. Import a browser session or add a secret.
 
-The menu shows a green indicator when the app can reach the daemon and a red indicator when it cannot.
+The menu shows a green indicator when the app can reach the daemon and a red indicator when it cannot. If the daemon cannot start, Credential Manager opens once with the cause, the next step, and **Try Again**, **Open Log**, and **Copy Diagnostics**. See [the guide](guide.md#when-the-service-does-not-start) for each problem.
 
 The first browser import may ask for access to the browser's Safe Storage Keychain item. The user should verify the requester before approving it.
 
@@ -165,6 +168,19 @@ Agent-initiated import always prompts. The dialog displays:
 
 The agent receives the imported cookie names and a summary.
 
+### Edit a stored Secret
+
+**Edit…** opens the entry form with the name, environment variables, and proxy
+header filled in. **New value** starts empty and says that a blank field keeps the
+current value. The form never loads or shows the stored value. Editing needs the
+App; the CLI and MCP server cannot change a stored Secret.
+
+A new value, environment variable list, or proxy header ends the credential's
+active grants and reusable approvals. A rename alone keeps active grants but asks
+again before the next use, because approvals name the credential. A name that
+another credential uses is rejected in the form. A credential that already shares
+its name can still change its other settings.
+
 ### Reveal and copy
 
 Reveal and copy require Touch ID or the account password. The daemon also checks that the caller matches the configured approval-app signing identity.
@@ -287,7 +303,10 @@ when credentials exist. Command-N opens the add menu. Forms and confirmations
 open as sheets on the originating window. **Loaders** manages reusable External
 Loaders and **Policies** opens approval settings.
 
-When a Loader, External Secret, or on-demand command fails to save, the editor
+The Secret form stays open until the save succeeds. It names a missing field or a
+failed save below the fields and keeps everything entered. Line breaks at the end
+of a value are removed. A value with a line break elsewhere is not saved, and the
+form asks for a single line. When a Loader, External Secret, or on-demand command fails to save, the editor
 reopens with the draft in memory. Cancel closes the editor and discards the draft.
 
 ## Approval dialog
@@ -304,6 +323,16 @@ Choose **Approve…** to continue to Touch ID or the account password. Return
 has no approval shortcut. **Deny**, Escape, and the close button decline the
 request. The panel closes when the request expires, the daemon withdraws it,
 or the approval connection ends. Ask the requester to submit a new request.
+
+The title of a release request shortens the middle of a credential name longer
+than 60 characters. The complete name is then the first request detail.
+Control and format characters, such as zero-width spaces and direction
+overrides, appear as escapes such as `\u{200B}`. Some characters
+that look blank or resemble others are shown as they are, so different names can
+still look the same. Check the scope and the operation as well before approving.
+
+Adding a scope to a credential shows **Expand Credential Scope?** and names the
+credential and its current scopes, for command providers as well.
 
 Command-provider approvals display the requested operation and the complete
 provider summary. They offer one-time approval. The provider runs only after

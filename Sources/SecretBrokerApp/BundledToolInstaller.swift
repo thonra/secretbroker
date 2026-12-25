@@ -24,19 +24,22 @@ enum BundledToolInstaller {
     }
     let signer = try signerRequirement(teamID: teamID)
     guard verify(bundle.bundleURL, identifier: appIdentifier, signer: signer, nested: true) else {
-      throw failure("Could not verify the app. Download a fresh copy from GitHub Releases.")
+      throw failure("Could not verify the app.", .toolSignature)
     }
     let contents = bundle.bundleURL.appendingPathComponent("Contents", isDirectory: true)
     let helpers = contents.appendingPathComponent("Helpers", isDirectory: true)
     guard try isDirectory(contents), try isDirectory(helpers) else {
-      throw failure("SecretBroker.app has an invalid tools directory. Download a fresh copy.")
+      throw failure("SecretBroker.app has no tools directory.", .toolMissing)
     }
     for tool in tools {
       let source = helpers.appendingPathComponent(tool.name)
+      guard try metadata(source) != nil else {
+        throw failure("SecretBroker.app does not contain \(tool.name).", .toolMissing)
+      }
       guard try safeFile(source, requireCurrentOwner: false),
         verify(source, identifier: tool.identifier, signer: signer)
       else {
-        throw failure("Could not verify bundled \(tool.name). Download a fresh copy of the app.")
+        throw failure("Could not verify bundled \(tool.name).", .toolSignature)
       }
     }
 
@@ -75,7 +78,9 @@ enum BundledToolInstaller {
         guard let tool = tools.first(where: { $0.name == name }),
           try safeFile(path), verify(path, identifier: tool.identifier, signer: signer)
         else {
-          throw failure("Refusing to replace \(path.path). Move it aside and reopen SecretBroker.")
+          throw failure(
+            "Refusing to replace \(path.path) because it is not a matching signed SecretBroker "
+              + "tool. Move it out of that folder.")
         }
       }
       if entries.count == tools.count,
@@ -109,7 +114,7 @@ enum BundledToolInstaller {
       guard try safeFile(copy), files.contentsEqual(atPath: source.path, andPath: copy.path),
         verify(copy, identifier: tool.identifier, signer: signer)
       else {
-        throw failure("Could not verify the copy of \(tool.name). Reopen SecretBroker to retry.")
+        throw failure("Could not verify the copy of \(tool.name).")
       }
     }
     let renameFlags = UInt32(existing ? RENAME_SWAP : RENAME_EXCL)
@@ -170,8 +175,7 @@ enum BundledToolInstaller {
         return ""
       }
     #endif
-    throw failure(
-      "This app needs a Developer ID signature. Get the signed app from GitHub Releases.")
+    throw failure("This app has no Developer ID signature.", .toolSignature)
   }
 
   private static func verify(_ url: URL, identifier: String, signer: String, nested: Bool = false)
@@ -188,12 +192,14 @@ enum BundledToolInstaller {
       && code.map { SecStaticCodeCheckValidity($0, flags, requirement) == errSecSuccess } == true
   }
 
-  private static func failure(_ message: String) -> SBError {
-    SBError(.policyForbidden, message)
+  private static func failure(_ message: String, _ kind: DaemonProblem.Kind = .setup)
+    -> DaemonProblem
+  {
+    DaemonProblem(kind, message)
   }
 
-  private static func posixFailure(_ message: String) -> SBError {
+  private static func posixFailure(_ message: String) -> DaemonProblem {
     let reason = String(cString: strerror(errno))
-    return failure("\(message). \(reason). Check permissions and reopen SecretBroker.")
+    return failure("\(message). \(reason). Check its permissions.")
   }
 }

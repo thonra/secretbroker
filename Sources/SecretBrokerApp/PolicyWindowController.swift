@@ -7,6 +7,26 @@ extension NSToolbarItem.Identifier {
   fileprivate static let pRefresh = NSToolbarItem.Identifier("policy.refresh")
 }
 
+extension Policy {
+  /// How often a matching request asks, without the CLI's mode names.
+  var frequencyTitle: String { Self.frequencyTitle(for: mode) }
+
+  /// The reuse period, which only time-limited policies have.
+  var periodTitle: String {
+    guard mode == .window, let window, window > 0 else { return "—" }
+    return ApprovalPanel.Grant.window.title(windowSeconds: window)
+  }
+
+  static func frequencyTitle(for mode: PolicyMode) -> String {
+    switch mode {
+    case .eachTime: return "Every time"
+    case .session: return "Once per session"
+    case .window: return "Once per period"
+    case .auto: return "Without asking"
+    }
+  }
+}
+
 /// Approval-policy manager: which (scope × client) auto-approves, prompts each
 /// time, or holds a session/window. Mirrors `secretbroker policy set/rm/list`.
 final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
@@ -65,8 +85,8 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     table.usesAlternatingRowBackgroundColors = true
     table.rowHeight = 26
     for (id, title, width) in [
-      ("scope", "Scope", CGFloat(200)), ("client", "Client", 160),
-      ("mode", "Mode", 120), ("window", "Window", 90),
+      ("scope", "Scope", CGFloat(160)), ("client", "Client", 140),
+      ("mode", "Asks", 110), ("window", "Period", 130),
     ] {
       let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
       col.title = title
@@ -143,8 +163,8 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     switch tableColumn?.identifier.rawValue {
     case "scope": text = p.scope
     case "client": text = p.clientLabel
-    case "mode": text = p.mode.rawValue
-    default: text = p.window.map { "\($0)s" } ?? "—"
+    case "mode": text = p.frequencyTitle
+    default: text = p.periodTitle
     }
     let id = NSUserInterfaceItemIdentifier("cell")
     let field =
@@ -222,9 +242,10 @@ enum PolicyForm {
     client.stringValue = "*"
     client.placeholderString = "* = any client"
     let mode = NSPopUpButton()
-    mode.addItems(withTitles: ["each-time", "session", "window", "auto"])
+    let modes: [PolicyMode] = [.eachTime, .session, .window, .auto]
+    mode.addItems(withTitles: modes.map(Policy.frequencyTitle(for:)))
     let window = NSTextField()
-    window.placeholderString = "For example, 5m (window mode only)"
+    window.placeholderString = "For example, 5m (Once per period only)"
     for f in [scope, client, window, mode] as [NSView] {
       f.translatesAutoresizingMaskIntoConstraints = false
       f.widthAnchor.constraint(equalToConstant: 240).isActive = true
@@ -236,7 +257,7 @@ enum PolicyForm {
     }
     let grid = NSGridView(views: [
       [lbl("Scope"), scope], [lbl("Client"), client],
-      [lbl("Mode"), mode], [lbl("Window"), window],
+      [lbl("Asks"), mode], [lbl("Period"), window],
     ])
     grid.rowSpacing = 10
     grid.columnSpacing = 10
@@ -247,7 +268,7 @@ enum PolicyForm {
     let alert = NSAlert()
     alert.messageText = "Add or Update Policy"
     alert.informativeText =
-      "Auto mode skips prompts, but sensitive credentials always use each-time. "
+      "Without asking skips prompts, but sensitive credentials still ask every time. "
       + "Client labels are self-reported and do not authenticate callers."
     alert.icon = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
     alert.accessoryView = grid
@@ -258,7 +279,8 @@ enum PolicyForm {
     return (
       scope.stringValue.trimmingCharacters(in: .whitespaces),
       client.stringValue.trimmingCharacters(in: .whitespaces),
-      mode.titleOfSelectedItem ?? "each-time",
+      (modes.indices.contains(mode.indexOfSelectedItem)
+        ? modes[mode.indexOfSelectedItem] : .eachTime).rawValue,
       window.stringValue.trimmingCharacters(in: .whitespaces)
     )
   }

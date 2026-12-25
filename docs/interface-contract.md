@@ -14,7 +14,7 @@ This document describes the implemented protocol. It does not claim that a reque
 - Swift `Codable` emits the implemented property names; consumers should use the documented JSON examples and test against contract version `0.1`.
 - Dates use RFC 3339 UTC.
 - Durations use positive integer seconds or `<number>s`, `<number>m`, and `<number>h`.
-- Credential listings show masked previews. Proxy grants return a usable proxy token, and the gated raw operation returns plaintext.
+- Credential listings show masked previews with the last four characters, or none when the value has four or fewer. Proxy grants return a usable proxy token, and the gated raw operation returns plaintext.
 - Every broker request receives a request ID.
 - Breaking wire changes require a new major contract version.
 
@@ -337,7 +337,8 @@ the App requests them:
 | `rm` | the credential exists | `credential-remove` |
 
 From strictest to loosest, policies order as `each-time`, `window` by duration,
-`session`, and `auto`. The daemon compares the effective policy before and
+and `session`. `auto` ranks with `each-time`, because stored credentials are
+sensitive and downgrade it. The daemon compares the effective policy before and
 after the change, so removing a strict rule that exposes a looser broader rule
 also prompts. The prompt lists the affected hosts and clients.
 
@@ -385,8 +386,9 @@ vault. Completion returns only a non-secret success message; the daemon
 discards the validated value before responding.
 
 `scope_add` on a command provider is another `provider-add` provisioning
-approval: the App displays the bound recipe and newly requested scopes before
-the vault is updated. `scope_rm` only narrows access and does not execute the
+approval with `mode: "provider-scope-add"`: the App presents it as a scope
+expansion and displays the credential, its current and newly requested scopes,
+and the bound recipe before the vault is updated. `scope_rm` only narrows access and does not execute the
 provider.
 
 External Secret registration, update, test, and manual refresh use
@@ -751,10 +753,13 @@ changed.
 `<git arguments>` must be one of `clone`, `fetch`, `pull`, `push`, `ls-remote`,
 `remote update|show|prune|set-head`, `submodule update`, or
 `lfs fetch|pull|push`. Before the command only `-C`, `--git-dir`, `--work-tree`,
-and `--no-pager` are accepted. Options that name a program or load settings,
-including `-c`, `--config-env`, `--exec-path`, `--upload-pack`,
-`--receive-pack`, `--exec`, and `clone --config` or `--template`, return
-`INVALID_ARGS` before any prompt.
+and `--no-pager` are accepted. Each command accepts a fixed list of options,
+written in full. Any other option, an abbreviated name, and an argument that
+starts with `-` after `--` return `INVALID_ARGS` before any prompt. The list
+leaves out options that name a program or load settings, `--edit`, signing and
+signature checks, interactive rebase, and `--stdin`. A `pull` that the
+configuration turns into an interactive rebase is refused unless the arguments
+include `--rebase` or `--no-rebase`.
 
 A temporary `GIT_ASKPASS` helper answers Git's password prompts. It compares the
 URL in each prompt with the approved scope, including its path, and answers only
@@ -764,16 +769,34 @@ gets no answer. The wrapper also:
 - limits Git to the HTTPS transport, plus HTTP for a loopback scope;
 - passes `credential.username=x-access-token` and `credential.useHttpPath=true`,
   clears configured credential helpers, and disables terminal prompting;
-- removes inherited `GIT_*` variables except author and committer identity and
-  `GIT_LFS_SKIP_SMUDGE`, along with `DEVELOPER_DIR` and `SSLKEYLOGFILE`;
+- passes only these variables from the caller: `PATH`, `HOME`, `USER`, `LOGNAME`,
+  `TMPDIR`, `XDG_CONFIG_HOME`, `TERM`, `NO_COLOR`, `TZ`, `LANG`, `LANGUAGE`,
+  `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`,
+  `LC_TIME`, `EMAIL`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `GIT_LFS_SKIP_SMUDGE`,
+  `GIT_AUTHOR_*` and `GIT_COMMITTER_*` with `NAME`, `EMAIL`, or `DATE`, and
+  `http_proxy`, `https_proxy`, `all_proxy`, and `no_proxy` in either case;
+- sets `GIT_EDITOR` and `GIT_SEQUENCE_EDITOR` to do nothing and
+  `GIT_SSH_COMMAND` to a program that always fails;
+- removes relative directories from `PATH`;
 - runs Git without trace2 output, including targets from Git configuration;
 - refuses inherited variables that select another repository, such as `GIT_DIR`;
 - refuses `http.sslVerify=false` when it applies to the approved host.
 
-Repository hooks, filters, merge drivers, and other configured programs still
-run and can read the Secret from the environment. The prompt lists them on
-lines that start with `WARNING:`. Settings inside submodules are not inspected.
-There is no MCP Git wrapper.
+Git and every program it starts can read the Secret from the environment, and
+the prompt says so. Lines that start with `WARNING:` name the hooks this command
+can run and the settings recognized as starting a program or changing how the
+server is reached. They also report submodules, whose settings and hooks are not
+inspected. A `clone` reports submodules when it has `--recurse-submodules` or
+`--recursive`. This list is not exhaustive. When Git LFS can run, the prompt
+shows the resolved `git-lfs` path and binds its content. That covers `lfs`
+commands, configured LFS filters in commands that update files, and a push whose
+`pre-push` hook mentions LFS or runs while an LFS filter is configured. An `lfs`
+command fails if the program is missing.
+
+Before a `clone`, the new repository does not exist. Settings that depend on its
+directory, such as `includeIf "gitdir:..."`, are therefore not inspected. A
+global `core.hooksPath` or `init.templateDir` is reported, but the hooks in that
+directory are neither listed nor bound. There is no MCP Git wrapper.
 
 `commandContext` is an optional `exec` field:
 
@@ -813,6 +836,30 @@ role. Command Provider values cannot be revealed or copied because the vault
 never stores them. An External Secret can be revealed or copied only while a
 Ready or Stale value already exists in daemon memory; reveal never starts a Loader.
 
+### Edit a stored Secret
+
+`update_credential` changes a Secret entered with `add`. The daemon accepts it
+only from the signed App, and the CLI does not offer it. Browser sessions,
+Command Providers, and External Secrets are rejected with `INVALID_ARGS`.
+
+| Field | Effect |
+|---|---|
+| `credentialSetID` | Required. |
+| `name` | New name. A change must follow the [credential name](#credential-names) rules. |
+| `value` | New value. It must not be empty. |
+| `envNames` | Replaces the list. An empty array restores the default. |
+| `header` | Replaces the proxy header. An empty string restores the default. |
+
+An omitted field keeps its current value. The response contains the updated
+masked listing entry and never the old or new value. The daemon writes the vault
+before it applies the change, so a failed write changes nothing.
+
+Every change clears reusable approvals and cancels a pending request for the
+credential. Changing `value`, `envNames`, or `header` also revokes its active
+grants. The audit log records `credential-rename` when only the name changed and
+`credential-update` otherwise, without the value. A request that matches the
+stored settings succeeds without an audit event.
+
 ### Discovery and management
 
 ```text
@@ -825,6 +872,7 @@ panic
 import
 request-scope
 add
+update_credential (App only)
 get_external (App only)
 add_external (App only)
 update_external (App only)
@@ -1054,7 +1102,7 @@ that. Known values of the selected credential are replaced with `[REDACTED]` in
 their plain, escaped, shell-quoted, and percent-encoded forms. Other encodings,
 such as Base64, cookie values shorter than four characters, and secrets that do
 not belong to the credential are not recognized. An on-demand value is known
-only after it loads. Pass secrets through the environment, not as arguments.
+only after it loads, and a replaced value is no longer known. Pass secrets through the environment, not as arguments.
 
 `hash` does not cover `detail`. A second chain does:
 `detailHash = SHA256(previous detailHash + hash + detail)`, starting at
@@ -1116,12 +1164,15 @@ hold fewer events than `limit`. `coverage` tells how far the history reaches:
 
 Management changes are audited when they succeed, are denied, time out, or fail
 for lack of an App. Modes are `add`, `import`, `scope-add`, `scope-rm`,
-`policy-set`, `policy-rm`, `rm`, `release`, and `panic`, with a `provider-`
-prefix for command-provider scope changes. For `add`, scope, policy, and `rm`
-events, `scope` holds a description that names the credential or policy and the
-change. `issuedVia` is the approval kind, `app` for a change made in the App,
-or absent when no approval was needed; `decision` is then `n/a`. Mode `expire`
-records access that ended by time or use limit.
+`policy-set`, `policy-rm`, `credential-rename`, `credential-update`, `rm`,
+`release`, and `panic`, with a `provider-` prefix for command-provider scope
+changes. For `add`, scope, policy, credential edit, and `rm` events, `scope`
+holds a description that names the credential or policy and the change.
+`issuedVia` is the approval kind, `app` for a change made in the App, or absent
+when no approval was needed; `decision` is then `n/a`. Mode `expire` records
+access that ended by time or use limit. Access that ends because a credential is
+edited or deleted, or by `panic`, has no event of its own. Credential edits name
+what changed, never the old or new value.
 
 ### Damaged log
 
