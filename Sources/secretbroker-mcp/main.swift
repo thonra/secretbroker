@@ -108,8 +108,10 @@ let serverInstructions = """
   Secret-backed HTTP requests or repeated calls to one host.
 
   A request may prompt the user for Touch ID or their account password. Keep the call pending and \
-  wait. If a scope uses an on-demand command provider, SecretBroker first runs Credential and the \
-  optional Parse command privately. If that attempt needs Sign-in, the same call opens Terminal, \
+  wait. The user is asked every time unless they chose to reuse an approval for a limited \
+  time. Such reuse covers only identical requests to this running server. If a scope uses an \
+  on-demand command provider, SecretBroker first runs Credential and the optional Parse \
+  command privately. If that attempt needs Sign-in, the same call opens Terminal, \
   runs the Sign-in commands, and retries Credential and Parse. Wait for the original call; the \
   acquired secret is injected but never returned. An External Secret may load from a remote store \
   and open Terminal if its approved Loader requests authentication. Do not run the provider or \
@@ -154,6 +156,8 @@ let authoringGuide = """
   Extras:
   - account: when several credentials exist for one host, pass account=<name> to pick one.
   - Requests may prompt the user for Touch ID or their account password. Wait for the result.
+    The user is asked every time unless they chose to reuse an approval for a limited time. Such
+    reuse covers only identical requests to the same running MCP server.
   - A command-backed scope first runs Credential and optional Parse privately. If that attempt
     needs Sign-in, the same tool call opens Terminal, runs the Sign-in commands, and retries
     Credential and Parse. Keep the call pending. Never ask for the generated value, invoke the

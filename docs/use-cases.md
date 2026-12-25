@@ -302,9 +302,8 @@ When the site rotates cookies, the next approved operation reads the current dat
 
 ## Scheduled jobs with interactive approval
 
-Credentials added through the supported flows are sensitive, so an `auto`
-policy falls back to `each-time`. A recurring job can reuse a matching
-approval during a configured window:
+Every request asks for approval by default. A recurring job that uses the
+command line can reuse a matching approval during a configured window:
 
 ```bash
 secretbroker policy set logs.example.internal \

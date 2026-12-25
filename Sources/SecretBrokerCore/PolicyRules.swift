@@ -38,47 +38,53 @@ public enum PolicyRules {
 
   /// The policy for a request that uses several credentials: it asks as often
   /// as the strictest of them, and grants end as early.
-  public static func strictest(
-    _ policies: [(policy: Policy, sensitive: Bool)], scope: String
-  ) -> Policy {
-    var result = Policy(scope: scope, clientLabel: "*", mode: .auto)
-    result.defaultTTL = policies.map(\.policy.defaultTTL).min() ?? result.defaultTTL
-    result.defaultMaxUses = policies.map(\.policy.defaultMaxUses).min() ?? result.defaultMaxUses
-    let windows = policies.filter { $0.policy.mode == .window }.map { $0.policy.window ?? 300 }
-    if policies.isEmpty || windows.contains(where: { $0 <= 0 })
-      || policies.contains(where: {
-        $0.policy.mode == .eachTime || ($0.policy.mode == .auto && $0.sensitive)
-      })
-    {
-      result.mode = .eachTime
-    } else if let shortest = windows.min() {
+  public static func strictest(_ policies: [Policy], scope: String) -> Policy {
+    var result = Policy(scope: scope, clientLabel: "*", mode: .eachTime)
+    result.defaultTTL = policies.map(\.defaultTTL).min() ?? result.defaultTTL
+    result.defaultMaxUses = policies.map(\.defaultMaxUses).min() ?? result.defaultMaxUses
+    if let shortest = policies.map(\.reuseSeconds).min(), shortest > 0 {
       result.mode = .window
       result.window = shortest
-    } else if policies.contains(where: { $0.policy.mode == .session }) {
-      result.mode = .session
     }
     return result
   }
 
   static func isLooser(_ lhs: Policy, than rhs: Policy) -> Bool {
-    let (left, right) = (reuse(lhs), reuse(rhs))
-    return left.rank > right.rank || (left.rank == right.rank && left.seconds > right.seconds)
+    lhs.reuseSeconds > rhs.reuseSeconds
       || lhs.defaultTTL > rhs.defaultTTL || lhs.defaultMaxUses > rhs.defaultMaxUses
   }
 
-  private static func reuse(_ policy: Policy) -> (rank: Int, seconds: Int) {
-    switch policy.mode {
-    // Stored credentials are sensitive, and those ask every time under `auto`.
-    case .eachTime, .auto: return (0, 0)
-    case .window:
-      let seconds = policy.window ?? 0
-      return seconds > 0 ? (1, seconds) : (0, 0)
-    case .session: return (2, 0)
-    }
+  /// Which requests may share a remembered approval. The daemon establishes
+  /// every part; nothing here comes from what the caller says about itself.
+  ///
+  /// Each command-line call is a new process, so those share by verified code.
+  /// Any other client is one running program. `sessionID` identifies it by the
+  /// kernel's audit token, which unlike a process number is not used again.
+  /// Nil means that nothing can be reused.
+  public static func reuseIdentity(_ client: ClientIdentity) -> String? {
+    let code = client.codeSignature + "|" + (client.codeIdentifier ?? "-")
+    if sharesApprovals(client) { return code }
+    return client.sessionID.map { code + "|" + $0 }
   }
+
+  /// Whether other running programs can reuse an approval given to this client.
+  public static func sharesApprovals(_ client: ClientIdentity) -> Bool { client.role == .cli }
 }
 
 extension Policy {
+  /// How long an approval can be reused. Zero means that every request asks.
+  public var reuseSeconds: Int { mode == .window ? max(window ?? 0, 0) : 0 }
+
+  /// This policy as the current version applies it. Modes that are no longer
+  /// available ask every time, and everything else stays as it was saved.
+  public var current: Policy {
+    guard !PolicyMode.offered.contains(mode) else { return self }
+    var policy = self
+    policy.replacedMode = mode
+    policy.mode = .eachTime
+    return policy
+  }
+
   public var modeDescription: String {
     mode == .window ? "window \(window ?? 0)s" : mode.rawValue
   }

@@ -230,7 +230,7 @@ Policy keys are hosts, not complete credential scopes. `policy set` parses a
 non-wildcard input as a scope, then stores only its normalized `host`. For
 example, `.example.com` and `example.com/api` both produce the policy key
 `example.com`. This host-level policy selects an approval mode; it does not
-broaden credential coverage. Session and window approval entries remain bound
+broaden credential coverage. Remembered approvals remain bound
 to the complete requested scope, credential fingerprint, client, delivery mode,
 and effective request parameters. `policy rm` removes an exact stored key, so
 callers must pass the normalized host, such as `example.com`.
@@ -238,13 +238,32 @@ callers must pass the normalized host, such as `example.com`.
 Approval modes:
 
 - `each-time`
-- `session`
 - `window`
-- `auto`
 
-Sensitive credentials downgrade `auto` to `each-time`.
+`policy_set` refuses any other mode with `INVALID_ARGS`. For `session` and
+`auto`, which earlier versions offered, the message names the replacements.
 
-The daemon checks cached session or window approval before opening a dialog. Otherwise it pushes an `ApprovalRequest`:
+The daemon reads saved policies with those two modes as `each-time` and keeps
+their other fields. `policy_list` then returns the earlier mode in the optional
+`replacedMode`, which is information only:
+
+```json
+{
+  "scope": "api.github.com",
+  "clientLabel": "*",
+  "mode": "each-time",
+  "replacedMode": "session",
+  "defaultTTL": 300,
+  "defaultMaxUses": 1
+}
+```
+
+Reading does not change `policies.json`. The next policy change saves the list in
+this form. Earlier versions ignore `replacedMode` and ask every time. Setting a
+policy again removes its `replacedMode`. Audit records keep the values `session`
+and `auto` in `issuedVia` and in descriptions of policy changes.
+
+The daemon checks for a remembered approval before opening a dialog. Otherwise it pushes an `ApprovalRequest`:
 
 ```json
 {
@@ -258,6 +277,7 @@ The daemon checks cached session or window approval before opening a dialog. Oth
   "credentialName": "work",
   "allowedGrants": ["once", "window"],
   "defaultWindowSecs": 300,
+  "reuseShared": false,
   "kind": "release",
   "summary": "Create a scope-locked loopback reverse-proxy grant.",
   "deadline": "2026-12-01T00:00:00Z",
@@ -269,9 +289,12 @@ The daemon checks cached session or window approval before opening a dialog. Oth
 For a release, `scope` is canonical and `grantTTLSeconds` is the lifetime of
 the grant or its temporary material. `grantMaxUses` is present for proxy releases
 and caps admitted requests. Provisioning prompts omit both fields.
-`allowedGrants` starts with `once` and includes `session` or `window` only
+`allowedGrants` starts with `once` and includes `window` only
 when that policy applies. `defaultWindowSecs` is the offered approval reuse
-window, or zero when `window` is unavailable. The reuse window starts when the
+window, or zero when `window` is unavailable. `reuseShared` tells whether other
+running programs can reuse that approval: `true` for the CLI, `false` for every
+other client. It is omitted when `window` is unavailable, and by older daemons.
+The reuse window starts when the
 daemon accepts approval. Each later matching request can mint a fresh grant
 with its own TTL and use limit. The optional `deadline` includes time spent
 waiting for the daemon's single prompt slot. Older daemons can omit the
@@ -299,18 +322,23 @@ before display. For `exec`, the summary contains the complete requested
 executable, arguments, and requested environment-variable names, followed by any
 [`commandTarget`](#exec) and [`commandContext`](#git) lines. Commands whose
 displayed form exceeds 1,024 UTF-8 bytes are rejected. Other release modes
-describe the state file or proxy operation. Session and window approvals are
-cached for the exact requested scope, validated code signature/CDHash,
-credential identity and fingerprint, mode, and effective request parameters.
-Changes to the request parameters or applicable credential fingerprint
-require a new approval. This includes a new command, delivery limit, binary
-build, token value, or different matching live cookies. Credential, scope,
-and policy edits can invalidate cached approvals. Command Providers and
+describe the state file or proxy operation. A `window` approval is remembered
+in memory for the exact requested scope, client, credential identity and
+fingerprint, mode, and effective request parameters. Changes to the request
+parameters or applicable credential fingerprint require a new approval. This
+includes a new command, delivery limit, binary build, token value, or different
+matching live cookies. Credential, scope, and policy edits can invalidate
+remembered approvals. Command Providers and
 on-demand External Secret loads always require one-time approval.
 
-The cache identity represents the signed SecretBroker client binary. Multiple
-agents or invocations routed through the same signed CLI/MCP binary share a
-matching session/window approval. `clientLabel` is not an isolation boundary.
+The client part of a remembered approval is the validated code signature and
+CDHash. For every client except the CLI it also includes the running process,
+identified by the kernel's audit token for the socket peer. The token contains a
+process version besides the process number, so a number that macOS assigns again
+does not match. Two MCP servers therefore never share an approval, and a
+restarted one starts without any. A daemon that cannot obtain the token offers no
+reuse. Each CLI call is a new process, so matching CLI calls share an approval
+whoever starts them. `clientLabel` is never part of this identity.
 
 The app replies:
 
@@ -356,9 +384,8 @@ the App requests them:
 | `import_chrome`, `request_scope` | always | `import` |
 | `rm` | the credential exists | `credential-remove` |
 
-From strictest to loosest, policies order as `each-time`, `window` by duration,
-and `session`. `auto` ranks with `each-time`, because stored credentials are
-sensitive and downgrade it. The daemon compares the effective policy before and
+From strictest to loosest, policies order as `each-time`, then `window` by
+duration. The daemon compares the effective policy before and
 after the change, so removing a strict rule that exposes a looser broader rule
 also prompts. The prompt lists the affected hosts and clients.
 
@@ -1081,6 +1108,9 @@ the call resumes after the Terminal session and acquisition complete.
 including the initial prompt before acquisition starts. If an acquisition is in
 progress, cancellation also cancels the acquisition and its process group.
 MCP stdout remains JSON-RPC-only throughout the flow.
+
+With a `window` policy, a repeated identical call to the same running server can
+proceed without another prompt. See [Approval](#approval).
 
 `sb_get_state_file`
 

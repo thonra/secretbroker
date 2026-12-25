@@ -139,7 +139,7 @@ final class Broker {
         startedAt: issued.startedAt, expiresAt: grant.expiresAt,
         limits: issued.limits(remaining: uses), credentials: issued.credentials)
     }
-    let remembered = approval.remembered.filter { $0.expiresAt.map { $0 > now } ?? true }.map {
+    let remembered = approval.remembered.filter { $0.expiresAt > now }.map {
       ActiveGrant(
         id: $0.id, kind: ActiveGrant.rememberedKind, credentialName: $0.credentialName,
         scope: $0.scope, mode: $0.mode, operation: $0.operation, client: $0.client,
@@ -1718,9 +1718,7 @@ final class Broker {
   ) throws -> RPCResponse {
     guard let scopeValue = req.scope else { throw SBError(.invalidArgs, "scope required") }
     let scope = scopeValue == "*" ? "*" : try Scope(scopeValue).host
-    guard let mode = PolicyMode(rawValue: req.policyMode ?? "each-time") else {
-      throw SBError(.invalidArgs, "invalid policy mode")
-    }
+    let mode = try PolicyMode(setting: req.policyMode ?? PolicyMode.eachTime.rawValue)
     let window: Int?
     if let value = req.window {
       guard let parsed = parseDuration(value) else {
@@ -1875,9 +1873,8 @@ final class Broker {
     guard let scopeStr = req.scope else { throw SBError(.invalidArgs, "scope required") }
     let scope = try Scope(scopeStr)
     let label = displayLabel(client)
-    let identityKey = verifiedIdentityKey(client)
     let identityDisplay = verifiedIdentityDisplay(client)
-    let policyClient = client.codeIdentifier ?? identityKey
+    let policyClient = client.codeIdentifier ?? verifiedIdentityKey(client)
     let policy = policies.resolve(scopeHost: scope.host, clientLabel: policyClient)
     let environment =
       mode == .exec ? try validatedEnvironmentNames(req.envNames ?? []).sorted() : []
@@ -1929,12 +1926,12 @@ final class Broker {
       let client = maskedClient(client, tokens: [resolved?.token], cookies: resolved?.cookies ?? [])
       let forceOnce = forceOnce || (mode == .exec && options.commandTarget == nil)
       let decision = try approval.decide(
-        context, scopeDisplay: scope.raw, label: label, identityKey: identityKey,
-        identityDisplay: identityDisplay, mode: forceOnce ? .eachTime : policy.mode,
+        context, scopeDisplay: scope.raw, label: label, identityDisplay: identityDisplay,
+        mode: forceOnce ? .eachTime : policy.mode,
         requestMode: mode.rawValue, sensitive: sensitive,
         credentialName: sanitizedDisplay(selected.name),
         credentialFingerprint: sourceFingerprint, requestFingerprint: requestFingerprint,
-        policyWindowSecs: policy.window ?? 300, requestSummary: summary + detail,
+        policyWindowSecs: policy.reuseSeconds, requestSummary: summary + detail,
         reason:
           "Release '\(scope.raw)' to \(identityDisplay) (self-reported label: \(label), \(mode.rawValue))",
         grantTTLSeconds: options.ttl, proxyMaxUses: mode == .proxy ? options.maxUses : nil,
@@ -2382,8 +2379,7 @@ final class Broker {
     let policyClient = client.codeIdentifier ?? verifiedIdentityKey(client)
     let members = try selectUses(requested, policyClient: policyClient)
     let uses = members.map(\.use)
-    let policy = PolicyRules.strictest(
-      members.map { ($0.policy, $0.selected.isSensitive) }, scope: uses.joinedScopes)
+    let policy = PolicyRules.strictest(members.map(\.policy), scope: uses.joinedScopes)
     let options = try ProvisionOptions(
       request: req, scope: uses.joinedScopes, mode: .exec, policy: policy, envNames: [])
     var summary = try approvalSummary(options)
@@ -2531,13 +2527,12 @@ final class Broker {
     let label = displayLabel(client)
     let client = maskedClient(client, tokens: tokens)
     let decision = try approval.decide(
-      context, scopeDisplay: options.scope, label: label,
-      identityKey: verifiedIdentityKey(client), identityDisplay: identityDisplay,
+      context, scopeDisplay: options.scope, label: label, identityDisplay: identityDisplay,
       mode: loads.isEmpty && options.commandTarget != nil ? policy.mode : .eachTime,
       requestMode: GrantMode.exec.rawValue, sensitive: members.contains { $0.selected.isSensitive },
       credentialName: sanitizedDisplay(uses.joinedNames),
       credentialFingerprint: try Self.digest(valueFingerprints), requestFingerprint: fingerprint,
-      policyWindowSecs: policy.window ?? 300, requestSummary: summary,
+      policyWindowSecs: policy.reuseSeconds, requestSummary: summary,
       reason: "Release \(uses.count) credentials to \(identityDisplay) "
         + "(self-reported label: \(label))",
       grantTTLSeconds: options.ttl, proxyMaxUses: nil, app: app, client: client,

@@ -4,15 +4,17 @@ import SecretBrokerCore
 /// The panel returns an explicit choice. Authentication and decision delivery stay with the caller.
 final class ApprovalPanel: NSObject, NSWindowDelegate {
   enum Grant: String, CaseIterable {
-    case once, window, session
+    case once, window
 
     static func available(for request: ApprovalRequest) -> [Grant] {
-      let offered = allCases.filter { request.allowedGrants.contains($0.rawValue) }
-      // Older daemons listed both reuse modes even when policy would ignore the choice.
-      if request.kind != "release" || (offered.contains(.window) && offered.contains(.session)) {
-        return offered.filter { $0 == .once }
+      // Only older daemons offer "session". They could also list both kinds of
+      // reuse when policy would ignore the choice, so none of it is shown.
+      let reusable =
+        request.kind == "release" && request.defaultWindowSecs > 0
+        && !request.allowedGrants.contains("session")
+      return allCases.filter {
+        request.allowedGrants.contains($0.rawValue) && ($0 == .once || reusable)
       }
-      return offered.filter { $0 != .window || request.defaultWindowSecs > 0 }
     }
 
     func title(windowSeconds: Int) -> String {
@@ -28,7 +30,6 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
           value > 0 ? "\(value) \(unit)\(value == 1 ? "" : "s")" : nil
         }
         return parts.isEmpty ? "\(windowSeconds) seconds" : parts.joined(separator: ", ")
-      case .session: return "This Session"
       }
     }
   }
@@ -217,7 +218,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     divider.widthAnchor.constraint(equalToConstant: width).isActive = true
     body.append(divider)
     if request.kind == "release", !grants.isEmpty {
-      body.append(duration(windowSeconds: request.defaultWindowSecs))
+      body.append(duration(for: request))
     } else if !grants.isEmpty {
       body.append(
         UI.label("Approval requires authentication.", size: 12, color: .secondaryLabelColor))
@@ -580,7 +581,8 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     return box
   }
 
-  private func duration(windowSeconds: Int) -> NSStackView {
+  private func duration(for request: ApprovalRequest) -> NSStackView {
+    let windowSeconds = request.defaultWindowSecs
     let caption = UI.label(
       "Approval Reuse", size: 13, weight: .semibold)
     let options: NSView
@@ -593,11 +595,14 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     } else {
       options = UI.label(grants[0].title(windowSeconds: windowSeconds), weight: .medium)
     }
-    let reusable = grants.contains(.window) || grants.contains(.session)
-    let note =
-      reusable
-      ? "Reuse applies to the same request under the current policy. Approval requires authentication."
-      : "Approval requires authentication."
+    var note = "Approval requires authentication."
+    if grants.contains(.window) {
+      switch request.reuseShared {
+      case true?: note = "Covers identical requests from any program that uses the CLI. " + note
+      case false?: note = "Covers identical requests. Each MCP server asks for itself. " + note
+      case nil: note = "Covers identical requests. " + note
+      }
+    }
     let choice = NSStackView(views: [caption, options])
     choice.orientation = .horizontal
     choice.alignment = .centerY

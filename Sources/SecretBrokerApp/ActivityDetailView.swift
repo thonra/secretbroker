@@ -52,8 +52,11 @@ struct ActivityItem: Equatable {
     self.fields = fields
 
     if remembered {
+      let requests =
+        grant.client.role == .mcp
+        ? "Identical requests from the same running MCP server" : "Identical requests"
       note =
-        "Identical requests proceed without asking. After you end this, SecretBroker asks again. "
+        "\(requests) proceed without asking. After you end this, SecretBroker asks again. "
         + "Access already issued is listed separately."
     } else {
       switch grant.mode {

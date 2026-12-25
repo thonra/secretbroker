@@ -24,6 +24,18 @@ This file records user-visible changes to SecretBroker.
 
 ### Changed
 
+- **Two approval modes are gone.** Policies set to **Once per session**
+  (`session`) now ask every time. Those set to **Without asking** (`auto`)
+  already did. To be asked less often, use **Once per period** (`window`), which reuses an approval for a
+  time you choose:
+  `secretbroker policy set api.github.com --mode window --window 5m`. The app
+  tells you once if this affects you. The Policies window and
+  `secretbroker policy list` mark the policies that changed. Other policies and
+  settings stay as they are. `policy set` refuses the two old modes and names
+  the replacements, so update scripts that use them.
+- **Each running MCP server asks for itself.** Two agents that send the same
+  request no longer share one approval, and an agent that restarts its MCP server
+  is asked again. Command-line calls still share a limited approval.
 - When audit logs fill up, approvals, refusals, credential changes, other
   changes, and credential use are kept separately, and longer than requests that
   had no effect. A full log is verified before it is replaced, and a changed one

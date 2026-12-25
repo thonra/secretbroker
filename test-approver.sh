@@ -62,8 +62,8 @@ echo "PASS: timed out (exit 11 APPROVAL_TIMEOUT)"
 stop_approver
 
 echo; echo "### TEST 4: reusable approval is limited to the exact command ###"
-start_approver approve session
-"$BIN/secretbroker" policy set example.com --client debug.secretbroker --mode session >/dev/null
+start_approver approve window
+"$BIN/secretbroker" policy set example.com --client debug.secretbroker --mode window --window 1h >/dev/null
 out=$(run_exec)
 [ "$out" = "secret-tok-XYZ" ]
 stop_approver

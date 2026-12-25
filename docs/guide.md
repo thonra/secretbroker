@@ -63,6 +63,15 @@ shows less of the history:
   its log fills up, it replaces `audit.log.1`, and the records in that file are
   lost. It leaves `audit.log.kept` as it is.
 
+- It asks every time for policies that the later version saved in place of
+  **Once per session** or **Without asking**, and lists them as **Every time** or
+  `each-time`. It no longer tells which policies changed. The same applies to
+  v0.1.2. If you changed no policy in the later version, the file still holds
+  your earlier settings, and the earlier version applies them as before.
+- It shares a limited approval between MCP servers. Policies set to **Once per
+  period** stay in effect, but two agents that send the same request no longer
+  ask separately.
+
 After you upgrade again, History shows the records in `audit.log.kept` and the
 other files again, and the date since when the records are complete.
 
@@ -275,18 +284,19 @@ Browser import is live by default. SecretBroker stores the browser and profile r
 ### Approval mode
 
 The default `each-time` policy prompts for every request. In the approval
-panel, **Once** authorizes the current request. A `session` policy also offers
-**This Session** until the daemon exits, and a `window` policy offers its
-configured duration starting when you approve. Set the policy under
-[Configure policies](#configure-policies). Credentials added through the
-supported flows are sensitive, so `auto` falls back to `each-time`. Changing
-`auto` to `session` or `window` therefore needs approval.
+panel, **Once** authorizes the current request. A `window` policy also offers its
+configured duration, starting when you approve. Set the policy under
+[Configure policies](#configure-policies). Remembered approvals end when
+SecretBroker quits.
 Command Providers and on-demand External Secret loads require one-time approval.
 
 Reuse applies to matching requests from the same signed client build for the
-same credential, scope, mode, and operation parameters. Agents routed through
-the same signed CLI or MCP binary can share a matching approval. The displayed
-client label is self-reported.
+same credential, scope, mode, and operation parameters. Each running MCP server
+has its own approvals: two agents that send the same request are each asked
+once, and a restarted MCP server asks again. Conversations and subagents that
+use one MCP server share its approvals. Every command-line call is a new process,
+so matching `secretbroker` calls share an approval, whoever starts them. The
+displayed client label is self-reported.
 
 **Approval Reuse** governs whether a later request can mint a new grant without
 another prompt. Each grant has its own lifetime and, for the proxy, a request
@@ -537,7 +547,7 @@ returns it to the app, and does not add the provider to the vault.
 
 Command providers support secrets in `exec` and `grant` flows. They cannot
 create state files, reveal values, or copy values. Every use requires one-time
-approval; session, window, and auto policies do not apply. Registration and use
+approval; a `window` policy does not apply. Registration and use
 require a current SecretBroker app because the approver must display the full
 recipe. A legacy or headless approver fails closed.
 
@@ -814,9 +824,17 @@ secretbroker policy list
 secretbroker policy rm api.github.com --client com.secretbroker.mcp
 ```
 
-The app describes the modes by how often they ask: **Every time** (`each-time`),
-**Once per session** (`session`), **Once per period** (`window`), and **Without
-asking** (`auto`).
+The app describes the modes by how often they ask: **Every time** (`each-time`)
+and **Once per period** (`window`).
+
+Earlier versions also had **Once per session** (`session`) and **Without asking**
+(`auto`). Policies saved with them ask every time, which **Without asking** already
+did. The app tells you once, and the Policies window and `policy list` mark them
+until you set them again. To be asked less often, set them to **Once per period**.
+Use the same scope and client as before, because a policy for a specific client
+takes precedence over one for `*`. In the Policies window, select the policy before
+you choose **Add**, which fills in both. On the command line this change needs
+approval, because it asks less often than now.
 
 Policy client keys are daemon-verified code identifiers
 (`com.secretbroker.cli`, `com.secretbroker.mcp`, or `com.secretbroker.app`), not

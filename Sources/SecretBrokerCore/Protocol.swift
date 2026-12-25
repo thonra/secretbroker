@@ -149,8 +149,11 @@ public struct ApprovalRequest: Codable, Sendable {
   public var mode: String  // GrantMode of the underlying request
   public var sensitive: Bool
   public var credentialName: String
-  public var allowedGrants: [String]  // subset of ["once","window","session"]
+  public var allowedGrants: [String]  // "once", and "window" when policy allows reuse
   public var defaultWindowSecs: Int
+  /// Whether other running programs can reuse a `window` approval. Omitted when
+  /// `window` is unavailable, and by older daemons.
+  public var reuseShared: Bool?
   /// Typed approval UI, for example release, import, provider-add,
   /// external-add, or external-loader-update.
   public var kind: String
@@ -167,7 +170,7 @@ public struct ApprovalRequest: Codable, Sendable {
   public init(
     id: String, scope: String, clientLabel: String?, mode: String,
     sensitive: Bool, credentialName: String,
-    allowedGrants: [String], defaultWindowSecs: Int,
+    allowedGrants: [String], defaultWindowSecs: Int, reuseShared: Bool? = nil,
     kind: String = "release", summary: String? = nil, clientIdentity: String? = nil,
     deadline: Date? = nil, grantTTLSeconds: Int? = nil, grantMaxUses: Int? = nil,
     credentials: [CredentialUse]? = nil
@@ -181,6 +184,7 @@ public struct ApprovalRequest: Codable, Sendable {
     self.credentialName = credentialName
     self.allowedGrants = allowedGrants
     self.defaultWindowSecs = defaultWindowSecs
+    self.reuseShared = reuseShared
     self.kind = kind
     self.summary = summary
     self.deadline = deadline
@@ -202,7 +206,7 @@ public struct ApprovalCancelled: Codable, Sendable {
   }
 }
 
-/// App → daemon reply. `grantScope` ∈ once | window | session.
+/// App → daemon reply. `grantScope` ∈ once | window.
 public struct ApprovalDecision: Codable, Sendable {
   public var op: String = "approval_decision"
   public var id: String

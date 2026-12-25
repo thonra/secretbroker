@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       activity.notices = auditNotices
     }
   }
+  private let policyChange = PolicyChangeNotice()
+  private weak var policyItem: NSMenuItem?
   private var grantCount = 0
   /// Follows `grantCount`, but leaves out grants that last under a second.
   private var iconGrantCount = 0 {
@@ -60,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self?.daemon.confirmConnection()
         self?.manager?.serviceChanged()
         self?.activity.connected()
+        self?.checkPolicies(announce: true)
       }
       self?.updateGrants(GrantsChanged(count: 0, nextExpiry: nil))
     }
@@ -137,6 +140,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu, "\(Self.auditTitle)…", #selector(showAuditNotices),
         symbol: "exclamationmark.triangle.fill")
     }
+    if policyChange.isInMenu {
+      policyItem = add(
+        menu, "\(PolicyChangeNotice.title)…", #selector(openPolicies),
+        symbol: "slider.horizontal.3")
+      // The policies can have been set again from the command line.
+      checkPolicies()
+    }
     menu.addItem(.separator())
     add(menu, "Open Credential Manager", #selector(openManager), key: "o", symbol: "macwindow")
     add(menu, "Connect Agents", #selector(openAgentConnection), symbol: "link")
@@ -169,12 +179,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     add(menu, "Quit SecretBroker", #selector(quit), key: "q", symbol: "power")
   }
 
+  @discardableResult
   private func add(
     _ menu: NSMenu, _ title: String, _ sel: Selector, key: String = "", symbol: String? = nil
-  ) {
+  ) -> NSMenuItem {
     let it = menu.addItem(withTitle: title, action: sel, keyEquivalent: key)
     it.target = self
     if let symbol { it.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+    return it
   }
 
   private static let auditTitle = "Audit Log Needs Attention"
@@ -204,6 +216,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let manager = manager ?? ManagerWindowController(client: client, daemon: daemon)
     self.manager = manager
     manager.show()
+  }
+
+  /// Reads the policies again, and removes the menu item if none needs it.
+  private func checkPolicies(announce: Bool = false) {
+    DispatchQueue.global().async { [client] in
+      guard let policies = client.oneShot(RPCRequest(op: "policy_list"))?.policies else { return }
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.policyChange.update(policies)
+        if !self.policyChange.isInMenu, let item = self.policyItem {
+          item.menu?.removeItem(item)
+        }
+        guard announce else { return }
+        self.policyChange.announce { notice in
+          NSLog("%@", notice)
+          // As for audit notices, use a window if the menu bar icon is hidden.
+          if let button = self.statusItem.button, !self.canAnchorFeedback(to: button) {
+            self.openPolicies()
+            return true
+          }
+          return self.showFeedback(PolicyChangeNotice.title, detail: notice)
+        }
+      }
+    }
+  }
+
+  @objc private func openPolicies() {
+    openManager()
+    manager?.openPolicies()
   }
 
   private func updateGrants(_ change: GrantsChanged) {
@@ -292,11 +333,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     showFeedback("Revocation complete", detail: detail)
   }
 
-  private func showFeedback(_ title: String, detail: String) {
+  /// Returns whether the message is on screen.
+  @discardableResult
+  private func showFeedback(_ title: String, detail: String) -> Bool {
     guard let button = statusItem.button, canAnchorFeedback(to: button) else {
       feedbackPopover.close()
-      manager?.showFeedback(title, detail: detail)
-      return
+      return manager?.showFeedback(title, detail: detail) ?? false
     }
     let heading = UI.label(title, size: 14, weight: .semibold)
     let message = UI.label(detail, size: 12, color: .secondaryLabelColor)
@@ -308,6 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     feedbackPopover.contentViewController = controller
     feedbackPopover.contentSize = content.fittingSize
     feedbackPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    return feedbackPopover.isShown
   }
 
   private func canAnchorFeedback(to button: NSStatusBarButton) -> Bool {

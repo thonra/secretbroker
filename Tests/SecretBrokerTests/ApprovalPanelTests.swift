@@ -9,13 +9,38 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertEqual(ApprovalPanel.Grant.available(for: request(["once"])), [.once])
     XCTAssertEqual(
       ApprovalPanel.Grant.available(for: request(["once", "window"])), [.once, .window])
-    XCTAssertEqual(
-      ApprovalPanel.Grant.available(for: request(["once", "session"])), [.once, .session])
+    // Older daemons can still list "session", which is no longer offered.
+    XCTAssertEqual(ApprovalPanel.Grant.available(for: request(["once", "session"])), [.once])
     XCTAssertEqual(
       ApprovalPanel.Grant.available(for: request(["session", "window", "once"])), [.once])
     XCTAssertEqual(
       ApprovalPanel.Grant.available(for: request(["once", "window"], windowSeconds: 0)), [.once])
     XCTAssertTrue(ApprovalPanel.Grant.available(for: request(["future-grant"])).isEmpty)
+  }
+
+  @MainActor
+  func testTheReuseNoteSaysWhoCanReuse() throws {
+    _ = NSApplication.shared
+    for (shared, expected) in [
+      (true, "Covers identical requests from any program that uses the CLI. "),
+      (false, "Covers identical requests. Each MCP server asks for itself. "),
+      (nil, "Covers identical requests. "),
+    ] {
+      var request = request(["once", "window"])
+      request.reuseShared = shared
+      let approval = ApprovalPanel(
+        request: request, title: "Run a Command", approveTitle: "Approve…",
+        summary: "Command: true", executesCode: false)
+      let content = try XCTUnwrap(approval.panel.contentView)
+      content.layoutSubtreeIfNeeded()
+      func labels(_ view: NSView) -> [NSTextField] {
+        (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(labels)
+      }
+      let note = try XCTUnwrap(
+        labels(content).first { $0.stringValue.hasSuffix("Approval requires authentication.") })
+      XCTAssertEqual(note.stringValue, expected + "Approval requires authentication.")
+      assertFits(note)
+    }
   }
 
   func testSubMinuteDurationRemainsDistinct() {
@@ -196,7 +221,7 @@ final class ApprovalPanelTests: XCTestCase {
     _ = NSApplication.shared
     let name = String(repeating: "production-deployment-token-", count: 8) + "east"
     let warnings = (1...4).map { "Warning \($0) " + String(repeating: "wide text ", count: 20) }
-    var request = request(["once", "window", "session"], credentialName: name)
+    var request = request(["once", "window"], credentialName: name)
     request.clientLabel = "Fixture agent"
     request.deadline = Date()
     request.summary =
@@ -397,7 +422,7 @@ final class ApprovalPanelTests: XCTestCase {
       + "\nProgram: /tmp/deploy.sh"
   ) throws -> [NSView] {
     _ = NSApplication.shared
-    var request = request(["once", "session"])
+    var request = request(["once", "window"])
     request.credentials = uses
     request.summary = summary
     request.clientIdentity = "com.example.fixture"

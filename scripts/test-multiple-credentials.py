@@ -243,6 +243,9 @@ class MultipleCredentialsTest(unittest.TestCase):
 
     # Observations
 
+    # Some earlier versions cannot list grants.
+    lists_grants = True
+
     def grants(self):
         return self.ok(op="list_grants")["activeGrants"]["grants"]
 
@@ -264,7 +267,8 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.assert_nothing_left()
 
     def assert_nothing_left(self):
-        self.assertEqual([g for g in self.grants() if g["kind"] == "grant"], [])
+        if self.lists_grants:
+            self.assertEqual([g for g in self.grants() if g["kind"] == "grant"], [])
         self.assertEqual(self.ok(op="status")["status"].get("activeAcquisitions", 0), 0)
         material = self.home / "material"
         self.assertEqual(list(material.iterdir()) if material.exists() else [], [])
@@ -488,7 +492,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         remote.write_text("remote-aws")
         self.add_external("aws", AWS, remote, env=["AWS_TOKEN"])
         for scope in (GIT, NPM, AWS):
-            self.approved(op="policy_set", scope=scope, policyMode="session")
+            self.approved(op="policy_set", scope=scope, policyMode="window", window="1h")
         request = self.execute(use(GIT), use(NPM), use(AWS), command=["deploy", "made-npm"])
         prompt, response = self.ask(request)
         # A value that is loaded for this command cannot be approved in advance.
@@ -714,12 +718,8 @@ class MultipleCredentialsTest(unittest.TestCase):
                 self.as_app(op="policy_set", scope=scope, policyMode=mode, **fields)
 
         for git, npm, allowed, seconds in [
-            (("session", None), ("session", None), ["once", "session"], 0),
-            (("session", None), ("window", "5m"), ["once", "window"], 300),
             (("window", "2m"), ("window", "5m"), ["once", "window"], 120),
-            (("session", None), ("each-time", None), ["once"], 0),
-            (("auto", None), ("session", None), ["once"], 0),
-            (("auto", None), ("auto", None), ["once"], 0),
+            (("window", "2m"), ("each-time", None), ["once"], 0),
         ]:
             with self.subTest(git=git, npm=npm):
                 policies(git=git, npm=npm)
@@ -727,7 +727,7 @@ class MultipleCredentialsTest(unittest.TestCase):
                     prompt, _ = self.ask(self.execute(*order), approved=False)
                     self.assertEqual(prompt["allowedGrants"], allowed)
                     self.assertEqual(prompt["defaultWindowSecs"], seconds)
-        policies(git=("session", None), npm=("session", None))
+        policies(git=("window", "5m"), npm=("window", "5m"))
         prompt, _ = self.ask(self.execute(use(GIT), use(NPM), use(AWS)), approved=False)
         self.assertEqual(prompt["allowedGrants"], ["once"])
 
@@ -736,13 +736,13 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.add_pair()
         self.add("aws", AWS, env=["AWS_TOKEN"])
         for scope in (GIT, NPM, AWS):
-            self.approved(op="policy_set", scope=scope, policyMode="session")
+            self.approved(op="policy_set", scope=scope, policyMode="window", window="1h")
         trio = [use(GIT), use(NPM), use(AWS)]
-        _, response = self.ask(self.execute(*trio), choice="session")
+        _, response = self.ask(self.execute(*trio), choice="window")
         succeeds(response)
         for same in (trio, trio[::-1]):
             response = self.ok(**self.execute(*same))
-            self.assertEqual(response["grant"]["issuedVia"], "session")
+            self.assertEqual(response["grant"]["issuedVia"], "window")
             self.assertEqual(len(response["injectEnv"]), 3)
         self.assertTrue(self.app.is_quiet())
         elsewhere = {**TARGET, "workingDirectory": "/private/tmp"}
@@ -759,7 +759,7 @@ class MultipleCredentialsTest(unittest.TestCase):
                              "APPROVAL_DENIED")
         # The approval of a pair does not extend to a larger combination.
         self.ok(op="panic")
-        succeeds(self.ask(self.execute(*trio[:2]), choice="session")[1])
+        succeeds(self.ask(self.execute(*trio[:2]), choice="window")[1])
         self.assertEqual(self.ask(self.execute(*trio), approved=False)[1]["ok"], False)
         self.ok(**self.execute(*trio[:2]))
         # Without a known program nothing can be reused.
@@ -774,10 +774,10 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.add_pair()
         self.add("aws", AWS, env=["AWS_TOKEN"])
         for scope in (GIT, NPM, AWS):
-            self.approved(op="policy_set", scope=scope, policyMode="session")
+            self.approved(op="policy_set", scope=scope, policyMode="window", window="1h")
         pair = self.execute(use(GIT), use(NPM))
         same = [self.open(**pair) for _ in range(5)]
-        self.app.decide(self.app.prompt(), choice="session")
+        self.app.decide(self.app.prompt(), choice="window")
         for channel in same:
             self.assertEqual(len(succeeds(channel.read(20))["injectEnv"]), 2)
         self.assertTrue(self.app.is_quiet())
@@ -789,7 +789,7 @@ class MultipleCredentialsTest(unittest.TestCase):
             prompt = self.app.prompt()
             scopes = tuple(sorted(c["scope"] for c in prompt["credentials"]))
             answers[scopes] = len(answers) % 2 == 0
-            self.app.decide(prompt, answers[scopes], "session")
+            self.app.decide(prompt, answers[scopes], "window")
         for combination, channel in zip(combinations, channels):
             response = channel.read(20)
             self.assertEqual(response["ok"], answers[tuple(sorted(combination))])
@@ -847,7 +847,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.start()
         ids = self.add_pair()
         for scope in (GIT, NPM):
-            self.approved(op="policy_set", scope=scope, policyMode="session")
+            self.approved(op="policy_set", scope=scope, policyMode="window", window="1h")
         other = self.add("aws", AWS)
         request = self.execute(
             use(GIT), use(NPM), command=["deploy", "value-of-git", "--x=value-of-npm"])
@@ -861,7 +861,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         prompt = self.app.prompt()
         # The user sees the real command. Records below hide the values.
         self.assertIn("Command: deploy value-of-git '--x=value-of-npm'\n", prompt["summary"])
-        self.app.decide(prompt, choice="session")
+        self.app.decide(prompt, choice="window")
         grant = succeeds(channel.read())["grant"]
         channel.close()
 
@@ -912,7 +912,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         git = self.add("git", GIT, env=["GIT_TOKEN"])
         request = self.execute(use(GIT), use(NPM))
         for scope in (GIT, NPM):
-            self.approved(op="policy_set", scope=scope, policyMode="session")
+            self.approved(op="policy_set", scope=scope, policyMode="window", window="1h")
         for name, change in {
             "edit": lambda i: self.as_app(op="update_credential", credentialSetID=i, value="n"),
             "scope": lambda i: self.ok(op="scope_rm", credentialSetID=i, scopes=[NPM]),
@@ -920,7 +920,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 npm = self.add(f"npm-{name}", NPM, env=["NPM_TOKEN"])
-                succeeds(self.ask(request, choice="session")[1])
+                succeeds(self.ask(request, choice="window")[1])
                 self.assertEqual(len(self.grants()), 2)
                 change(npm)
                 self.assertEqual(self.grants(), [])
@@ -928,7 +928,7 @@ class MultipleCredentialsTest(unittest.TestCase):
                     self.as_app(op="rm", credentialSetID=npm)
         # A new name alone keeps issued access, as for one credential.
         npm = self.add("npm", NPM, env=["NPM_TOKEN"])
-        succeeds(self.ask(request, choice="session")[1])
+        succeeds(self.ask(request, choice="window")[1])
         self.as_app(op="update_credential", credentialSetID=git, name="renamed")
         self.assertEqual([g["credentialName"] for g in self.grants()], ["renamed, npm"])
         self.assertEqual([c["name"] for c in self.grants()[0]["credentials"]], ["renamed", "npm"])
@@ -1020,7 +1020,9 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.assertIn("Update SecretBroker", process.communicate(timeout=10)[1])
         self.assertFalse(ran.exists())
         response = self.rpc(**self.execute(use(GIT), use(NPM)))
+        self.lists_grants = self.rpc(op="list_grants")["ok"]
         self.assert_refused(response, "INVALID_ARGS", "scope")
+        self.lists_grants = True
         self.assertTrue(self.app.is_quiet())
         # An older MCP server rejects the new argument form.
         failed, text = self.mcp_result(self.mcp({
@@ -1040,17 +1042,22 @@ class MultipleCredentialsTest(unittest.TestCase):
         # Records of the new version stay readable and valid for the old one.
         succeeds(self.ask(self.execute(use(GIT), use(NPM)))[1])
         self.start(binaries=OLD_BIN)
-        self.assertTrue(self.ok(op="audit", verify=True)["auditChain"]["intact"])
-        name = self.details(self.events("exec")[0])["credentialName"]
-        self.assertEqual(name, "git, npm")
+        verified = self.ok(op="audit", verify=True)
+        if "auditChain" in verified:
+            self.assertTrue(verified["auditChain"]["intact"])
+            name = self.details(self.events("exec")[0])["credentialName"]
+            self.assertEqual(name, "git, npm")
+        else:
+            # These versions report in words, and list events without details.
+            self.assertTrue(verified["message"].startswith("audit chain OK"), verified)
+            self.assertNotIn("WARNING", verified["message"])
+            event = [e for e in self.ok(op="audit")["audit"] if e["mode"] == "exec"][-1]
+            self.assertEqual((event["scope"], event["result"]), (f"{GIT}, {NPM}", "OK"))
 
 
-if __name__ == "__main__":
-    # Each test starts its own daemon, so run them side by side.
-    if len(sys.argv) > 1:
-        unittest.main()
-    names = unittest.TestLoader().getTestCaseNames(MultipleCredentialsTest)
-    pending, failed = list(names), []
+def run_side_by_side(file, case):
+    """Each test starts its own daemon, so run them side by side."""
+    pending, failed = list(unittest.TestLoader().getTestCaseNames(case)), []
     lock = threading.Lock()
 
     def work():
@@ -1060,8 +1067,7 @@ if __name__ == "__main__":
                     return
                 name = pending.pop()
             result = subprocess.run(
-                [sys.executable, __file__, f"MultipleCredentialsTest.{name}"],
-                capture_output=True, text=True)
+                [sys.executable, file, f"{case.__name__}.{name}"], capture_output=True, text=True)
             with lock:
                 skipped = "skipped=" in result.stderr
                 print("FAIL" if result.returncode else "SKIP" if skipped else "PASS", name,
@@ -1075,4 +1081,10 @@ if __name__ == "__main__":
     for worker in workers:
         worker.join()
     print("\n".join(failed))
-    sys.exit(bool(failed))
+    return bool(failed)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        unittest.main()
+    sys.exit(run_side_by_side(__file__, MultipleCredentialsTest))

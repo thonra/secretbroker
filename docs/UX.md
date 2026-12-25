@@ -224,7 +224,7 @@ command does not make it flicker.
 
 - withdraws pending approval prompts;
 - revokes active grants;
-- clears cached session and window approvals;
+- clears remembered approvals;
 - revokes proxy grants;
 - cancels active provider sessions and their process groups;
 - cancels External Secret loads and clears their in-memory values;
@@ -317,6 +317,12 @@ when credentials exist. Command-N opens the add menu. Forms and confirmations
 open as sheets on the originating window. **Loaders** manages reusable External
 Loaders and **Policies** opens approval settings.
 
+When saved policies use a mode that is no longer available, the app says once near
+the menu-bar icon that they ask every time. The menu keeps **Some Policies Ask
+Every Time…** until the Policies window has shown which ones, or until all of
+them are set again. If the icon is hidden, the app opens that window once instead. That window marks them, with their earlier
+setting, until they are set again.
+
 The Secret form stays open until the save succeeds. It names a missing field or a
 failed save below the fields and keeps everything entered. Line breaks at the end
 of a value are removed. A value with a line break elsewhere is not saved, and the
@@ -329,7 +335,8 @@ Approval requests open in a separate panel centered on the active display.
 A release request leads with the credential, delivery action, and broker-reported
 caller identity, followed by the scope, self-reported label when present, and
 operation details and delivery limits. **Approval Reuse** controls future
-matching requests. **Respond by** shows the deadline for the current prompt
+matching requests, and says whether other programs can reuse the approval.
+**Respond by** shows the deadline for the current prompt
 when the daemon supplies it. If an older daemon offers both reuse modes in one
 prompt, the app uses **Once**.
 
@@ -354,9 +361,9 @@ the approval succeeds.
 
 ### Approval modes
 
-The default is **Once**. The app offers **This Session** or the configured
-duration when a matching policy permits reuse. See [approval modes](guide.md#approval-mode)
-for cache identity, grant lifetime, and timeout behavior.
+The default is **Once**. The app also offers the configured duration when a
+matching policy permits reuse. See [approval modes](guide.md#approval-mode) for
+who shares a remembered approval, grant lifetime, and timeout behavior.
 
 ### No connected app
 
