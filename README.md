@@ -201,7 +201,12 @@ limits of built-in delivery.
 
 ## AI agent and MCP setup
 
-Install SecretBroker first, then register its MCP server with your host.
+Install SecretBroker first. Then choose **Connect Agents** from the menu bar to
+connect Claude Code or Codex. SecretBroker shows the exact command and runs it
+only after you confirm. The window also finds outdated entries and checks that
+the MCP program works. See [Connect an MCP host](docs/guide.md#connect-an-mcp-host).
+
+You can also register the server yourself.
 
 ### Codex CLI
 
