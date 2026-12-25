@@ -346,6 +346,8 @@ public struct RPCRequest: Codable, Sendable {
   public var task: TaskStart?  // task_start
   public var push: TaskPushStart?  // task_push
   public var pushID: String?  // task_push_result
+  public var pullRequest: TaskPullRequestStart?  // task_pull_request
+  public var jobID: Int?  // task_checks: read the log of this job
 
   public init(op: String) { self.op = op }
 }
@@ -396,6 +398,9 @@ public struct RPCResponse: Codable, Sendable {
   public var taskExpiresAt: Date?
   public var taskLimits: [UseLimit]?
   public var pushTicket: TaskPushTicket?
+  public var taskReport: TaskReport?
+  /// `task_start`: operations that were requested but not allowed.
+  public var taskDeclined: [String]?
 
   public var message: String?  // human-friendly note for management ops
   /// Problems that did not stop the operation, such as a failed audit write.

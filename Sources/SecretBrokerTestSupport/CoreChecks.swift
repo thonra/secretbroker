@@ -273,6 +273,86 @@ public func runCoreChecks() -> [String] {
       && ActivityText.uses([UseLimit(operation: "push", max: 10, remaining: 9)])
         == "9 of 10 pushes left"
   }
+  check("pull request and view events have readable text") {
+    var event = activityEvent(mode: "task-pull-request", result: "OK", issuedVia: "task")
+    let texts = ["OK", "STARTED", "PR_REJECTED", "PR_UNKNOWN", "PR_NOT_SENT"]
+      .map { result -> String in
+        event.result = result
+        return ActivityText.result(event)
+      }
+    let view = activityEvent(mode: "task-view", result: "OK", issuedVia: "task")
+    return Set(texts).count == 5 && !texts.contains("It could not be completed.")
+      && event.outcome == .failed && event.kept == .use && view.kept == .use
+      && view.outcome == .allowed && ActivityText.action(mode: "task-view") != "Other activity"
+      && ActivityText.uses([
+        UseLimit(operation: "pull-request", max: 20, remaining: 19),
+        UseLimit(operation: "view", max: 200, remaining: 194),
+      ]) == "19 of 20 pull request changes left, 194 of 200 views left"
+  }
+  check("only GitHub's log storage is a place for logs") {
+    [
+      "https://results-receiver.actions.githubusercontent.com/a?sig=b",
+      "https://pipelines.actions.githubusercontent.com/a",
+      "https://productionresultssa1.blob.core.windows.net:443/a?b",
+      "HTTPS://X.BLOB.CORE.WINDOWS.NET/a",
+    ].allSatisfy { URL(string: $0).map(GitHubAPI.isLogAddress) == true }
+      && ![
+        "http://x.blob.core.windows.net/a", "https://x.blob.core.windows.net:8443/a",
+        "https://a@x.blob.core.windows.net/", "https://a:b@x.blob.core.windows.net/",
+        "https://blob.core.windows.net/", "https://.blob.core.windows.net/",
+        "https://x.blob.core.windows.net.example.com/", "https://xblob.core.windows.net/",
+        "https://127.0.0.1/", "https://[::1]/", "file:///etc/hosts", "//x.blob.core.windows.net/",
+        "https://example.com/?.blob.core.windows.net", "https://github.com/a",
+      ].contains { URL(string: $0).map(GitHubAPI.isLogAddress) == true }
+  }
+  check("limits of GitHub name the time to wait") {
+    let now = Date(timeIntervalSince1970: 1_000)
+    func wait(
+      _ status: Int, _ after: String? = nil, _ left: String? = nil, _ reset: String? = nil,
+      _ message: String = ""
+    ) -> Int? {
+      GitHubAPI.rateLimit(
+        status: status, retryAfter: after, remaining: left, reset: reset, message: message,
+        now: now)
+    }
+    return wait(429, "61") == 61 && wait(403, nil, "0", "1600") == 600
+      && wait(403, nil, "0", "5") == 60 && wait(403, nil, "0", "nan") != nil
+      && wait(429) == 60 && wait(429, "-5") == 60 && wait(429, "99999999") == 86_400
+      && wait(403, nil, nil, nil, "You have exceeded a secondary rate limit") == 60
+      && wait(403, nil, "12") == nil && wait(422, "5") == nil && wait(200, "5") == nil
+  }
+  check("no part of a value stays in a shortened log") {
+    let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    let mask = ValueMask([secret])
+    // Every position of the cut relative to the value, with and without lines.
+    for offset in 0..<60 {
+      for end in ["", "\n"] {
+        let padding = String(repeating: "x", count: 960 + offset)
+        let text = "a" + end + padding + secret + String(repeating: "y", count: 40) + end
+        let log = GitHubAPI.excerpt(Data(text.utf8), limit: 100, mask: mask.apply)
+        let long = Data((padding + secret + String(repeating: "y", count: 360 + offset)).utf8)
+        let other = GitHubAPI.excerpt(long, limit: 100, mask: mask.apply)
+        for shown in [log.text, other.text]
+        where (0...secret.count - 6).contains(where: {
+          shown.contains(secret.dropFirst($0).prefix(6))
+        }) {
+          return false
+        }
+        guard other.shortened, other.text.utf8.count <= 100 else { return false }
+      }
+    }
+    let colored = Data("\u{1B}[31m\(secret.prefix(9))\u{1B}[0m\u{200B}\(secret.dropFirst(9))".utf8)
+    return GitHubAPI.excerpt(colored, mask: mask.apply).text == "[REDACTED]"
+  }
+  check("a shortened log keeps the last error") {
+    let log =
+      String(repeating: "before\n", count: 100) + "##[error]cause\n"
+      + String(repeating: "after\n", count: 100)
+    let (text, shortened) = GitHubAPI.excerpt(Data(log.utf8), limit: 400, mask: { $0 })
+    let whole = GitHubAPI.excerpt(Data("one\n##[error]x\n".utf8), mask: { $0 })
+    return shortened && text.contains("##[error]cause\n") && text.hasSuffix("after\n")
+      && text.utf8.count <= 400 && whole.text == "one\n##[error]x\n" && !whole.shortened
+  }
 
   // MARK: - Activity categories
 

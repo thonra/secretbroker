@@ -121,8 +121,10 @@ final class ApprovalController {
     }
     let target = sanitizedDisplay(request.task?.target ?? request.scope)
     let reason =
-      request.kind == "task-start"
-      ? "Allow a task to push to \(target)" : "Allow one push to \(target)"
+      request.kind != "task-start"
+      ? "Allow one push to \(target)"
+      : request.task?.onlyPushes == false
+        ? "Allow a task on \(target)" : "Allow a task to push to \(target)"
     presentation.authentication = UI.authenticate(reason: reason) { [weak self] authorized in
       self?.resolve(
         ApprovalDecision(

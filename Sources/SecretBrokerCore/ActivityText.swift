@@ -46,6 +46,8 @@ public enum ActivityText {
     case "panic": return "Revoke all grants"
     case "task-start": return "Start a task"
     case "task-push": return "Push to GitHub"
+    case "task-pull-request": return "Change a pull request"
+    case "task-view": return "View pull requests or CI"
     case "task-end": return "Task ended"
     case "audit-recovery": return "Audit log interrupted"
     case "audit-gap": return "Some activity was not recorded"
@@ -82,6 +84,15 @@ public enum ActivityText {
     case "STARTED" where event.mode == "task-push": return "The push was about to start."
     case _ where event.mode == "task-push" && TaskPushResult(rawValue: event.result) != nil:
       return push(TaskPushResult(rawValue: event.result)!)
+    case "STARTED" where event.mode == "task-pull-request":
+      return "The change was about to be sent to GitHub."
+    case _
+    where event.mode == "task-pull-request"
+      && TaskPullRequestResult(rawValue: event.result) != nil:
+      return pullRequest(
+        TaskPullRequestResult(rawValue: event.result)!, event.details?.task?.pullRequest?.change)
+    case "OK" where event.mode == "task-view":
+      return "Allowed. Later views of this kind are only counted until the task ends."
     case "OK" where event.mode == "credential-update":
       return "Saved. Earlier access to this credential ended."
     case "OK":
@@ -109,6 +120,20 @@ public enum ActivityText {
     case .unknown:
       return
         "The push may have reached GitHub, but no clear answer arrived. Check the branch there."
+    case .notSent: return "Nothing was sent to GitHub."
+    }
+  }
+
+  public static func pullRequest(_ result: TaskPullRequestResult, _ change: String?) -> String {
+    let isNew = change != TaskPullRequest.edit
+    switch result {
+    case .done: return isNew ? "The pull request was opened." : "The pull request was edited."
+    case .rejected:
+      return isNew
+        ? "GitHub refused. No pull request was opened."
+        : "GitHub refused. The pull request did not change."
+    case .unknown:
+      return "The change may have reached GitHub, but no clear answer arrived. Check it there."
     case .notSent: return "Nothing was sent to GitHub."
     }
   }
@@ -226,7 +251,10 @@ public enum ActivityText {
   }
 
   public static func remaining(_ grant: ActiveGrant, now: Date = Date()) -> String {
-    if grant.task?.finishing == true { return "Finishing a push" }
+    if let task = grant.task, task.finishing == true {
+      return task.pullRequest.map { $0.result == nil } == true
+        ? "Finishing a pull request" : "Finishing a push"
+    }
     guard let expiresAt = grant.expiresAt else { return "Until SecretBroker quits" }
     let seconds = Int(expiresAt.timeIntervalSince(now).rounded(.up))
     return seconds > 0 ? "\(duration(seconds: seconds)) left" : "Ending now"
@@ -236,7 +264,10 @@ public enum ActivityText {
     guard !limits.isEmpty else { return nil }
     return limits.map {
       let plural = $0.max == 1 ? "" : $0.operation == TaskLimits.pushOperation ? "es" : "s"
-      return "\($0.remaining) of \($0.max) \(sanitizedDisplay($0.operation))\(plural) left"
+      let name =
+        $0.operation == TaskLimits.pullRequestOperation
+        ? "pull request change" : sanitizedDisplay($0.operation)
+      return "\($0.remaining) of \($0.max) \(name)\(plural) left"
     }.joined(separator: ", ")
   }
 

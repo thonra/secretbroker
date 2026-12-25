@@ -92,12 +92,14 @@ struct ActivityItem: Equatable {
     title = sanitizedDisplay(task.target)
     subtitle = "Task, \(credential)"
     trailing = ActivityText.remaining(grant, now: now)
-    trailingDetail = uses ?? ""
+    // The list has room for one limit. The details have all of them.
+    trailingDetail = finishing ? "" : ActivityText.uses(Array(grant.limits.prefix(1))) ?? ""
     heading = title
     var fields = [
       Field(
         title: finishing ? "Was allowed without asking" : "Allowed without asking",
-        value: sanitizedDisplay(TaskText.summary(task))),
+        value: TaskText.summary(task).components(separatedBy: "\n").map(sanitizedDisplay)
+          .joined(separator: "\n")),
       Field(
         title: "Time left",
         value: trailing
@@ -115,13 +117,28 @@ struct ActivityItem: Equatable {
           value: "\(TaskText.short(sanitizedDisplay(push.newCommit)))\(time). "
             + (push.result.map(ActivityText.push) ?? "")))
     }
+    if let change = task.pullRequest {
+      let time = change.at.map { " at \(Self.clock.string(from: $0))" } ?? ""
+      fields.append(
+        Field(
+          title: "Pull request",
+          value: (change.number.map { "#\($0)" } ?? "Not opened yet") + "\(time). "
+            + (change.result.map { ActivityText.pullRequest($0, change.change) }
+              ?? "A change is being sent.")))
+      if let title = change.title {
+        fields.append(Field(title: "Title from the agent", value: TaskText.quotable(title)))
+      }
+    }
     fields.append(Field(title: "Credential", value: credential))
     fields += Self.origin(task) + Self.caller(grant.client)
     fields.append(Field(title: "Started", value: Self.full.string(from: grant.startedAt)))
     self.fields = fields
     note =
-      (finishing ? "The time is over, so the task allows no new pushes. " : "")
-      + "Ending the task stops a push in progress. Changes that already reached GitHub stay there."
+      (finishing
+        ? "The time is over, so the task allows no new \(task.onlyPushes ? "pushes" : "actions"). "
+        : "")
+      + "Ending the task stops \(task.onlyPushes ? "a push" : "an action") in progress. "
+      + "Changes that already reached GitHub stay there."
   }
 
   /// Who asked for a task.
@@ -157,9 +174,15 @@ struct ActivityItem: Equatable {
       case .ended: "stop.circle"
       }
     // Written before the push, which has an event of its own afterwards.
+    let edits = task?.pullRequest?.change == TaskPullRequest.edit
     title =
-      event.mode == "task-push" && event.result == "STARTED"
-      ? "Push approved" : ActivityText.action(mode: event.mode)
+      switch (event.mode, event.result) {
+      case ("task-push", "STARTED"): "Push approved"
+      case ("task-pull-request", "STARTED"):
+        edits ? "Pull request edit approved" : "Pull request approved"
+      case ("task-pull-request", _): edits ? "Edit a pull request" : "Open a pull request"
+      default: ActivityText.action(mode: event.mode)
+      }
     subtitle =
       describesChange
       ? subject ?? "" : [name, subject].compactMap { $0 }.joined(separator: ", ")
@@ -204,6 +227,30 @@ struct ActivityItem: Equatable {
               .joined(separator: "\n")))
       }
     }
+    if let change = task?.pullRequest, event.mode == "task-pull-request" {
+      if let number = change.number {
+        fields.append(Field(title: "Pull request", value: "#\(number)"))
+      }
+      if let base = task?.base {
+        fields.append(Field(title: "Target branch", value: sanitizedDisplay(base)))
+      }
+      if let title = change.title {
+        fields.append(Field(title: "Title from the agent", value: TaskText.quotable(title)))
+      }
+      for (name, hash) in [
+        ("Title fingerprint", change.titleHash),
+        ("Description fingerprint", change.descriptionHash),
+      ] {
+        guard let hash else { continue }
+        fields.append(Field(title: name, value: sanitizedDisplay(hash), monospaced: true))
+      }
+      if let message = change.message {
+        fields.append(
+          Field(
+            title: change.result == .rejected ? "Answer from GitHub" : "Details",
+            value: sanitizedDisplay(message)))
+      }
+    }
     if let task, let exception = task.exception {
       fields.append(
         Field(
@@ -214,6 +261,15 @@ struct ActivityItem: Equatable {
     }
     if let pushed = task?.pushed, event.mode == "task-end" {
       fields.append(Field(title: "Successful pushes", value: "\(pushed)"))
+      if let number = task?.pullRequest?.number {
+        fields.append(Field(title: "Pull request", value: "#\(number)"))
+      }
+      if let views = task?.views {
+        fields.append(
+          Field(
+            title: "Views",
+            value: "\(views.status) of pull requests and CI, \(views.logs) of CI logs"))
+      }
     }
     if let failure = StartupFailure(rawValue: event.scope), event.mode == "start-failed" {
       let problem = DaemonProblem(.reported(failure), "")

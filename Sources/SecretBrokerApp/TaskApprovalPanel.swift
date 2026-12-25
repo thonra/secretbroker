@@ -10,7 +10,8 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     var operations: [String]?
   }
 
-  private static let width: CGFloat = 552
+  /// A task with more operations has more text, but must still fit the screen.
+  private let fullWidth: CGFloat
 
   let panel: NSPanel
   var onChoice: ((Choice?) -> Void)?
@@ -22,9 +23,12 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
   private let approveButton = NSButton(title: "Approve…", target: nil, action: nil)
 
   init(request: ApprovalRequest, credential: String) {
-    let task = request.task ?? TaskInfo(id: "", repository: request.scope, branch: "")
+    var task = request.task ?? TaskInfo(id: "", repository: request.scope, branch: "")
     let isNew = request.kind == "task-start"
+    // The rest of the task does not matter for one push outside of it.
+    if !isNew { (task.operations, task.base) = (nil, nil) }
     durations = isNew ? request.taskDurations ?? [] : []
+    fullWidth = isNew && !task.onlyPushes ? 632 : 552
     panel = NSPanel(
       contentRect: NSRect(x: 0, y: 0, width: 600, height: 1),
       styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -38,18 +42,24 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     let name = ApprovalPanel.shortened(sanitizedDisplay(credential))
     let headline = text(
       isNew ? "Allow a task to use \(name)?" : "Allow one push outside the task?", size: 22,
-      weight: .semibold, width: Self.width)
+      weight: .semibold, width: fullWidth)
     var body: [NSView] = [headline]
     if let replaced = request.taskReplaces {
       body.append(
-        text("This ends the current task for \(sanitizedDisplay(replaced)).", width: Self.width))
+        text(
+          "This ends the current task for \(task.onlyPushes ? sanitizedDisplay(replaced) : Self.brief(sanitizedDisplay(replaced), limit: 60)).",
+          width: fullWidth))
     }
 
-    let inner = Self.width - 24
+    let inner = fullWidth - 24
     var target = [
       field("Repository", sanitizedDisplay(task.repository), width: inner, emphasized: true),
       field("Branch", sanitizedDisplay(task.branch), width: inner, emphasized: true),
     ]
+    if isNew, let base = task.base {
+      target.append(
+        field("Target branch", sanitizedDisplay(base), width: inner, emphasized: true))
+    }
     if !isNew, let push = task.push {
       target.append(
         field("Commit", TaskText.short(sanitizedDisplay(push.newCommit)), width: inner))
@@ -59,16 +69,20 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     if task.hasUnusualNames {
       body.append(
         warning(
-          "Check the branch name. Some non-English letters look exactly like others.",
-          width: Self.width))
+          "Check the branch name\(task.base == nil ? "" : "s"). "
+            + "Some non-English letters look exactly like others.",
+          width: fullWidth))
     }
     body += isNew ? permissions(task) : reason(task)
-    body.append(warnings(overwrites: !isNew))
+    body.append(warnings(task, isNew: isNew))
 
     var origin: [NSView] = []
     func add(_ name: String, _ value: String?) {
       guard let value, !value.isEmpty else { return }
-      origin.append(field(name, Self.brief(value), width: Self.width, small: true))
+      origin.append(
+        field(
+          name, Self.brief(value, limit: task.onlyPushes ? 150 : 80), width: fullWidth,
+          small: true))
     }
     if isNew {
       add("Started by", task.launcher.map(TaskText.launcher) ?? "Unknown program")
@@ -89,7 +103,7 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     let content = UI.verticalStack(body, spacing: 13)
     content.edgeInsets = NSEdgeInsets(top: 18, left: 24, bottom: 20, right: 24)
     panel.contentView = content
-    panel.setContentSize(NSSize(width: Self.width + 48, height: content.fittingSize.height))
+    panel.setContentSize(NSSize(width: fullWidth + 48, height: content.fittingSize.height))
     panel.defaultButtonCell = nil
     panel.initialFirstResponder = denyButton
     update()
@@ -117,28 +131,35 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
   // MARK: - content
 
   private func permissions(_ task: TaskInfo) -> [NSView] {
+    // The complete names are above. Here they would only make the text longer.
+    func name(_ branch: String) -> String {
+      let name = sanitizedDisplay(branch)
+      return task.onlyPushes ? name : ApprovalPanel.shortened(name)
+    }
     let boxes = (task.operations ?? []).map { operation -> NSView in
       let box = NSButton(
-        checkboxWithTitle: TaskText.operation(operation, branch: sanitizedDisplay(task.branch)),
+        checkboxWithTitle: TaskText.operation(
+          operation, branch: name(task.branch), base: task.base.map(name)),
         target: self, action: #selector(changed))
       box.state = .on
       box.cell?.wraps = true
       box.cell?.lineBreakMode = .byCharWrapping
-      box.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+      box.widthAnchor.constraint(equalToConstant: fullWidth).isActive = true
       let size = box.cell?.cellSize(
-        forBounds: NSRect(x: 0, y: 0, width: Self.width, height: 1_000))
+        forBounds: NSRect(x: 0, y: 0, width: fullWidth, height: 1_000))
       box.heightAnchor.constraint(equalToConstant: ceil(size?.height ?? 18)).isActive = true
       operations.append((operation.id, box))
       return box
     }
-    period.preferredMaxLayoutWidth = Self.width
+    period.preferredMaxLayoutWidth = fullWidth
     return [
       UI.verticalStack([period] + boxes, spacing: 7),
       text(
-        "The task allows nothing else. Other pushes, merging, and deleting follow your usual "
-          + "approval rules. A task never pushes to the default branch. Helpers of the same "
+        "The task allows nothing else. Other pushes, merging, "
+          + (task.onlyPushes ? "" : "comments, running CI again, ")
+          + "and deleting follow your usual approval rules. A task never pushes to the default branch. Helpers of the same "
           + "agent share the task.", size: 12, color: .secondaryLabelColor,
-        width: Self.width),
+        width: fullWidth),
     ]
   }
 
@@ -147,23 +168,35 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
       field(
         "Why it asks",
         task.exception.map { TaskText.reason($0, permitted: task.permitted) }
-          ?? "The push is outside the task.", width: Self.width),
+          ?? "The push is outside the task.", width: fullWidth),
       text(
         "This approval is for one push. The task and its limits stay the same.", size: 12,
-        color: .secondaryLabelColor, width: Self.width),
+        color: .secondaryLabelColor, width: fullWidth),
     ]
   }
 
-  private func warnings(overwrites: Bool) -> NSView {
-    let texts =
-      (overwrites ? ["The push can overwrite the branch."] : [])
-      + [
+  private func warnings(_ task: TaskInfo, isNew: Bool) -> NSView {
+    let requested = Set((isNew ? task.operations ?? [] : []).map(\.id))
+    var texts: [String] = []
+    if !isNew { texts.append("The push can overwrite the branch.") }
+    if !isNew || requested.contains(TaskLimits.pushOperation) {
+      texts += [
         "The agent can push any file it can read. Everyone who can see the repository can see "
           + "what is pushed. In a public repository, that is anyone.",
         "A push can start CI, which runs code that the agent wrote and may give it the "
           + "repository's secrets.",
       ]
-    return surface(texts.map { warning($0, width: Self.width - 24) }, spacing: 7)
+    }
+    if requested.contains(TaskLimits.pullRequestOperation) {
+      texts.append(
+        "The agent writes the title and description of the pull request. You do not see them "
+          + "before they are published. Opening it can start CI.")
+    }
+    if texts.isEmpty {
+      texts.append(
+        "Titles and CI logs can contain text from others, which the agent then reads.")
+    }
+    return surface(texts.map { warning($0, width: fullWidth - 24) }, spacing: 7)
   }
 
   private func warning(_ value: String, width: CGFloat) -> NSView {
@@ -202,7 +235,7 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 8
-    row.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+    row.widthAnchor.constraint(equalToConstant: fullWidth).isActive = true
     var note = "Approval requires authentication."
     if let deadline = request.deadline {
       let time = DateFormatter.localizedString(from: deadline, dateStyle: .none, timeStyle: .medium)
@@ -215,10 +248,11 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
   // MARK: - building blocks
 
   /// Keeps both ends of text that does not decide what is approved.
-  private static func brief(_ value: String) -> String {
+  private static func brief(_ value: String, limit: Int = 150) -> String {
     let characters = Array(value)
-    guard characters.count > 150 else { return value }
-    return String(characters.prefix(70)) + "…" + String(characters.suffix(70))
+    guard characters.count > limit else { return value }
+    let part = limit / 2 - 5
+    return String(characters.prefix(part)) + "…" + String(characters.suffix(part))
   }
 
   private func text(
@@ -258,7 +292,7 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     content.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
     let box = UI.surface()
     box.contentView = content
-    box.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+    box.widthAnchor.constraint(equalToConstant: fullWidth).isActive = true
     box.heightAnchor.constraint(equalToConstant: content.fittingSize.height).isActive = true
     return box
   }
@@ -266,7 +300,7 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
   private func separator() -> NSView {
     let line = NSBox()
     line.boxType = .separator
-    line.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
+    line.widthAnchor.constraint(equalToConstant: fullWidth).isActive = true
     return line
   }
 
