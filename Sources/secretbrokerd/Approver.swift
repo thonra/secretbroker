@@ -68,6 +68,11 @@ final class Approver {
     return write(data)
   }
 
+  func showNotices(_ notices: [String]) {
+    guard let data = try? WireJSON.encoder.encode(AuditNotice(notices: notices)) else { return }
+    _ = write(data)
+  }
+
   private func write(_ data: Data) -> Bool {
     writeLock.withLock {
       guard alive else { return false }
@@ -95,6 +100,17 @@ final class Approver {
 final class ApproverRegistry {
   private var current: Approver?
   private let lock = NSLock()
+  private var notices: [String] = []
+  /// Keeps notices in order without blocking the audit log on the App socket.
+  private let noticeQueue = DispatchQueue(label: "com.secretbroker.notices")
+
+  /// Sends audit notices now and to every App that connects later.
+  func publish(_ notices: [String]) {
+    noticeQueue.async {
+      self.notices = notices
+      self.active()?.showNotices(notices)
+    }
+  }
 
   func set(_ approver: Approver) {
     lock.withLock {
@@ -102,6 +118,9 @@ final class ApproverRegistry {
       current = approver
     }
     approver.startReading()
+    noticeQueue.async {
+      if !self.notices.isEmpty { approver.showNotices(self.notices) }
+    }
   }
 
   func active() -> Approver? {

@@ -143,6 +143,24 @@ final class ApprovalController {
         title: "Login Session Import Request", approveTitle: "Import",
         authenticationReason: "Import the \(scope) login session",
         fallbackSummary: "Requests the \(scope) login session.", executesCode: false)
+    case "scope-add":
+      return ProvisioningApprovalDescriptor(
+        title: "Expand Credential Scope?", approveTitle: "Add Scope",
+        authenticationReason: "Allow a credential to be used for \(scope)",
+        fallbackSummary: "Requests permission to use a credential for \(scope).",
+        executesCode: false)
+    case "policy-relax":
+      return ProvisioningApprovalDescriptor(
+        title: "Relax Approval Policy?", approveTitle: "Change Policy",
+        authenticationReason: "Relax the approval policy for \(scope)",
+        fallbackSummary: "Requests a less strict approval policy for \(scope).",
+        executesCode: false)
+    case "credential-remove":
+      return ProvisioningApprovalDescriptor(
+        title: "Delete Credential?", approveTitle: "Delete",
+        authenticationReason: "Delete a credential for \(scope)",
+        fallbackSummary: "Requests permission to delete a credential for \(scope).",
+        executesCode: false)
     case "provider-add":
       return ProvisioningApprovalDescriptor(
         title: "Add Command Provider?", approveTitle: "Add Provider",

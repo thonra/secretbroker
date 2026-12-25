@@ -29,6 +29,15 @@ public enum ProviderSessionKind: String, Codable, Sendable {
   case external
 }
 
+/// Daemon → approval app: audit problems the user should see.
+public struct AuditNotice: Codable, Sendable {
+  public var op: String = "audit_notice"
+  /// Every current notice; an empty list clears earlier ones.
+  public var notices: [String]
+
+  public init(notices: [String]) { self.notices = notices }
+}
+
 public struct ProviderLaunchRequest: Codable, Sendable {
   public var op: String = "provider_launch"
   public var acquisitionID: String
@@ -218,6 +227,28 @@ public struct HelloOK: Codable, Sendable {
   }
 }
 
+/// State the client observed that affects an `exec` command but is not part of
+/// its arguments. The daemon displays it and binds it to cached approvals.
+public struct CommandContext: Codable, Sendable, Equatable {
+  public static let maxLines = 24
+  public static let maxLineLength = 400
+
+  public var details: [String]
+  /// Conditions the user should notice, such as a hook that will run.
+  public var warnings: [String]
+  /// Fingerprint of everything inspected, including parts that are not displayed.
+  public var digest: String
+
+  public init(details: [String], warnings: [String], digest: String) {
+    self.details = details
+    self.warnings = warnings
+    self.digest = digest
+  }
+}
+
+/// Marks approval summary lines that the App emphasizes.
+public let approvalWarningPrefix = "WARNING: "
+
 /// One request per connection. `op` selects the handler; other fields are the
 /// union of parameters across ops (only the relevant subset is populated).
 public struct RPCRequest: Codable, Sendable {
@@ -229,6 +260,8 @@ public struct RPCRequest: Codable, Sendable {
   public var clientLabel: String?
   public var format: String?  // state format: playwright|netscape|header
   public var command: [String]?  // exec
+  public var commandContext: CommandContext?  // exec
+  public var commandTarget: CommandTarget?  // exec
   public var inject: String?  // cookiejar|env|header
   public var raw: Bool?  // get --raw
   // management
@@ -302,6 +335,8 @@ public struct RPCResponse: Codable, Sendable {
   public var panic: PanicResult?
 
   public var message: String?  // human-friendly note for management ops
+  /// Problems that did not stop the operation, such as a failed audit write.
+  public var warnings: [String]?
 
   public init(ok: Bool, requestID: String) {
     self.ok = ok

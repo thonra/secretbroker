@@ -32,6 +32,20 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertTrue(ApprovalPanel.Grant.available(for: request(["session"], kind: "import")).isEmpty)
   }
 
+  func testOnlyWarningLinesAreEmphasized() throws {
+    let summary = "Command: git push 'WARNING: x'\nWARNING: Repository hooks: pre-push\nBranch: main"
+    let text = ApprovalPanel.emphasizingWarnings(in: summary)
+    XCTAssertEqual(text.string, summary)
+    func isBold(_ needle: String) throws -> Bool {
+      let index = (summary as NSString).range(of: needle).location
+      let font = try XCTUnwrap(text.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+      return font.fontDescriptor.symbolicTraits.contains(.bold)
+    }
+    XCTAssertFalse(try isBold("Command"))
+    XCTAssertTrue(try isBold("Repository hooks"))
+    XCTAssertFalse(try isBold("Branch"))
+  }
+
   private func request(
     _ allowedGrants: [String], kind: String = "release", windowSeconds: Int = 30
   ) -> ApprovalRequest {

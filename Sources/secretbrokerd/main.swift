@@ -25,6 +25,8 @@ do {
   let policies = try PolicyStore()
   let audit = try AuditLog()
   let registry = ApproverRegistry()
+  audit.onNotices = { registry.publish($0) }
+  registry.publish(audit.notices)
   let acquisitions = AcquisitionManager(registry: registry, audit: audit)
   let externalLoaderManager = ExternalSecretManager(registry: registry, audit: audit)
   let proxyStore = ProxyGrantStore()

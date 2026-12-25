@@ -266,9 +266,24 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     return row
   }
 
+  static func emphasizingWarnings(in summary: String) -> NSAttributedString {
+    let text = NSMutableAttributedString()
+    for (index, line) in summary.components(separatedBy: "\n").enumerated() {
+      let isWarning = line.hasPrefix(approvalWarningPrefix)
+      text.append(
+        NSAttributedString(
+          string: (index == 0 ? "" : "\n") + line,
+          attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: isWarning ? .bold : .regular),
+            .foregroundColor: isWarning ? NSColor.systemOrange : NSColor.labelColor,
+          ]))
+    }
+    return text
+  }
+
   private func operationDetails(_ summary: String, width: CGFloat) -> NSView {
     let operation = UI.label(summary, size: 12)
-    operation.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+    operation.attributedStringValue = Self.emphasizingWarnings(in: summary)
     operation.lineBreakMode = .byCharWrapping
     operation.isSelectable = true
     operation.preferredMaxLayoutWidth = width - 24

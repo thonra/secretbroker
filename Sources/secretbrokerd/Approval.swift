@@ -14,10 +14,15 @@ final class Approval {
 
   enum AppRequirement {
     case none, commandProvider, externalSecret, externalLoader
+    /// A connected App of any version.
+    case app
+    /// A connected App that can present management changes.
+    case management
 
     var capabilities: Set<String> {
       switch self {
-      case .none: return []
+      case .none, .app: return []
+      case .management: return [Contract.managementApprovalCapability]
       case .commandProvider: return [Contract.commandProviderCapability]
       case .externalSecret:
         return [Contract.externalSecretCapability, Contract.externalLoaderLibraryCapability]
@@ -25,10 +30,24 @@ final class Approval {
       }
     }
 
+    /// Debug builds may stand in for the App in isolated tests.
+    var allowsHeadless: Bool {
+      switch self {
+      case .none: return true
+      case .app, .management: return Contract.devApprove
+      case .commandProvider, .externalSecret, .externalLoader: return false
+      }
+    }
+
     var error: SBError {
+      if self == .app || self == .management {
+        return SBError(
+          .policyForbidden,
+          "this change needs approval in the SecretBroker app; open or update the app and retry")
+      }
       let subject: String
       switch self {
-      case .none: subject = "this operation"
+      case .none, .app, .management: subject = "this operation"
       case .commandProvider: subject = "command providers"
       case .externalSecret: subject = "external secrets"
       case .externalLoader: subject = "external loaders"
@@ -181,7 +200,7 @@ final class Approval {
         request.deadline = prompt.deadline
         return approver.ask(request, prompt: prompt)
       }
-      guard requirement == .none else { throw requirement.error }
+      guard requirement.allowsHeadless else { throw requirement.error }
       guard let approved = try Self.authenticate(prompt, reason: reason) else { return nil }
       return ApprovalDecision(id: request.id, approved: approved, grantScope: headlessGrantScope)
     }

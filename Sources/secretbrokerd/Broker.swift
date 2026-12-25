@@ -181,6 +181,8 @@ final class Broker {
     }
   }
 
+  var auditWriteWarning: String? { audit.writeWarning }
+
   private func route(
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
@@ -193,7 +195,7 @@ final class Broker {
     case "panic": return panic(client, rid)
     case "import_chrome": return try importChrome(req, client, rid, context)
     case "request_scope": return try requestScope(req, client, rid, context)
-    case "add": return try addCredential(req, rid)
+    case "add": return try addCredential(req, client, rid)
     case "test_command": return try resumeCommandTest(req, client, rid)
     case "get_external": return try getExternalSecret(req, client, rid, context)
     case "test_external": return try resumeExternalOperation(req, client, rid, purpose: .test)
@@ -203,16 +205,16 @@ final class Broker {
     case "rm_external_loader": return try removeExternalLoader(req, client, rid)
     case "scope_add": return try modifyScopes(req, adding: true, client: client, rid, context)
     case "scope_rm": return try modifyScopes(req, adding: false, client: client, rid, context)
-    case "policy_set": return try policySet(req, rid)
-    case "policy_rm": return try policyRemove(req, rid)
+    case "policy_set": return try policySet(req, client, rid, context)
+    case "policy_rm": return try policyRemove(req, client, rid, context)
     case "policy_list": return policyList(rid)
     case "exec": return try exec(req, client, rid, context)
     case "state": return try state(req, client, rid, context)
     case "grant": return try grantProxy(req, client, rid, context)
     case "get": return try getRaw(req, client, rid, context)
     case "reveal": return try reveal(req, client, rid, context)
-    case "rm": return try removeCredential(req, client, rid)
-    case "release": return try release(req, rid)
+    case "rm": return try removeCredential(req, client, rid, context)
+    case "release": return try release(req, client, rid)
     case "acquisition_cancel": return try acquisitionCancel(req, client, rid)
     default: throw SBError(.invalidArgs, "unknown op '\(req.op)'")
     }
@@ -247,6 +249,8 @@ final class Broker {
       vaultState: "unlocked", credentialCount: vault.count + externalStore.count,
       activeGrants: grants.activeCount,
       activeAcquisitions: acquisitions.activeCount + externalLoaderManager.activeCount)
+    let notices = audit.notices
+    r.status?.auditNotices = notices.isEmpty ? nil : notices
     return r
   }
 
@@ -303,19 +307,22 @@ final class Broker {
         v.ok
         ? "audit chain OK (\(v.count) event(s))"
         : "TAMPER DETECTED at event #\(v.brokenAt ?? -1) (\(v.count) valid before it)"
+      for notice in audit.notices { r.message! += "\nWARNING: \(notice)" }
       return r
     }
     r.audit = audit.read(sinceSeconds: req.since.flatMap(parseDuration))
     return r
   }
 
-  private func policyRemove(_ req: RPCRequest, _ rid: String) throws -> RPCResponse {
+  private func policyRemove(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws -> RPCResponse {
     guard let scope = req.scope else { throw SBError(.invalidArgs, "scope required") }
-    let client = req.policyClient ?? "*"
-    try policies.remove(scope: scope, clientLabel: client)
-    approval.reset()
+    let label = req.policyClient ?? "*"
+    try changePolicy(
+      scope: scope, clientLabel: label, to: nil, mode: "policy-rm", client, rid, context)
     var r = RPCResponse(ok: true, requestID: rid)
-    r.message = "removed policy \(scope) [\(client)]"
+    r.message = "removed policy \(scope) [\(label)]"
     return r
   }
 
@@ -382,18 +389,27 @@ final class Broker {
       try fetchLiveCookies(scope: scope, profile: profile, browser: browser)
     }
     let snapshot = req.snapshot == true
+    let name = try importName(req.name, host: scope.host)
+    let issuedVia = try confirmManagement(
+      client: client, rid: rid, context, scope: scopeStr, subject: scopeStr, mode: "import",
+      credentialName: name, credentialID: nil, kind: "import",
+      summary: importSummary(
+        label: displayLabel(client), scope: scopeStr, source: "\(browser.rawValue):\(profile)",
+        name: name, cookies: cookies, snapshot: snapshot),
+      reason: "Import the \(scopeStr) login session", app: .app,
+      validate: { try requireUnusedName(name) })
 
     let cs: CredentialSet
     if snapshot {
       cs = CredentialSet(
-        id: "cs_" + shortID(), name: try validatedCredentialName(req.name ?? scope.host),
+        id: "cs_" + shortID(), name: name,
         type: .cookieSet, scopes: [scope.raw],
         source: "\(browser.rawValue):\(profile) (snapshot)", sensitive: true,
         createdAt: Date(), cookies: cookies)
     } else {
       // Live: store only the reference; cookies are re-read fresh per request.
       cs = CredentialSet(
-        id: "cs_" + shortID(), name: try validatedCredentialName(req.name ?? scope.host),
+        id: "cs_" + shortID(), name: name,
         type: .cookieSet, scopes: [scope.raw],
         source: "\(browser.rawValue):\(profile) (live)", sensitive: true,
         createdAt: Date(), cookies: [],
@@ -401,8 +417,8 @@ final class Broker {
     }
     try vault.add(cs)
     audit.append(
-      client: client, scope: scopeStr, mode: "import", decision: "n/a",
-      issuedVia: nil, grantID: nil, credentialSetID: cs.id,
+      client: client, scope: scopeStr, mode: "import", decision: "approved",
+      issuedVia: issuedVia, grantID: nil, credentialSetID: cs.id,
       rawExposure: false, result: "OK", requestID: rid)
     var r = RPCResponse(ok: true, requestID: rid)
     r.credentials = [CredentialMeta(from: cs)]
@@ -435,36 +451,18 @@ final class Broker {
         "no cookies for '\(scopeStr)' in \(browser.rawValue):\(profile) — log in there first")
     }
     let names = cookies.map { $0.name }
-    let label = displayLabel(client)
-    let shownNames = names.prefix(8).map { sanitizedDisplay($0) }
-    let shown =
-      shownNames.joined(separator: ", ") + (names.count > 8 ? " …(+\(names.count - 8))" : "")
-    let summary =
-      "Self-reported label “\(label)” requests the \(scopeStr) login session "
-      + "from \(browser.rawValue):\(profile).\n"
-      + "SecretBroker will import \(cookies.count) cookie(s): \(shown)"
-
-    let d = try approval.decideProvisioning(
-      context, scopeDisplay: scopeStr, label: label,
-      identityDisplay: verifiedIdentityDisplay(client),
-      mode: "import", credentialName: scopeStr, kind: "import", summary: summary,
-      reason: "Import the \(scopeStr) login session")
-    guard d.outcome == "approved" else {
-      let timedOut = d.outcome == "timeout"
-      audit.append(
-        client: client, scope: scopeStr, mode: "import",
-        decision: timedOut ? "timeout" : "denied", issuedVia: "import",
-        grantID: nil, credentialSetID: nil, rawExposure: false,
-        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid)
-      throw SBError(
-        timedOut ? .approvalTimeout : .approvalDenied,
-        timedOut
-          ? "import approval timed out for '\(scopeStr)'"
-          : "import denied for '\(scopeStr)'")
-    }
+    let name = try importName(req.name, host: scope.host)
+    let issuedVia = try confirmManagement(
+      client: client, rid: rid, context, scope: scopeStr, subject: scopeStr, mode: "import",
+      credentialName: name, credentialID: nil, kind: "import",
+      summary: importSummary(
+        label: displayLabel(client), scope: scopeStr, source: "\(browser.rawValue):\(profile)",
+        name: name, cookies: cookies, snapshot: false),
+      reason: "Import the \(scopeStr) login session", app: .app, alwaysAsk: true,
+      validate: { try requireUnusedName(name) })
 
     let cs = CredentialSet(
-      id: "cs_" + shortID(), name: try validatedCredentialName(req.name ?? scope.host),
+      id: "cs_" + shortID(), name: name,
       type: .cookieSet, scopes: [scope.raw],
       source: "\(browser.rawValue):\(profile) (live)", sensitive: true,
       createdAt: Date(), cookies: [],
@@ -472,7 +470,7 @@ final class Broker {
     try vault.add(cs)
     audit.append(
       client: client, scope: scopeStr, mode: "import", decision: "approved",
-      issuedVia: "import", grantID: nil, credentialSetID: cs.id,
+      issuedVia: issuedVia, grantID: nil, credentialSetID: cs.id,
       rawExposure: false, result: "OK", requestID: rid)
     var r = RPCResponse(ok: true, requestID: rid)
     r.credentials = [CredentialMeta(from: cs)]
@@ -482,11 +480,14 @@ final class Broker {
     return r
   }
 
-  private func addCredential(_ req: RPCRequest, _ rid: String) throws -> RPCResponse {
+  private func addCredential(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
+  ) throws -> RPCResponse {
     guard let name = req.name, let value = req.value else {
       throw SBError(.invalidArgs, "name and value required")
     }
     let validatedName = try validatedCredentialName(name)
+    try requireUnusedName(validatedName)
     let type = try secretCredentialType(req.type)
     let scopes = try validatedScopes(req.scopes ?? req.scope.map { [$0] } ?? [])
     let envNames = try validatedEnvironmentNames(req.envNames ?? [])
@@ -499,6 +500,9 @@ final class Broker {
       injectEnv: envNames.isEmpty ? nil : envNames,
       injectHeader: header)
     try vault.add(cs)
+    auditManagement(
+      client: client, rid: rid, subject: credentialSubject(validatedName, scopes), mode: "add",
+      credentialID: cs.id, issuedVia: nil)
     var r = RPCResponse(ok: true, requestID: rid)
     r.credentials = [CredentialMeta(from: cs)]
     r.message =
@@ -574,12 +578,14 @@ final class Broker {
       "Add command provider “\(sanitizedDisplay(credential.name))” for "
       + credential.scopes.map(sanitizedDisplay).joined(separator: ", ") + ".\n"
       + recipe.summary
+    try requireUnusedName(credential.name)
     let decision = try approval.decideProvisioning(
       context, scopeDisplay: firstScope, label: displayLabel(client),
       identityDisplay: verifiedIdentityDisplay(client),
       mode: "provider-add", credentialName: credential.name, kind: "provider-add",
-      summary: summary, reason: "Add the \(credential.name) command provider", app: .commandProvider
-    )
+      summary: summary, reason: "Add the \(credential.name) command provider",
+      app: .commandProvider,
+      validate: { try requireUnusedName(credential.name) })
     guard decision.outcome == "approved" else {
       let timedOut = decision.outcome == "timeout"
       audit.append(
@@ -934,6 +940,7 @@ final class Broker {
       guard current.revision == expectedRevision else {
         throw SBError(.policyForbidden, "external secret changed; reload it before saving")
       }
+      if current.name != record.name { try requireUnusedName(record.name, except: record.id) }
       try requireLoaderBinding(record)
     }
     try validateUpdate()
@@ -1008,7 +1015,10 @@ final class Broker {
       identityDisplay: verifiedIdentityDisplay(client),
       mode: "external-add", credentialName: record.name, kind: "external-add",
       summary: summary, reason: "Connect the \(record.name) external secret", app: .externalSecret,
-      validate: { try requireLoaderBinding(record) })
+      validate: {
+        try requireUnusedName(record.name)
+        try requireLoaderBinding(record)
+      })
     try requireManagementApproval(
       decision, client: client, scope: prepared.firstScope, mode: "external-add",
       credentialID: record.id, rid: rid)
@@ -1177,7 +1187,7 @@ final class Broker {
 
   private func requireManagementApproval(
     _ decision: Approval.Decision, client: ClientIdentity, scope: String,
-    mode: String, credentialID: String, rid: String
+    mode: String, credentialID: String?, rid: String
   ) throws {
     guard decision.outcome == "approved" else {
       let timedOut = decision.outcome == "timeout"
@@ -1191,6 +1201,107 @@ final class Broker {
         timedOut ? .approvalTimeout : .approvalDenied,
         timedOut ? "approval timed out" : "approval denied")
     }
+  }
+
+  /// Approves a change that widens access or cannot be undone. A change made in
+  /// the App itself was already confirmed there; the App is recognized by its
+  /// verified code identity, never by a field in the request.
+  private func confirmManagement(
+    client: ClientIdentity, rid: String, _ context: BrokerState.Request,
+    scope: String, subject: String, mode: String,
+    credentialName: String, credentialID: String?, kind: String,
+    summary: String, reason: String, app: Approval.AppRequirement = .management,
+    alwaysAsk: Bool = false, validate: () throws -> Void
+  ) throws -> String {
+    if !alwaysAsk, client.trusted == true, client.role == .app { return "app" }
+    let decision: Approval.Decision
+    do {
+      decision = try approval.decideProvisioning(
+        context, scopeDisplay: scope, label: displayLabel(client),
+        identityDisplay: verifiedIdentityDisplay(client), mode: mode,
+        credentialName: credentialName, kind: kind, summary: summary, reason: reason,
+        app: app, validate: validate)
+    } catch {
+      audit.append(
+        client: client, scope: subject, mode: mode, decision: "denied", issuedVia: kind,
+        grantID: nil, credentialSetID: credentialID, rawExposure: false,
+        result: ((error as? SBError)?.code ?? .internal).rawValue, requestID: rid)
+      throw error
+    }
+    try requireManagementApproval(
+      decision, client: client, scope: subject, mode: mode, credentialID: credentialID, rid: rid)
+    return decision.issuedVia
+  }
+
+  /// `issuedVia` is nil for changes that need no approval.
+  private func auditManagement(
+    client: ClientIdentity, rid: String, subject: String, mode: String,
+    credentialID: String?, issuedVia: String?, result: String = "OK"
+  ) {
+    audit.append(
+      client: client, scope: subject, mode: mode,
+      decision: issuedVia == nil ? "n/a" : "approved", issuedVia: issuedVia, grantID: nil,
+      credentialSetID: credentialID, rawExposure: false, result: result, requestID: rid)
+  }
+
+  private func credentialSubject(_ name: String, _ scopes: [String]) -> String {
+    "credential “\(sanitizedDisplay(name))” ("
+      + (scopes.isEmpty ? "no scopes" : scopes.map(sanitizedDisplay).joined(separator: ", ")) + ")"
+  }
+
+  /// Approvals and `--account` identify a credential by name, so a new one must
+  /// not look like an existing one. Existing duplicates keep working.
+  private func requireUnusedName(_ name: String, except id: String? = nil) throws {
+    guard !isNameUsed(name, except: id) else {
+      throw SBError(
+        .invalidArgs,
+        "a credential named '\(sanitizedDisplay(name))' already exists; choose another name")
+    }
+  }
+
+  private func isNameUsed(_ name: String, except id: String? = nil) -> Bool {
+    let key = Self.nameKey(name)
+    return vault.all.contains { $0.id != id && Self.nameKey($0.name) == key }
+      || externalStore.all.contains { $0.id != id && Self.nameKey($0.name) == key }
+  }
+
+  private static func nameKey(_ name: String) -> String {
+    String(
+      String.UnicodeScalarView(
+        name.precomposedStringWithCompatibilityMapping.unicodeScalars.filter {
+          $0.properties.generalCategory != .format
+        })
+    ).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  /// An explicit name must be unused. The default host name gets a number,
+  /// because callers such as MCP cannot choose one; the prompt shows it.
+  private func importName(_ requested: String?, host: String) throws -> String {
+    if let requested {
+      let name = try validatedCredentialName(requested)
+      try requireUnusedName(name)
+      return name
+    }
+    var name = host
+    var number = 2
+    while isNameUsed(name) {
+      name = "\(host) \(number)"
+      number += 1
+    }
+    return try validatedCredentialName(name)
+  }
+
+  private func importSummary(
+    label: String, scope: String, source: String, name: String, cookies: [Cookie], snapshot: Bool
+  ) -> String {
+    let names = cookies.prefix(8).map { sanitizedDisplay($0.name) }.joined(separator: ", ")
+    return "Self-reported label “\(label)” requests the \(scope) login session from "
+      + "\(sanitizedDisplay(source)), saved as “\(sanitizedDisplay(name))”.\n"
+      + (snapshot
+        ? "SecretBroker will store a copy of \(cookies.count) cookie(s)"
+        : "SecretBroker will import \(cookies.count) cookie(s)")
+      + (cookies.isEmpty ? "" : ": \(names)")
+      + (cookies.count > 8 ? " …(+\(cookies.count - 8))" : "")
   }
 
   private func modifyScopes(
@@ -1207,39 +1318,41 @@ final class Broker {
     }
     let revision = storedRevisions[id]
     let newTargets = targets.filter { !existing.scopes.contains($0) }
-    if adding, !newTargets.isEmpty, existing.commandSource != nil {
-      guard
-        case .command(let recipe) = try resolver.prepare(
-          credential: existing, scope: Scope(newTargets[0]))
-      else {
-        throw SBError(
-          .policyForbidden,
-          "command-provider scope changes require an updated SecretBroker app")
+    let provider = existing.commandSource != nil
+    let mode = (provider ? "provider-" : "") + (adding ? "scope-add" : "scope-rm")
+    let subject =
+      credentialSubject(existing.name, existing.scopes)
+      + (adding ? " add " : " remove ") + targets.joined(separator: ", ")
+    var issuedVia: String?
+    if adding, !newTargets.isEmpty {
+      let added = newTargets.map(sanitizedDisplay).joined(separator: ", ")
+      let summary: String
+      if provider {
+        guard
+          case .command(let recipe) = try resolver.prepare(
+            credential: existing, scope: Scope(newTargets[0]))
+        else {
+          throw SBError(
+            .policyForbidden,
+            "command-provider scope changes require an updated SecretBroker app")
+        }
+        summary =
+          "Expand command provider “\(sanitizedDisplay(existing.name))” to: \(added).\n"
+          + recipe.summary
+      } else {
+        summary =
+          "Allow credential “\(sanitizedDisplay(existing.name))” to be used for: \(added).\n"
+          + "Current scopes: "
+          + (existing.scopes.isEmpty
+            ? "none" : existing.scopes.map(sanitizedDisplay).joined(separator: ", "))
       }
-      let summary =
-        "Expand command provider “\(sanitizedDisplay(existing.name))” to: "
-        + newTargets.map(sanitizedDisplay).joined(separator: ", ") + ".\n"
-        + recipe.summary
-      let decision = try approval.decideProvisioning(
-        context, scopeDisplay: newTargets[0], label: displayLabel(client),
-        identityDisplay: verifiedIdentityDisplay(client),
-        mode: "provider-scope-add", credentialName: existing.name,
-        kind: "provider-add", summary: summary,
-        reason: "Expand the \(existing.name) command-provider scopes", app: .commandProvider,
+      issuedVia = try confirmManagement(
+        client: client, rid: rid, context, scope: newTargets[0], subject: subject, mode: mode,
+        credentialName: existing.name, credentialID: id,
+        kind: provider ? "provider-add" : "scope-add", summary: summary,
+        reason: "Expand the \(sanitizedDisplay(existing.name)) credential scopes",
+        app: provider ? .commandProvider : .management, alwaysAsk: provider,
         validate: { try requireStoredRevision(id: id, revision: revision) })
-      guard decision.outcome == "approved" else {
-        let timedOut = decision.outcome == "timeout"
-        audit.append(
-          client: client, scope: newTargets.joined(separator: ","),
-          mode: "provider-scope-add", decision: timedOut ? "timeout" : "denied",
-          issuedVia: "provider-add", grantID: nil, credentialSetID: id,
-          rawExposure: false,
-          result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid)
-        throw SBError(
-          timedOut ? .approvalTimeout : .approvalDenied,
-          timedOut
-            ? "provider scope approval timed out" : "provider scope approval denied")
-      }
     }
     let found = try vault.update(id: id) { cs in
       if adding {
@@ -1258,21 +1371,63 @@ final class Broker {
         revokeCredentialGrants(id)
       }
     }
-    if existing.commandSource != nil {
-      audit.append(
-        client: client, scope: targets.joined(separator: ","),
-        mode: adding ? "provider-scope-add" : "provider-scope-rm",
-        decision: "approved", issuedVia: adding && !newTargets.isEmpty ? "provider-add" : nil,
-        grantID: nil, credentialSetID: id, rawExposure: false,
-        result: "OK", requestID: rid)
-    }
+    auditManagement(
+      client: client, rid: rid, subject: subject, mode: mode, credentialID: id,
+      issuedVia: issuedVia)
     var r = RPCResponse(ok: true, requestID: rid)
     if let cred { r.credentials = [CredentialMeta(from: cred)] }
     r.message = "scopes: " + ((cred?.scopes ?? []).joined(separator: ", "))
     return r
   }
 
-  private func policySet(_ req: RPCRequest, _ rid: String) throws -> RPCResponse {
+  /// Sets (`policy`) or removes (nil) one rule. Any lookup that becomes looser
+  /// needs approval, including one that falls back to a broader rule.
+  private func changePolicy(
+    scope: String, clientLabel: String, to policy: Policy?, mode: String,
+    _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws {
+    let current = policies.all()
+    var updated = current
+    updated.removeAll { $0.scope == scope && $0.clientLabel == clientLabel }
+    if let policy { updated.append(policy) }
+    let key = "\(sanitizedDisplay(scope)) [\(sanitizedDisplay(clientLabel))]"
+    let before = PolicyRules.resolve(current, scope: scope, clientLabel: clientLabel)
+    let after = PolicyRules.resolve(updated, scope: scope, clientLabel: clientLabel)
+    let subject = "\(key): \(before.modeDescription) to \(after.modeDescription)"
+
+    let loosened = PolicyRules.loosened(from: current, to: updated)
+    var issuedVia: String?
+    if !loosened.isEmpty {
+      let shown = loosened.prefix(8).map { change in
+        "\(change.scope == "*" ? "Any other host" : sanitizedDisplay(change.scope)), "
+          + "\(change.clientLabel == "*" ? "any other client" : sanitizedDisplay(change.clientLabel))"
+          + ": \(change.before.modeDescription) to \(change.after.modeDescription)"
+      }
+      issuedVia = try confirmManagement(
+        client: client, rid: rid, context, scope: scope, subject: subject, mode: mode,
+        credentialName: "Approval policy", credentialID: nil, kind: "policy-relax",
+        summary: "\(policy == nil ? "Remove" : "Set") the approval policy for "
+          + "\(scope == "*" ? "all hosts" : sanitizedDisplay(scope)) and "
+          + "\(clientLabel == "*" ? "all clients" : sanitizedDisplay(clientLabel)). "
+          + "SecretBroker will ask less often:\n" + shown.joined(separator: "\n")
+          + (loosened.count > 8 ? "\nand \(loosened.count - 8) more" : ""),
+        reason: "Relax the approval policy for \(sanitizedDisplay(scope))",
+        validate: {
+          guard self.policies.all() == current else {
+            throw SBError(.approvalDenied, "policies changed during approval")
+          }
+        })
+    }
+    try policies.replace(current, with: updated)
+    approval.reset()
+    auditManagement(
+      client: client, rid: rid, subject: subject, mode: mode, credentialID: nil,
+      issuedVia: issuedVia)
+  }
+
+  private func policySet(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws -> RPCResponse {
     guard let scopeValue = req.scope else { throw SBError(.invalidArgs, "scope required") }
     let scope = scopeValue == "*" ? "*" : try Scope(scopeValue).host
     guard let mode = PolicyMode(rawValue: req.policyMode ?? "each-time") else {
@@ -1293,8 +1448,9 @@ final class Broker {
     let pol = Policy(
       scope: scope, clientLabel: req.policyClient ?? "*", mode: mode,
       window: window)
-    try policies.upsert(pol)
-    approval.reset()
+    try changePolicy(
+      scope: scope, clientLabel: pol.clientLabel, to: pol, mode: "policy-set",
+      client, rid, context)
     var r = RPCResponse(ok: true, requestID: rid)
     r.message = "policy set: \(scope) [\(pol.clientLabel)] = \(mode.rawValue)"
     return r
@@ -1349,6 +1505,8 @@ final class Broker {
     let mode: GrantMode
     let account: String?
     let command: [String]?
+    let commandContext: CommandContext?
+    let commandTarget: CommandTarget?
     let envNames: [String]
     let format: String?
     let ttl: Int
@@ -1361,6 +1519,8 @@ final class Broker {
       self.mode = mode
       self.account = request.account
       self.command = mode == .exec ? request.command : nil
+      self.commandContext = mode == .exec ? request.commandContext : nil
+      self.commandTarget = mode == .exec ? request.commandTarget : nil
       self.envNames = envNames
       self.format = mode == .state ? (request.format ?? "playwright") : nil
       if let value = request.ttl {
@@ -1447,6 +1607,9 @@ final class Broker {
       forceOnce: Bool = false, app: Approval.AppRequirement = .none,
       detail: String = ""
     ) throws -> Approval.Decision {
+      // Without a known program and directory, a later request that looks the
+      // same could run something else.
+      let forceOnce = forceOnce || (mode == .exec && options.commandTarget == nil)
       let decision = try approval.decide(
         context, scopeDisplay: scope.raw, label: label, identityKey: identityKey,
         identityDisplay: identityDisplay, mode: forceOnce ? .eachTime : policy.mode,
@@ -1641,11 +1804,32 @@ final class Broker {
       guard command.utf8.count <= 1_024 else {
         throw SBError(.invalidArgs, "command display exceeds 1024 bytes")
       }
-      let environment = options.envNames
-      if environment.isEmpty {
-        return "Command: \(command)"
+      // Older CLIs report only "git" for every `secretbroker git` operation.
+      guard arguments != ["git"] else {
+        throw SBError(
+          .invalidArgs, "the request does not list its Git arguments; update the SecretBroker CLI")
       }
-      return "Command: \(command)\nEnvironment names: \(environment.joined(separator: ", "))"
+      var lines = ["Command: \(command)"]
+      if let target = options.commandTarget {
+        lines += try targetSummary(target)
+      } else {
+        lines.append(
+          approvalWarningPrefix
+            + "This client did not report the working directory or program. Update SecretBroker.")
+      }
+      if !options.envNames.isEmpty {
+        lines.append("Environment names: \(options.envNames.joined(separator: ", "))")
+      }
+      if let context = options.commandContext {
+        let reported = context.details + context.warnings
+        guard reported.count <= CommandContext.maxLines * 2,
+          reported.allSatisfy({ $0.count <= CommandContext.maxLineLength }),
+          context.digest.utf8.count <= 128
+        else { throw SBError(.invalidArgs, "command context is too large") }
+        lines += context.warnings.map { approvalWarningPrefix + sanitizedDisplay($0) }
+        lines += context.details.map(sanitizedDisplay)
+      }
+      return lines.joined(separator: "\n")
     case .state:
       guard let format = options.format, ["playwright", "netscape", "header"].contains(format)
       else {
@@ -1657,6 +1841,23 @@ final class Broker {
     case .raw:
       return "Reveal the plaintext credential."
     }
+  }
+
+  private func targetSummary(_ target: CommandTarget) throws -> [String] {
+    let paths = [target.workingDirectory] + target.files.flatMap { [$0.path, $0.resolvedPath] }
+    guard (1...CommandTarget.maxFiles).contains(target.files.count),
+      paths.allSatisfy({
+        $0.hasPrefix("/") && $0.utf8.count <= CommandTarget.maxPathBytes && !$0.contains("\0")
+      }),
+      target.files.allSatisfy({ $0.role.utf8.count <= 32 && $0.digest.utf8.count <= 256 }),
+      target.environmentDigest.utf8.count <= 128
+    else { throw SBError(.invalidArgs, "invalid command target") }
+    return ["Directory: \(sanitizedDisplay(target.workingDirectory))"]
+      + target.files.map { file in
+        "\(sanitizedDisplay(file.role)): \(sanitizedDisplay(file.path))"
+          + (file.path == file.resolvedPath
+            ? "" : " (resolves to \(sanitizedDisplay(file.resolvedPath)))")
+      }
   }
 
   private func shellQuoted(_ value: String) -> String {
@@ -1950,11 +2151,31 @@ final class Broker {
     return r
   }
 
-  private func removeCredential(_ req: RPCRequest, _ client: ClientIdentity, _ rid: String) throws
-    -> RPCResponse
-  {
+  private func removeCredential(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
+  ) throws -> RPCResponse {
     guard let id = req.credentialSetID else {
       throw SBError(.invalidArgs, "credential id required")
+    }
+    let stored = vault.all.first { $0.id == id }
+    let external = externalStore.record(id: id)
+    var issuedVia: String?
+    var subject = "-"
+    if let name = stored?.name ?? external?.name, let scopes = stored?.scopes ?? external?.scopes {
+      subject = credentialSubject(name, scopes)
+      let revision = storedRevisions[id]
+      issuedVia = try confirmManagement(
+        client: client, rid: rid, context, scope: scopes.first ?? "-", subject: subject,
+        mode: "rm", credentialName: name, credentialID: id, kind: "credential-remove",
+        summary: "Permanently delete \(subject). This cannot be undone.",
+        reason: "Delete the \(sanitizedDisplay(name)) credential",
+        validate: {
+          if stored != nil {
+            try requireStoredRevision(id: id, revision: revision)
+          } else if externalStore.record(id: id)?.revision != external?.revision {
+            throw SBError(.approvalDenied, "credential changed during approval")
+          }
+        })
     }
     let removedLocal = try vault.remove(id: id)
     let removedExternal = try externalStore.remove(id: id)
@@ -1966,21 +2187,26 @@ final class Broker {
       externalLoaderManager.clear(id: id, message: "external secret was removed")
       revokeCredentialGrants(id)
     }
-    audit.append(
-      client: client, scope: "-", mode: "rm", decision: removed ? "approved" : "n/a",
-      issuedVia: nil, grantID: nil, credentialSetID: id,
-      rawExposure: false, result: removed ? "OK" : "SCOPE_NOT_FOUND", requestID: rid)
+    auditManagement(
+      client: client, rid: rid, subject: subject, mode: "rm", credentialID: id,
+      issuedVia: issuedVia, result: removed ? "OK" : "SCOPE_NOT_FOUND")
     var r = RPCResponse(ok: true, requestID: rid)
     r.message = removed ? "removed \(id)" : "no such credential: \(id)"
     return r
   }
 
-  private func release(_ req: RPCRequest, _ rid: String) throws -> RPCResponse {
+  private func release(
+    _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
+  ) throws -> RPCResponse {
     guard let gid = req.grantID else { throw SBError(.invalidArgs, "grant_id required") }
     guard MaterialWriter.isValidGrantID(gid) else {
       throw SBError(.invalidArgs, "invalid grant_id")
     }
-    discardGrant(gid)
+    let grant = discardGrant(gid)
+    audit.append(
+      client: client, scope: grant?.scope ?? "-", mode: "release", decision: "n/a",
+      issuedVia: nil, grantID: gid, credentialSetID: grant?.credentialSetID,
+      rawExposure: false, result: "OK", requestID: rid)
     var r = RPCResponse(ok: true, requestID: rid)
     r.message = "released \(gid)"
     return r
@@ -1990,9 +2216,11 @@ final class Broker {
     discardGrantMaterials(grants.revoke(credentialSetID: credentialID))
   }
 
-  private func discardGrant(_ id: String) {
-    grants.revoke(id: id)
+  @discardableResult
+  private func discardGrant(_ id: String) -> Grant? {
+    let grant = grants.revoke(id: id)
     discardGrantMaterials([id])
+    return grant
   }
 
   private func discardGrantMaterials(_ ids: [String]) {

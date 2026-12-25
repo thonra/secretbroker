@@ -7,6 +7,8 @@ cd "$(dirname "$0")"
 export SECRETBROKER_HOME="/tmp/sbpx-$$" SECRETBROKER_SOCK="/tmp/sbpx-$$.sock"
 export SECRETBROKER_DEV_FILEKEY=1 SECRETBROKER_DEV_APPROVE=1
 export SECRETBROKER_DEV_ALLOW_UNSIGNED=1
+export SECRETBROKER_DEV_COOKIE_DIR="$SECRETBROKER_HOME/browsers"
+export SECRETBROKER_DEV_SAFE_STORAGE="testpass"
 BIN="${BIN:-.build/debug}"
 HELP=$("$BIN/secretbroker" --help)
 grep -Eq '^[[:space:]]+release --grant <id>[[:space:]]+revoke one grant' <<<"$HELP"
@@ -113,5 +115,42 @@ C3=$(curl -s -o /dev/null -w '%{http_code}' -H "X-SecretBroker-Token: $TOK" "$EP
 RELEASE_JSON=$("$BIN/secretbroker" release --grant "$GID" --json)
 [ "$(J message <<<"$RELEASE_JSON")" = "released $GID" ]
 echo "PASS: human-readable and JSON grant IDs support targeted release"
+
+echo; echo "### TEST 8: origin cookies never carry over between requests or grants ###"
+proxy_get() { curl -s -H "X-SecretBroker-Token: $2" "$1$3"; }
+printf 'SECOND-ACCOUNT\n' | "$BIN/secretbroker" add --name second --scope "127.0.0.1:$OP" >/dev/null
+GA=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP" --account tok --max-uses 5 --json)
+EPA=$(J proxyEndpoint <<<"$GA"); TOKA=$(J proxyToken <<<"$GA")
+SET_HEADERS=$(curl -s -D - -o /dev/null -H "X-SecretBroker-Token: $TOKA" "$EPA/set-cookie")
+grep -qi '^set-cookie: origin_session=from-origin' <<<"$SET_HEADERS"
+no_cookie() {
+    grep -q "Bearer $2" <<<"$1"
+    if grep -qi '"cookie"' <<<"$1"; then echo "!! unexpected Cookie header: $1"; exit 1; fi
+}
+no_cookie "$(proxy_get "$EPA" "$TOKA" /echo)" PROXY-SECRET-42
+GB=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP" --account second --max-uses 5 --json)
+EPB=$(J proxyEndpoint <<<"$GB"); TOKB=$(J proxyToken <<<"$GB")
+no_cookie "$(proxy_get "$EPB" "$TOKB" /echo)" SECOND-ACCOUNT
+"$BIN/secretbroker" release --grant "${EPA##*/}" >/dev/null
+no_cookie "$(proxy_get "$EPB" "$TOKB" /echo)" SECOND-ACCOUNT
+"$BIN/secretbroker" panic >/dev/null
+GC=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP" --account second --max-uses 5 --json)
+EPC=$(J proxyEndpoint <<<"$GC"); TOKC=$(J proxyToken <<<"$GC")
+no_cookie "$(proxy_get "$EPC" "$TOKC" /echo)" SECOND-ACCOUNT
+echo "PASS: responses keep Set-Cookie, but the proxy neither stores nor replays it"
+
+echo; echo "### TEST 9: Cookie credentials are still injected, and only their own cookies ###"
+KEY=$(python3 -c "import hashlib;print(hashlib.pbkdf2_hmac('sha1',b'testpass',b'saltysalt',1003,16).hex())")
+DB="$SECRETBROKER_DEV_COOKIE_DIR/chrome/Default/Cookies"; mkdir -p "$(dirname "$DB")"
+VALUE=$(printf 'mine' | openssl enc -aes-128-cbc -K "$KEY" -iv "$(printf '20%.0s' {1..16})" | xxd -p | tr -d '\n')
+sqlite3 "$DB" "CREATE TABLE cookies(host_key TEXT,name TEXT,encrypted_value BLOB,path TEXT,expires_utc INTEGER,is_secure INTEGER,is_httponly INTEGER,samesite INTEGER);
+INSERT INTO cookies VALUES('127.0.0.1:$OP','login',X'763130$VALUE','/',0,0,1,0);"
+"$BIN/secretbroker" import --scope "127.0.0.1:$OP" --name browser --snapshot >/dev/null
+GD=$("$BIN/secretbroker" grant --scope "127.0.0.1:$OP" --account browser --max-uses 5 --json)
+EPD=$(J proxyEndpoint <<<"$GD"); TOKD=$(J proxyToken <<<"$GD")
+proxy_get "$EPD" "$TOKD" /set-cookie >/dev/null
+SEEN=$(proxy_get "$EPD" "$TOKD" /echo | python3 -c 'import json,sys; print(json.load(sys.stdin)["headers"].get("Cookie", ""))')
+[ "$SEEN" = "login=mine" ] || { echo "!! origin saw Cookie: $SEEN"; exit 1; }
+echo "PASS"
 
 echo; echo "DONE"

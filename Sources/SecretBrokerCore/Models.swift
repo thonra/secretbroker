@@ -812,6 +812,8 @@ public struct StatusInfo: Codable, Sendable {
   public var credentialCount: Int
   public var activeGrants: Int
   public var activeAcquisitions: Int?
+  /// Interrupted audit chains and lost records. Absent when there are none.
+  public var auditNotices: [String]?
   public init(
     server: String, contract: String, vaultState: String,
     credentialCount: Int, activeGrants: Int, activeAcquisitions: Int? = nil

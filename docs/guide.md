@@ -267,7 +267,8 @@ was withdrawn or expired, submit a new request.
 
 ### Browser cookies
 
-Run `secretbroker import` in Terminal. Set `--scope` to the host you need
+Run `secretbroker import` in Terminal and approve the request in the menu-bar
+app, which must be running. Set `--scope` to the host you need
 (`github.com` for that host or `.github.com` to include subdomains). Use the
 browser and profile where you signed in. The defaults are Chrome and the
 `Default` profile.
@@ -520,9 +521,9 @@ secretbroker scope add <credential-id> api.second.example
 secretbroker scope rm <credential-id> api.old.example
 ```
 
-Adding a scope to a command provider displays the full bound recipe and requires
-fresh one-time approval. Removing a scope narrows access and does not rerun the
-provider.
+Adding a scope requires approval in the menu-bar app. For a command provider,
+the approval displays the full bound recipe. Removing a scope narrows access
+and does not ask or rerun the provider.
 
 ## Use credentials
 
@@ -549,6 +550,19 @@ Cookie credential. Curl does not read `SECRETBROKER_TOKEN`, and `exec` does not
 construct an `Authorization` header. For a Secret-backed HTTP request, use
 `grant`, or run a trusted script that reads the injected environment variable
 and constructs the request.
+
+The approval panel shows the working directory and the absolute path of the
+program that will run. When it can identify them, it also shows a script's
+interpreter, the script passed to an interpreter such as `python3`, or the
+program started by `env`. A reusable approval applies only while the command,
+directory, `PATH`, and the content of those files stay the same. SecretBroker
+checks them again after approval and does not start the command if anything
+changed.
+
+SecretBroker does not track libraries, modules, configuration, data files, or
+other programs that the command loads or starts, and it does not check
+environment variables other than `PATH` and `DEVELOPER_DIR`. A small interval
+remains between the final check and the moment macOS opens the program.
 
 The child runs with your macOS user's permissions. The default five-minute
 grant TTL controls cleanup of broker-owned files, with a periodic sweep after
@@ -606,6 +620,10 @@ agent's HTTP tool as data that can enter the model context. Redirects return to
 the caller for handling. The proxy handles HTTP requests. WebSockets are
 unsupported.
 
+The proxy sends only the cookies stored in the selected credential. It returns
+an upstream `Set-Cookie` header to the caller but does not remember it for later
+requests.
+
 The defaults are five minutes and one request per grant. The proxy consumes
 one use when it admits a request, before it contacts the upstream. The limit
 counts requests even if the upstream fails. One request can perform any
@@ -628,12 +646,24 @@ secretbroker git --scope github.com -- \
   clone https://github.com/owner/repository.git
 ```
 
-Use a Secret containing a token the Git server accepts. The CLI requests
-`exec` approval for the generic command `git`, sets the token in Git's
-environment, and uses a temporary `GIT_ASKPASS` program. The approval panel
-shows `git`; check the remote URL and arguments in the invoking command before
-approving. The scope selects the credential. Git itself handles the remote
-connection.
+Use a Secret containing a token the Git server accepts. The approval panel
+shows the complete Git command, the working directory, the Git program, the
+current branch, and the repository's remotes. A reusable approval applies only to the same arguments and the same
+repository settings, remotes, branch, and hooks.
+
+Git receives the token only for servers inside the approved scope. If a remote,
+redirect, or submodule points to another host, Git gets no password for it.
+Remotes must use HTTPS on the default port.
+
+The command accepts `clone`, `fetch`, `pull`, `push`, `ls-remote`,
+`remote update|show|prune|set-head`, `submodule update`, and
+`lfs fetch|pull|push`. Run local commands such as `git status` without
+SecretBroker. Options that load settings or run other programs, such as `-c` and
+`--exec-path`, are refused.
+
+Repository hooks and configured filters still run, and they can read the token.
+The panel lists them on lines that start with **WARNING**. Check those lines
+before approving, and choose **Deny** if you do not recognize an entry.
 
 ### Select an account
 
@@ -664,6 +694,14 @@ in its environment, and the request requires a trusted signed caller and fresh
 daemon-side authentication. The audit log records plaintext exposure. Keep the
 setting disabled for routine use. See the [raw CLI contract](interface-contract.md#raw)
 for supported credential sources.
+
+Deleting a credential, adding a scope, importing a login session, or relaxing
+a policy from the CLI asks for approval in the menu-bar app. The command fails
+if the app is not running. Changes you make in the app's own windows do not ask
+twice. Removing a scope, tightening a policy, and revoking grants never ask.
+
+Each credential needs its own name. SecretBroker rejects a new credential whose
+name matches an existing one, even if only the case differs.
 
 ## Configure policies
 
@@ -697,6 +735,20 @@ secretbroker audit --since 1h
 secretbroker audit --verify
 secretbroker panic
 ```
+
+If the audit log is damaged when the app starts, SecretBroker keeps it under a
+new name in `~/Library/Application Support/SecretBroker` and starts a new log.
+The menu-bar icon changes to a warning triangle, and the menu shows **Audit Log
+Needs Attention**. The record chain is interrupted at that point. A power loss
+or full disk can leave an incomplete last record, but so can an edit, so review
+the kept file. Move it elsewhere to dismiss the notice after the next restart.
+
+If a record cannot be written, for example because the disk is full, the
+operation still completes. The app, the CLI, and MCP results show a warning.
+Free up space or fix the file's permissions to resume recording.
+
+The log records credential, scope, and policy changes, including denied ones,
+as well as credential use.
 
 Use **Revoke All Grants** in the menu bar or `secretbroker panic` in Terminal.
 The daemon withdraws pending approvals, revokes grants, cancels running

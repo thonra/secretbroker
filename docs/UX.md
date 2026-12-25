@@ -373,6 +373,7 @@ Tool errors return `isError: true` with a SecretBroker error code and message.
 - Ad-hoc signing is for local development and does not establish publisher trust.
 - The fallback biometric path may not work in a headless context.
 - Audit records are available through the CLI; the app has no live audit browser.
+  It does show a warning icon and menu item for an interrupted log or failed writes.
 - Command providers run as the current user and are not a process sandbox.
 - Swift strings cannot guarantee physical memory zeroization; provider values
   are discarded after the exec request or proxy-grant lifetime, but same-user
