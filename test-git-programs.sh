@@ -106,7 +106,13 @@ PATH="$WITH_PROGRAMS" expect "announced:Git LFS:" "push with a changed git-lfs" 
   push origin HEAD:refs/heads/lfs-push
 # Repositories that do not use LFS can push whether or not the program exists.
 printf '#!/bin/sh\nexit 0\n' >.git/hooks/pre-push
-PATH="$WITH_PROGRAMS" sbgit push origin HEAD:refs/heads/plain-1 || missed "push without LFS failed"
+# Some Git installations enable the LFS filter in the system configuration, and
+# the CLI does not pass GIT_CONFIG_NOSYSTEM on, so this case sets it in a wrapper.
+mkdir "$TMP/no-system"
+printf '#!/bin/sh\nGIT_CONFIG_NOSYSTEM=1 exec "%s" "$@"\n' "$(command -v git)" >"$TMP/no-system/git"
+chmod +x "$TMP/no-system/git"
+PATH="$TMP/no-system:$WITH_PROGRAMS" sbgit push origin HEAD:refs/heads/plain-1 \
+  || missed "push without LFS failed"
 ! latest | grep -q 'Git LFS:' || missed "push without LFS shows git-lfs"
 git config --global filter.lfs.process "git-lfs filter-process"
 PATH=/usr/bin:/bin sbgit push origin HEAD:refs/heads/plain-2 || missed "push without the git-lfs program failed"
