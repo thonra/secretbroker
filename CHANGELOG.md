@@ -18,7 +18,8 @@ This file records user-visible changes to SecretBroker.
   `--credential` for each in `secretbroker exec`, or pass `credentials` to `sb_exec`. The
   approval lists each credential, and the command runs only if all of them are
   available. Browser logins cannot be combined. The app, its service, and the
-  command-line tool must all be updated. See
+  command-line tool must all be updated. Restart your agents after the update, so
+  that they use the new MCP server. See
   [several credentials for one command](docs/guide.md#several-credentials-for-one-command).
 
 ### Changed

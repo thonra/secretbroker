@@ -212,12 +212,13 @@ class MultipleCredentialsTest(unittest.TestCase):
             request["envNames"] = env
         return self.ok(**request)["credentials"][0]["id"]
 
-    def add_provider(self, name, scope, script, env=None, timeout=30):
+    def add_provider(self, name, scope, script, env=None, timeout=30, sign_in=()):
         return self.approved(
             op="add_command", name=name, scopes=[scope], envNames=env or [],
             commandSource={
                 "capture": {"executable": "/bin/sh", "arguments": ["-c", script]},
-                "interactive": [], "timeoutSeconds": timeout})["credentials"][0]["id"]
+                "interactive": [{"executable": path, "arguments": []} for path in sign_in],
+                "timeoutSeconds": timeout})["credentials"][0]["id"]
 
     def add_external(self, name, scope, path, env=None):
         loader = self.app_approved(op="add_external_loader", externalLoader={
@@ -618,6 +619,37 @@ class MultipleCredentialsTest(unittest.TestCase):
             succeeds(self.finish(request, response, 45))["injectEnv"],
             {"A": "quick", "B": "slow"})
 
+    def test_a_timeout_mentions_sign_in_only_when_there_is_one(self):
+        self.start(SECRETBROKER_CAPTURE_TIMEOUT="1")
+        self.add("git", GIT, env=["GIT_TOKEN"])
+        self.add_provider("slow", NPM, "sleep 20", env=["B"])
+        self.add_provider("login", AWS, "exit 1", env=["C"], sign_in=["/usr/bin/true"])
+        waiting = self.execute(use(GIT), use(AWS))
+        _, held = self.ask(waiting)
+        request = self.execute(use(GIT), use(NPM))
+        _, response = self.ask(request)
+        response = self.finish(request, response)
+        self.assertEqual(response["error"]["code"], "APPROVAL_TIMEOUT")
+        self.assertIn("“slow”", response["error"]["message"])
+        self.assertIn("Check its credential command", response["error"]["message"])
+        self.assertNotIn("sign-in", response["error"]["message"])
+        # Nobody completes the sign-in of this one.
+        response = self.finish(waiting, held, 40)
+        self.assert_refused(response, "APPROVAL_TIMEOUT", "“login”", "sign-in")
+
+    def test_a_source_sees_no_descriptor_of_another(self):
+        self.start()
+        scopes = [f"host-{number}.example.test" for number in range(8)]
+        for number, scope in enumerate(scopes):
+            self.add_provider(f"p{number}", scope, "sleep 0.5; echo /dev/fd/*", env=[f"V{number}"])
+        request = self.execute(*map(use, scopes))
+        _, response = self.ask(request)
+        seen = succeeds(self.finish(request, response))["injectEnv"]
+        self.assertEqual(len(seen), 8)
+        for value in seen.values():
+            # The standard three, and what the shell opens to list them.
+            self.assertLessEqual(len(value.split()), 5, value)
+
     # 4. Conflicts
 
     def test_conflicts_are_explained_before_any_prompt(self):
@@ -631,6 +663,7 @@ class MultipleCredentialsTest(unittest.TestCase):
             ([use(GIT, "X"), use(NPM, "Y", "X")], ["X", "“git”", "“npm”"]),
             ([use(GIT, "A"), use(GIT, "B")], ["“git”", "twice"]),
             ([use(GIT, "A"), use("mirror.example.test", "B")], ["“git”", "twice", "mirror"]),
+            ([use(GIT + "/one", "A"), use(GIT + "/two", "B")], ["“git”", "twice", "/one", "/two"]),
             ([use(GIT), use(AWS)], ["“plain”", "--env", "env_name"]),
             ([use(GIT), use(AWS, "not valid")], ["“plain”", "not valid"]),
             ([use(GIT)], ["2"]),
@@ -766,6 +799,50 @@ class MultipleCredentialsTest(unittest.TestCase):
 
     # 6 and 7. Masking, active grants, and history
 
+    def test_the_prompt_shows_the_whole_request_whatever_the_vault_contains(self):
+        """Anyone can add a credential, so its value must not hide what is approved."""
+        self.start()
+        self.add_pair()
+        self.add_provider("made", AWS, "printf made", env=["MADE"])
+        warning = "Repository hooks: pre-push"
+        for number, value in enumerate([
+            "deploy", "-x", PROGRAM, "Program", "Directory: /", "WARNING", "WARNING: ", "hooks",
+            "Credential provider", "/bin/sh",
+        ]):
+            self.add(f"other-{number}", f"other-{number}.example.test", value=value)
+        command = {
+            "command": ["deploy", "-x"], "commandTarget": TARGET,
+            "commandContext": {"details": ["Branch: main"], "warnings": [warning],
+                               "digest": "0" * 64}}
+        expected = "\n".join([
+            "Command: deploy -x", "Directory: /", f"Program: {PROGRAM}", f"WARNING: {warning}",
+            "Branch: main"])
+
+        single = self.ask({"op": "exec", "scope": GIT, **command}, approved=False)[0]
+        several = self.ask(
+            {"op": "exec", "credentials": [use(GIT), use(NPM)], **command}, approved=False)[0]
+        self.assertEqual(single["summary"], expected)
+        self.assertEqual(several["summary"], expected)
+        self.assertEqual(several["clientLabel"], single["clientLabel"])
+
+        single = self.ask({"op": "exec", "scope": AWS, **command}, approved=False)[0]
+        several = self.ask(
+            {"op": "exec", "credentials": [use(GIT), use(AWS)], **command}, approved=False)[0]
+        for prompt in (single, several):
+            self.assertTrue(prompt["summary"].startswith(expected + "\n"), prompt["summary"])
+            self.assertIn("printf made", prompt["summary"])
+            self.assertIn("/bin/sh", prompt["summary"])
+            self.assertNotIn("[REDACTED]", prompt["summary"])
+
+        # Records keep hiding every value of the vault.
+        self.ask({"op": "exec", "credentials": [use(GIT), use(NPM)], **command})
+        operations = [self.details(event)["operation"] for event in self.events("exec")]
+        operations += [grant["operation"] for grant in self.grants()]
+        self.assertEqual(len(operations), 6)
+        for operation in operations:
+            self.assertIn("[REDACTED]", operation)
+            self.assertNotIn(PROGRAM, operation)
+
     def test_one_use_is_one_record_that_lists_every_credential(self):
         self.start()
         ids = self.add_pair()
@@ -782,9 +859,8 @@ class MultipleCredentialsTest(unittest.TestCase):
         channel.read()
         channel.send(**request)
         prompt = self.app.prompt()
-        self.assertIn("[REDACTED]", prompt["summary"])
-        for value in ("value-of-git", "value-of-npm"):
-            self.assertNotIn(value, json.dumps(prompt))
+        # The user sees the real command. Records below hide the values.
+        self.assertIn("Command: deploy value-of-git '--x=value-of-npm'\n", prompt["summary"])
         self.app.decide(prompt, choice="session")
         grant = succeeds(channel.read())["grant"]
         channel.close()
@@ -799,6 +875,7 @@ class MultipleCredentialsTest(unittest.TestCase):
                              {"git": ["GIT_TOKEN"], "npm": ["NPM_TOKEN"]})
             self.assertEqual(record["credentialName"], "git, npm")
             self.assertEqual(record["operation"].count("[REDACTED]"), 2)
+            self.assertNotIn("value-of", json.dumps(record))
         self.assertEqual(events[0]["scope"], f"{GIT}, {NPM}")
         self.assertNotIn("credentialSetID", events[0])
         for identifier in ids:

@@ -2524,12 +2524,12 @@ final class Broker {
       }
     }
     let tokens = Array(values.values)
-    // The prompt also hides values that the command contains.
-    summary = valueMask(tokens: tokens, cookies: []).apply(to: summary)
+    // As for one credential, the prompt shows the whole request, because any
+    // value in the vault could hide part of it. Only records are masked.
     let operation = maskedOperation(summary, tokens: tokens)
-    let client = maskedClient(client, tokens: tokens)
     let identityDisplay = verifiedIdentityDisplay(client)
     let label = displayLabel(client)
+    let client = maskedClient(client, tokens: tokens)
     let decision = try approval.decide(
       context, scopeDisplay: options.scope, label: label,
       identityKey: verifiedIdentityKey(client), identityDisplay: identityDisplay,
@@ -2573,20 +2573,29 @@ final class Broker {
     let jobs = loads.compactMap { member, source -> (AcquisitionGroups.Member, Date)? in
       let info: AcquisitionInfo
       var revision: String?
+      let timeoutAdvice: String
       switch source {
       case .stored: return nil
       case .command(let recipe):
+        timeoutAdvice =
+          recipe.interactive.isEmpty
+          ? "Check its credential command in the SecretBroker app and retry."
+          : "Retry when its sign-in can be completed."
         info = acquisitions.start(
           recipe: recipe, scope: member.use.scope, requestFingerprint: fingerprint,
           requestID: rid, client: client, issuedVia: decision.issuedVia)
       case .external(let recipe):
         revision = recipe.record.revision
+        // Whether a Loader needs a sign-in is known only while it runs.
+        timeoutAdvice =
+          "Check its Loader, or complete the sign-in if Terminal asks for one, and retry."
         info = externalLoaderManager.start(
           recipe: recipe, scope: member.use.scope, requestFingerprint: fingerprint,
           requestID: rid, client: client, issuedVia: decision.issuedVia)
       }
       return (
-        AcquisitionGroups.Member(use: member.use, jobID: info.id, externalRevision: revision),
+        AcquisitionGroups.Member(
+          use: member.use, jobID: info.id, externalRevision: revision, timeoutAdvice: timeoutAdvice),
         info.deadline
       )
     }

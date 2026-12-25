@@ -567,6 +567,20 @@ public func runCoreChecks() -> [String] {
     }
     return slowest.value < 0.8
   }
+  check("a captured command inherits only the standard descriptors") {
+    var pipes: [Int32] = [-1, -1]
+    guard pipe(&pipes) == 0 else { return false }
+    // A number that `ls` does not use for its own files.
+    let inheritable = fcntl(pipes[0], F_DUPFD, 200)
+    defer { for descriptor in pipes + [inheritable] { close(descriptor) } }
+    guard inheritable >= 200,
+      let output = try? ProcessGroupExecution.run(
+        executable: "/bin/ls", arguments: ["/dev/fd"], environment: [:], captureLimit: 4_096,
+        cancellation: CommandCancellation())
+    else { return false }
+    let seen = String(decoding: output.stdout, as: UTF8.self).split(separator: "\n")
+    return seen.contains("2") && !seen.contains("\(inheritable)")
+  }
   check("several credentials follow the strictest policy") {
     func strictest(_ entries: [(PolicyMode, Int?, Bool)]) -> Policy {
       PolicyRules.strictest(

@@ -13,6 +13,8 @@ final class AcquisitionGroups {
     let jobID: String
     /// Set for an External Secret.
     let externalRevision: String?
+    /// What to do when loading took too long.
+    let timeoutAdvice: String
   }
 
   struct Group {
@@ -147,7 +149,7 @@ final class AcquisitionGroups {
           (values[id], issuedVia) = (value, via)
         }
       } catch {
-        throw error.stoppingCommand(member.use)
+        throw error.stoppingCommand(member.use, timeoutAdvice: member.timeoutAdvice)
       }
     }
     guard values.count == group.members.count else {
@@ -183,11 +185,13 @@ final class AcquisitionGroups {
 
 extension Error {
   /// Says which credential stopped a command that uses several, and what to do.
-  func stoppingCommand(_ use: CredentialUse) -> SBError {
-    stoppingCommand("“\(sanitizedDisplay(use.name))” (\(sanitizedDisplay(use.scope)))")
+  func stoppingCommand(_ use: CredentialUse, timeoutAdvice: String = "Retry.") -> SBError {
+    stoppingCommand(
+      "“\(sanitizedDisplay(use.name))” (\(sanitizedDisplay(use.scope)))",
+      timeoutAdvice: timeoutAdvice)
   }
 
-  func stoppingCommand(_ subject: String) -> SBError {
+  func stoppingCommand(_ subject: String, timeoutAdvice: String = "Retry.") -> SBError {
     guard let error = self as? SBError else {
       return SBError(.internal, "\(subject): could not be prepared. The command was not run.")
     }
@@ -201,7 +205,7 @@ extension Error {
     case .approvalDenied, .policyForbidden:
       next = " Check it in the SecretBroker app and retry."
     case .approvalTimeout:
-      next = " Retry when its sign-in can be completed."
+      next = " " + timeoutAdvice
     default: next = ""
     }
     return SBError(
