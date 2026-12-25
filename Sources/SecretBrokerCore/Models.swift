@@ -502,6 +502,12 @@ public struct CredentialSet: Codable, Sendable {
     self.commandSource = commandSource
   }
 
+  /// The last four characters, or nothing when they would be the whole value.
+  private static func maskedTail(_ value: String?) -> String {
+    guard let value, value.count > 4 else { return "" }
+    return String(value.suffix(4))
+  }
+
   public var maskedPreview: String {
     if commandSource != nil { return "⌘ On demand" }
     if let live { return "🔄 Live \(live.browser):\(live.profile)" }
@@ -509,12 +515,11 @@ public struct CredentialSet: Codable, Sendable {
     case .cookieSet:
       let first = cookies.first
       let name = first?.name ?? "?"
-      let tail = String((first?.value ?? "").suffix(4))
+      let tail = Self.maskedTail(first?.value)
       let extra = max(0, cookies.count - 1)
       return "\(name)=••••\(tail)" + (extra > 0 ? " (+\(extra) cookies)" : "")
     case .token:
-      let tail = String((tokenValue ?? "").suffix(4))
-      return "••••\(tail)"
+      return "••••\(Self.maskedTail(tokenValue))"
     }
   }
 }

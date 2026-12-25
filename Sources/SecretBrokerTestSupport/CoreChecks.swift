@@ -523,6 +523,23 @@ public func runCoreChecks() -> [String] {
       secure: true, httpOnly: true, sameSite: nil
     ).isExpired == false
   }
+  check("masked preview never shows a whole short value") {
+    func preview(_ type: CredentialType, _ value: String) -> String {
+      CredentialSet(
+        id: "x", name: "n", type: type, scopes: [], source: "manual", sensitive: true,
+        createdAt: Date(),
+        cookies: type == .cookieSet
+          ? [
+            Cookie(
+              host: "a.test", name: "s", value: value, path: "/", expiresUnix: nil,
+              secure: true, httpOnly: true, sameSite: nil)
+          ] : [],
+        tokenValue: type == .token ? value : nil
+      ).maskedPreview
+    }
+    return preview(.token, "ab12") == "••••" && preview(.token, "x") == "••••"
+      && preview(.token, "xab12") == "••••ab12" && preview(.cookieSet, "ab12") == "s=••••"
+  }
   check("masked preview hides secret") {
     let cs = CredentialSet(
       id: "1", name: "n", type: .token, scopes: [], source: "manual",

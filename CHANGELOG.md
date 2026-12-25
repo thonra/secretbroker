@@ -66,6 +66,16 @@ This file records user-visible changes to SecretBroker.
   deleting a credential now need approval in the menu-bar app when requested
   outside it. These commands fail when the app is not running, so scripts that
   relied on them running unattended need a change.
+- When the service cannot start, the app explains why, suggests a next step, and
+  offers **Try Again**, **Open Log**, and **Copy Diagnostics**. **Try Again** now
+  always starts the service again. A vault that cannot be opened is left as is.
+- Reopening the app right after quitting waits for the previous service to exit.
+  Only one daemon can use a support directory at a time.
+- Adding a scope to an on-demand command credential is now presented as expanding
+  that credential's scope, not as adding a provider.
+- Approval prompts show long credential names completely.
+- Masked values no longer reveal secrets of four or fewer characters. The policy
+  list uses plain wording, and the Loader window shows the actual error.
 - A new credential can no longer reuse an existing credential's name.
 
 ### Security

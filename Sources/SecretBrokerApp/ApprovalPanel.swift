@@ -43,7 +43,15 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     }
   }
 
-  private let panel: NSPanel
+  /// Keeps both ends of a long name, where similar names usually differ. The
+  /// panel then lists the complete name with the request details.
+  static func shortened(_ name: String) -> String {
+    let scalars = name.unicodeScalars
+    guard scalars.count > 60 else { return name }
+    return String(scalars.prefix(32)) + "…" + String(scalars.suffix(24))
+  }
+
+  let panel: NSPanel
   private let denyButton = NSButton(title: "Deny", target: nil, action: nil)
   private let grants: [Grant]
   private var durationPicker: NSPopUpButton?
@@ -68,11 +76,15 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     let scope = sanitizedDisplay(request.scope)
     let isRelease = request.kind == "release"
     let isProxy = isRelease && request.mode == "proxy"
+    let name = sanitizedDisplay(request.credentialName)
     let header: NSStackView
     if isRelease, !request.credentialName.isEmpty {
       let kind = UI.label(title, size: 12, weight: .medium, color: .secondaryLabelColor)
-      let headline = UI.label(
-        "Use \(sanitizedDisplay(request.credentialName))?", size: 26, weight: .semibold)
+      let headline = UI.label("Use \(Self.shortened(name))?", size: 26, weight: .semibold)
+      // Word wrapping would clip a long unbroken part at the panel's edge.
+      if name.split(whereSeparator: \.isWhitespace).contains(where: { $0.count > 20 }) {
+        headline.lineBreakMode = .byCharWrapping
+      }
       headline.preferredMaxLayoutWidth = width
       header = UI.verticalStack([kind, headline], spacing: 5)
     } else {
@@ -103,6 +115,9 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       width: width, weight: .semibold)
     let grant = isProxy ? proxyGrant(request, destination: destination, width: width) : destination
     var fields: [NSView] = [caller, grant]
+    if isRelease, Self.shortened(name) != name {
+      fields.insert(field("Credential", value: name, width: width), at: 0)
+    }
     if let label = request.clientLabel, !label.isEmpty {
       fields.append(
         field(

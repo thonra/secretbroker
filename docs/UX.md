@@ -29,6 +29,9 @@ policy-management interfaces. App loss cancels ephemeral work and stops the
 daemon; CLI and MCP calls fail closed until the app is opened again. If the
 daemon exits while the app remains open, the app restarts it after one second
 and makes at most five restart attempts after consecutive rapid failures.
+**Try Again** starts it again at any time and allows five more attempts.
+Only one daemon can use a support directory. When the app is reopened right
+after quitting, it waits up to five seconds for the previous daemon to exit.
 Quitting the app is the intentional way to stop both processes.
 
 ## First launch
@@ -38,7 +41,7 @@ Quitting the app is the intentional way to stop both processes.
 3. If neither Claude Code nor Codex is connected, the **Connect Agents** window opens once. Connect an agent or choose **Skip for Now**. The menu keeps the same entry.
 4. Import a browser session or add a secret.
 
-The menu shows a green indicator when the app can reach the daemon and a red indicator when it cannot.
+The menu shows a green indicator when the app can reach the daemon and a red indicator when it cannot. If the daemon cannot start, Credential Manager opens once with the cause, the next step, and **Try Again**, **Open Log**, and **Copy Diagnostics**. See [the guide](guide.md#when-the-service-does-not-start) for each problem.
 
 The first browser import may ask for access to the browser's Safe Storage Keychain item. The user should verify the requester before approving it.
 
@@ -286,6 +289,13 @@ Choose **Approve…** to continue to Touch ID or the account password. Return
 has no approval shortcut. **Deny**, Escape, and the close button decline the
 request. The panel closes when the request expires, the daemon withdraws it,
 or the approval connection ends. Ask the requester to submit a new request.
+
+The title of a release request shortens the middle of a credential name longer
+than 60 characters. The complete name is then the first request detail.
+Invisible characters appear as escapes such as `\u{200B}`.
+
+Adding a scope to a credential shows **Expand Credential Scope?** and names the
+credential and its current scopes, for command providers as well.
 
 Command-provider approvals display the requested operation and the complete
 provider summary. They offer one-time approval. The provider runs only after

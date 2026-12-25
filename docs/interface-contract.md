@@ -14,7 +14,7 @@ This document describes the implemented protocol. It does not claim that a reque
 - Swift `Codable` emits the implemented property names; consumers should use the documented JSON examples and test against contract version `0.1`.
 - Dates use RFC 3339 UTC.
 - Durations use positive integer seconds or `<number>s`, `<number>m`, and `<number>h`.
-- Credential listings show masked previews. Proxy grants return a usable proxy token, and the gated raw operation returns plaintext.
+- Credential listings show masked previews with the last four characters, or none when the value has four or fewer. Proxy grants return a usable proxy token, and the gated raw operation returns plaintext.
 - Every broker request receives a request ID.
 - Breaking wire changes require a new major contract version.
 
@@ -385,8 +385,9 @@ vault. Completion returns only a non-secret success message; the daemon
 discards the validated value before responding.
 
 `scope_add` on a command provider is another `provider-add` provisioning
-approval: the App displays the bound recipe and newly requested scopes before
-the vault is updated. `scope_rm` only narrows access and does not execute the
+approval with `mode: "provider-scope-add"`: the App presents it as a scope
+expansion and displays the credential, its current and newly requested scopes,
+and the bound recipe before the vault is updated. `scope_rm` only narrows access and does not execute the
 provider.
 
 External Secret registration, update, test, and manual refresh use

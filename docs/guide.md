@@ -717,6 +717,10 @@ secretbroker policy list
 secretbroker policy rm api.github.com --client com.secretbroker.mcp
 ```
 
+The app describes the modes by how often they ask: **Every time** (`each-time`),
+**Once per session** (`session`), **Once per period** (`window`), and **Without
+asking** (`auto`).
+
 Policy client keys are daemon-verified code identifiers
 (`com.secretbroker.cli`, `com.secretbroker.mcp`, or `com.secretbroker.app`), not
 self-reported `--as` labels. Labels remain visible in approvals and audit
@@ -807,14 +811,39 @@ installations.
 | Symptom | Action |
 |---|---|
 | `DAEMON_UNAVAILABLE` | Open SecretBroker; the installed daemon exists only while the app is running |
-| App shows “Daemon unavailable” | Reopen the app and inspect `daemon.log`; reinstall if the owned daemon binary is missing or rejected |
+| App says that something can’t be opened, read, or verified | Follow [When the service does not start](#when-the-service-does-not-start) |
 | Approval app is rejected | Sign all components with one Developer ID identity and set `SECRETBROKER_APPROVER_ID` to its Team ID |
 | `CREDENTIAL_EXPIRED` for live cookies | Sign in again in the selected browser profile |
 | Multiple credentials match | Add `--account <credential-name>` |
 | Provider opens Terminal | Complete the displayed CLI flow; the original CLI/MCP call continues automatically |
 | Credential command output is rejected | Write one non-empty UTF-8 line to stdout and send status text to stderr |
-| Vault cannot be decrypted | Restore the matching Keychain or development key; do not overwrite the vault |
+| Vault cannot be decrypted | Restore the matching vault file and Keychain or development key; do not overwrite the vault |
 | Swift manifest or module-map errors | Install matching Xcode/Command Line Tools or use `./build.sh` temporarily |
+
+### When the service does not start
+
+Credential Manager opens and explains the problem. The menu shows the same
+title with **Show Problem…** and **Try Again**. **Try Again** always starts the
+service once more, even after the automatic restarts have ended.
+
+| Problem | What to do |
+|---|---|
+| The credential vault can’t be opened | Restore `vault.enc` from a backup. If the login keychain was reset or replaced, restore it too |
+| The External Secret settings can’t be opened | Restore `external-secrets.enc` from a backup, or return to the newer SecretBroker version that saved it |
+| The approval policies can’t be read | Restore `policies.json`, or move it to another folder to be asked for every approval |
+| The damaged audit log can’t be set aside | Make `audit.log` and its folder writable |
+| The vault key can’t be read | Unlock the login keychain |
+| Another SecretBroker is already running | Quit the other copy, or find `secretbrokerd` in Activity Monitor |
+| Part of SecretBroker is missing, or its signature can’t be verified | Replace the app with a new copy from GitHub Releases |
+
+SecretBroker never deletes or recreates a vault it cannot open. If you have no
+backup, you can move `vault.enc` and `external-secrets.enc` to another folder and
+start with an empty vault. Keep the moved files; you must add your credentials
+again.
+
+**Open Log** shows `daemon.log`. **Copy Diagnostics** copies the app and macOS
+versions, the problem, and the log's location. It leaves out log contents,
+credential names, and your account name in home folder paths.
 
 ## Uninstall
 

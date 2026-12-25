@@ -1326,7 +1326,11 @@ final class Broker {
     var issuedVia: String?
     if adding, !newTargets.isEmpty {
       let added = newTargets.map(sanitizedDisplay).joined(separator: ", ")
-      let summary: String
+      var summary =
+        "Allow credential “\(sanitizedDisplay(existing.name))” to be used for: \(added).\n"
+        + "Current scopes: "
+        + (existing.scopes.isEmpty
+          ? "none" : existing.scopes.map(sanitizedDisplay).joined(separator: ", "))
       if provider {
         guard
           case .command(let recipe) = try resolver.prepare(
@@ -1336,15 +1340,7 @@ final class Broker {
             .policyForbidden,
             "command-provider scope changes require an updated SecretBroker app")
         }
-        summary =
-          "Expand command provider “\(sanitizedDisplay(existing.name))” to: \(added).\n"
-          + recipe.summary
-      } else {
-        summary =
-          "Allow credential “\(sanitizedDisplay(existing.name))” to be used for: \(added).\n"
-          + "Current scopes: "
-          + (existing.scopes.isEmpty
-            ? "none" : existing.scopes.map(sanitizedDisplay).joined(separator: ", "))
+        summary += "\n" + recipe.summary
       }
       issuedVia = try confirmManagement(
         client: client, rid: rid, context, scope: newTargets[0], subject: subject, mode: mode,
@@ -1614,7 +1610,7 @@ final class Broker {
         context, scopeDisplay: scope.raw, label: label, identityKey: identityKey,
         identityDisplay: identityDisplay, mode: forceOnce ? .eachTime : policy.mode,
         requestMode: mode.rawValue, sensitive: sensitive,
-        credentialName: String(sanitizedDisplay(selected.name).prefix(128)),
+        credentialName: sanitizedDisplay(selected.name),
         credentialFingerprint: sourceFingerprint, requestFingerprint: requestFingerprint,
         policyWindowSecs: policy.window ?? 300, requestSummary: summary + detail,
         reason:
