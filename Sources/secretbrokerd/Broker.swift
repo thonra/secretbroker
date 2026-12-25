@@ -157,10 +157,11 @@ final class Broker {
     let active = activeGrants()
     var bytes = 0
     // Stay below the wire frame limit; `count` still covers every grant.
-    let listed = active.prefix {
-      bytes +=
-        2_048 + ($0.operation?.utf8.count ?? 0) + $0.scope.utf8.count
-        + ($0.client.declaredLabel?.utf8.count ?? 0)
+    let listed = active.prefix { (grant: ActiveGrant) -> Bool in
+      let operationBytes: Int = grant.operation?.utf8.count ?? 0
+      let labelBytes: Int = grant.client.declaredLabel?.utf8.count ?? 0
+      bytes += 2_048 + grant.scope.utf8.count
+      bytes += operationBytes + labelBytes
       return bytes < 500_000
     }.map { grant in
       var grant = grant

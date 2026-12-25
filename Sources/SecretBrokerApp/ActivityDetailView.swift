@@ -210,7 +210,7 @@ final class ActivityDetailView: NSView {
     super.init(frame: .zero)
     let heading = UI.label(item.heading, size: 22, weight: .semibold)
     heading.lineBreakMode = .byCharWrapping
-    let sections = item.fields.map { field in
+    let sections: [NSView] = item.fields.map { field in
       let title = UI.label(
         field.title, size: 12, weight: .semibold, color: .secondaryLabelColor)
       let value = UI.label(field.value)
@@ -220,11 +220,20 @@ final class ActivityDetailView: NSView {
       value.setAccessibilityTitleUIElement(title)
       return UI.verticalStack([title, value], spacing: 4)
     }
-    let note = item.note.map { UI.label($0, size: 12, color: .secondaryLabelColor) }
-    // The action and its effect stay visible above details of any length.
-    let views =
-      action.map { [heading, note, $0].compactMap { $0 } + sections }
-      ?? ([heading] + sections + [note].compactMap { $0 })
+    var note: [NSView] = []
+    if let text = item.note {
+      note.append(UI.label(text, size: 12, color: .secondaryLabelColor))
+    }
+    var views: [NSView] = [heading]
+    if let action {
+      // The action and its effect stay visible above details of any length.
+      views += note
+      views.append(action)
+      views += sections
+    } else {
+      views += sections
+      views += note
+    }
     let content = UI.verticalStack(views, spacing: 14)
     if action == nil { content.setCustomSpacing(18, after: heading) }
 
