@@ -307,9 +307,9 @@ or the approval connection ends. Ask the requester to submit a new request.
 The title of a release request shortens the middle of a credential name longer
 than 60 characters. The complete name is then the first request detail.
 Control and format characters, such as zero-width spaces and direction
-overrides, appear as escapes such as `\u{200B}`. Other characters that look
-blank, such as the Hangul filler U+3164, and look-alike letters are shown as they
-are, so two different names can still look the same.
+overrides, appear as escapes such as `\u{200B}`. Some characters
+that look blank or resemble others are shown as they are, so different names can
+still look the same. Check the scope and the operation as well before approving.
 
 Adding a scope to a credential shows **Expand Credential Scope?** and names the
 credential and its current scopes, for command providers as well.
