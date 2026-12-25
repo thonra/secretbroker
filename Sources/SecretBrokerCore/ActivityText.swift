@@ -31,6 +31,8 @@ public enum ActivityText {
     case "provider-add": return "Add an on-demand credential"
     case "external-add": return "Connect an external secret"
     case "external-update": return "Change an external secret"
+    case "credential-rename": return "Rename a credential"
+    case "credential-update": return "Change a credential"
     case "rm": return "Delete a credential"
     case "scope-add", "provider-scope-add": return "Allow a credential in more places"
     case "scope-rm", "provider-scope-rm": return "Allow a credential in fewer places"
@@ -44,6 +46,7 @@ public enum ActivityText {
     case "panic": return "Revoke all grants"
     case "audit-recovery": return "Audit log interrupted"
     case "audit-gap": return "Some activity was not recorded"
+    case "start-failed": return "SecretBroker could not start"
     default: return "Other activity"
     }
   }
@@ -63,6 +66,8 @@ public enum ActivityText {
     if event.decision == "timed-out" { return "It took too long and was stopped." }
     if event.decision == "cancelled" { return "It was cancelled before it finished." }
     switch event.result {
+    case "OK" where event.mode == "credential-update":
+      return "Saved. Earlier access to this credential ended."
     case "OK":
       return event.decision == "n/a" ? "Done." : "Allowed."
     case "STARTED": return "Started."
@@ -74,6 +79,7 @@ public enum ActivityText {
     case "CREDENTIAL_EXPIRED": return "The credential was missing or had expired."
     case "SCOPE_NOT_FOUND": return "The credential no longer existed."
     case "CHAIN_INTERRUPTED": return "The damaged log was kept and a new one was started."
+    case "START_FAILED": return "The service stopped before it could answer requests."
     case "WRITE_FAILED": return "The audit log could not be written at that time."
     default: return "It could not be completed."
     }
@@ -81,7 +87,8 @@ public enum ActivityText {
 
   /// How the action was approved, or nil when approval does not apply.
   public static func approval(_ event: AuditEvent) -> String? {
-    guard ![.ended, .noAnswer, .denied].contains(event.outcome) else { return nil }
+    guard ![.ended, .noAnswer, .denied].contains(event.outcome), event.mode != "start-failed"
+    else { return nil }
     let reused = event.details?.reusedApproval == true
     switch event.issuedVia {
     case nil: return "No approval was needed."
@@ -127,11 +134,12 @@ public enum ActivityText {
   /// Management events describe their subject in `scope`.
   public static func describesChange(_ event: AuditEvent) -> Bool {
     ["add", "rm", "audit-recovery", "audit-gap"].contains(event.mode)
-      || event.mode.contains("scope-") || event.mode.hasPrefix("policy-")
+      || event.mode.contains("scope-") || event.mode.hasPrefix("credential-")
+      || event.mode.hasPrefix("policy-")
   }
 
   public static func subject(_ event: AuditEvent) -> String? {
-    guard !["-", "*", ""].contains(event.scope) else { return nil }
+    guard !["-", "*", ""].contains(event.scope), event.mode != "start-failed" else { return nil }
     let scope = sanitizedDisplay(event.scope)
     guard event.mode.hasPrefix("policy-") else { return scope }
     // Recorded as "<host> [<client>]: <mode> to <mode>".
@@ -150,14 +158,14 @@ public enum ActivityText {
 
   private static func policy(_ mode: String) -> String {
     switch mode {
-    case "each-time": return "ask every time"
-    case "session": return "ask once until SecretBroker quits"
-    case "auto": return "do not ask"
+    case "each-time": return "every time"
+    case "session": return "once per session"
+    case "auto": return "without asking"
     default:
       guard mode.hasPrefix("window "), let seconds = Int(mode.dropFirst(7).dropLast()) else {
         return mode
       }
-      return "ask again after \(duration(seconds: seconds))"
+      return "once per \(duration(seconds: seconds))"
     }
   }
 

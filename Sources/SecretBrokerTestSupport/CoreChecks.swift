@@ -87,7 +87,8 @@ public func runCoreChecks() -> [String] {
     let modes = [
       "exec", "state", "proxy", "raw", "reveal", "acquire", "import", "add", "rm", "scope-add",
       "provider-scope-rm", "policy-set", "external-load", "external-loader-rebind", "release",
-      "expire", "panic", "audit-recovery", "audit-gap", "a-later-mode",
+      "expire", "panic", "audit-recovery", "audit-gap", "credential-rename", "credential-update",
+      "start-failed", "a-later-mode",
     ]
     let results = ["OK", "STARTED", "APPROVAL_DENIED", "POLICY_FORBIDDEN", "INTERNAL", "NEW_CODE"]
     let texts = modes.flatMap { mode in
@@ -120,12 +121,26 @@ public func runCoreChecks() -> [String] {
       && ActivityText.verifiedCaller(client) == "Not verified"
       && ActivityText.reportedName(client) == "agent"
   }
+  check("credential edits and failed starts have their own wording") {
+    let edit = activityEvent(
+      mode: "credential-update", issuedVia: "app",
+      scope: "credential “demo” (one.example) replace value")
+    let start = activityEvent(
+      mode: "start-failed", decision: "n/a", result: "START_FAILED", issuedVia: "daemon",
+      scope: "key-missing")
+    return ActivityText.action(mode: "credential-rename") == "Rename a credential"
+      && ActivityText.action(mode: edit.mode) == "Change a credential"
+      && ActivityText.describesChange(edit)
+      && ActivityText.result(edit) == "Saved. Earlier access to this credential ended."
+      && edit.kept == .approval && start.kept == .change && start.outcome == .failed
+      && ActivityText.subject(start) == nil && ActivityText.approval(start) == nil
+  }
   check("policy changes read as sentences") {
     func subject(_ scope: String) -> String? {
       ActivityText.subject(activityEvent(mode: "policy-set", scope: scope))
     }
     return subject("* [*]: each-time to window 300s")
-      == "All hosts, any client: from “ask every time” to “ask again after 5 minutes”"
+      == "All hosts, any client: from “every time” to “once per 5 minutes”"
       && subject("a to b") == "a to b"
   }
   check("requests that need no approval cannot displace approvals") {

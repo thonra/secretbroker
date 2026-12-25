@@ -34,7 +34,7 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
   /// Identifies the current list; replies for an earlier one are ignored.
   private var generation = 0
   private var loading = false
-  private var loadFailed = false
+  private(set) var loadFailed = false
   private var credentialNames: [String: String] = [:]
   private var chain: AuditChain?
   private var coverage: AuditCoverage?
@@ -44,6 +44,15 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
   /// The notices the menu shows, repeated here without another alert.
   var notices: [String] = [] {
     didSet { updateBanner() }
+  }
+
+  /// Why the service is stopped, or nil while it runs or starts.
+  var problem: String? {
+    didSet {
+      guard problem != oldValue, window.isVisible else { return }
+      shownItem = nil
+      reload()
+    }
   }
 
   init(send: @escaping (RPCRequest) -> RPCResponse?) {
@@ -58,6 +67,11 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(table)
+  }
+
+  /// Loads again after the service was unavailable.
+  func connected() {
+    if window.isVisible, loadFailed { reload() }
   }
 
   func grantsChanged() {
@@ -476,6 +490,11 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
       credentialFilter.indexOfSelectedItem > 0 || outcomeFilter.indexOfSelectedItem > 0
     let (symbol, title, message) =
       switch (tab, loadFailed) {
+      case (_, true) where problem != nil:
+        (
+          "exclamationmark.triangle", problem ?? "",
+          "Choose Show Problem in the menu. This window loads when SecretBroker runs again."
+        )
       case (_, true):
         ("exclamationmark.circle", "Nothing to show", "Reload to try the daemon again.")
       case (.active, _):

@@ -128,6 +128,19 @@ final class AuditLog {
     }
   }
 
+  /// Records why the daemon is about to exit. The app restarts it a few times,
+  /// so a repeated cause is recorded once until something else happens.
+  func recordFailedStart(_ failure: StartupFailure) {
+    let latest = try? page(
+      limit: 1, cursor: nil, sinceSeconds: nil, credentialID: nil, outcome: nil
+    ).events.first
+    guard latest?.mode != "start-failed" || latest?.scope != failure.rawValue else { return }
+    queue.sync {
+      record(
+        internalEvent(mode: "start-failed", scope: failure.rawValue, result: "START_FAILED"))
+    }
+  }
+
   func read(sinceSeconds: Int?) -> [AuditEvent] {
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return [] }
     let cutoff = sinceSeconds.map { Date().addingTimeInterval(TimeInterval(-$0)) }

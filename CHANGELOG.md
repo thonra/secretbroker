@@ -39,7 +39,7 @@ This file records user-visible changes to SecretBroker.
   filters by credential and result and the state of the record chain.
 - Audit records include the credential name, the approved operation with known
   credential values masked, expiry, use limits, and why access ended. Grants that
-  expire or run out of uses are recorded.
+  expire or run out of uses are recorded, as are failed starts and their cause.
 
 ### Changed
 

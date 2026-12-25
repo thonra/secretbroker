@@ -51,6 +51,42 @@ final class ActivityWindowTests: XCTestCase {
     XCTAssertEqual(activity.items.map(\.id), (0..<200).map { "h\($0)" })
   }
 
+  func testGitWarningsAreSeparateFromTheRequest() {
+    var event = StubDaemon.event(0)
+    event.detail =
+      #"{"operation":"Command: git push\nWARNING: Repository hooks: pre-push\nBranch: main"}"#
+    let fields = ActivityItem(event: event, credentialName: nil).fields
+    XCTAssertEqual(fields.first { $0.title == "Warning" }?.value, "Repository hooks: pre-push")
+    XCTAssertEqual(
+      fields.first { $0.title == "Request details" }?.value, "Command: git push\nBranch: main")
+  }
+
+  func testFailedStartsNameTheirCause() {
+    var event = StubDaemon.event(0)
+    event.mode = "start-failed"
+    event.scope = StartupFailure.keyMissing.rawValue
+    let fields = ActivityItem(event: event, credentialName: nil).fields
+    let reason = fields.first { $0.title == "Reason" }?.value ?? ""
+    XCTAssertTrue(reason.hasPrefix("The key for your credentials is missing."))
+    XCTAssertTrue(!fields.contains { $0.value.contains("key-missing") })
+  }
+
+  @MainActor
+  func testWindowLoadsAgainWhenTheServiceReturns() {
+    let daemon = StubDaemon()
+    daemon.stopped = true
+    let activity = ActivityWindowController(send: daemon.respond)
+    activity.problem = "The key for your credentials is missing"
+    activity.show(.history)
+    wait { activity.loadFailed }
+    XCTAssertEqual(activity.items.count, 0)
+    daemon.stopped = false
+    activity.problem = nil
+    activity.connected()
+    wait { activity.items.count == 100 }
+    activity.window.close()
+  }
+
   func testDetailsKeepVerifiedAndReportedCallersApart() {
     let item = ActivityItem(event: StubDaemon.event(0), credentialName: nil)
     XCTAssertEqual(
@@ -74,11 +110,18 @@ private final class StubDaemon: @unchecked Sendable {
   private var releasedIDs: [String] = []
   private var pageCount = 0
 
+  private var isStopped = false
+
+  var stopped: Bool {
+    get { lock.withLock { isStopped } }
+    set { lock.withLock { isStopped = newValue } }
+  }
   var released: [String] { lock.withLock { releasedIDs } }
   var pages: Int { lock.withLock { pageCount } }
 
   func respond(_ request: RPCRequest) -> RPCResponse? {
     lock.withLock {
+      guard !isStopped else { return nil }
       var response = RPCResponse(ok: true, requestID: "r")
       switch request.op {
       case "list_grants":

@@ -1174,6 +1174,12 @@ access that ended by time or use limit. Access that ends because a credential is
 edited or deleted, or by `panic`, has no event of its own. Credential edits name
 what changed, never the old or new value.
 
+When the daemon cannot start because of the vault, its key, the External Secret
+settings, or the policies, it records mode `start-failed` with result
+`START_FAILED`. `scope` holds the cause as named in `daemon.log`, such as
+`key-missing`. A cause that repeats without another event in between is recorded
+once. The failed start does not change the credential files.
+
 ### Damaged log
 
 At startup the daemon verifies `audit.log`, and rotation verifies each file it

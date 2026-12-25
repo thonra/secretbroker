@@ -43,9 +43,7 @@ struct ActivityItem: Equatable {
           + (grant.expiresAt.map { ", ends at \(Self.clock.string(from: $0))" } ?? "")),
     ]
     if let uses { fields.append(Field(title: "Uses", value: uses)) }
-    if let operation = grant.operation {
-      fields.append(Field(title: "Approved details", value: operation, monospaced: true))
-    }
+    if let operation = grant.operation { fields += Self.request(operation) }
     fields += Self.caller(grant.client)
     fields.append(Field(title: "Started", value: Self.full.string(from: grant.startedAt)))
     self.fields = fields
@@ -109,9 +107,11 @@ struct ActivityItem: Equatable {
           title: describesChange ? "What changed" : "Scope", value: subject,
           monospaced: !describesChange))
     }
-    if let operation = details?.operation {
-      fields.append(Field(title: "Approved details", value: operation, monospaced: true))
+    if let failure = StartupFailure(rawValue: event.scope), event.mode == "start-failed" {
+      let problem = DaemonProblem(.reported(failure), "")
+      fields.append(Field(title: "Reason", value: "\(problem.title)."))
     }
+    if let operation = details?.operation { fields += Self.request(operation) }
     if let approval = ActivityText.approval(event) {
       fields.append(Field(title: "Approval", value: approval))
     }
@@ -130,6 +130,24 @@ struct ActivityItem: Equatable {
     note =
       recordsOperation && details?.operation == nil
       ? "This record has no operation details. Earlier versions did not save them." : nil
+  }
+
+  /// Separates the warnings, as the approval prompt does.
+  private static func request(_ operation: String) -> [Field] {
+    let lines = operation.components(separatedBy: "\n")
+    let warnings = lines.filter { $0.hasPrefix(approvalWarningPrefix) }
+      .map { String($0.dropFirst(approvalWarningPrefix.count)) }
+    let rest = lines.filter { !$0.hasPrefix(approvalWarningPrefix) }
+    var fields: [Field] = []
+    if !warnings.isEmpty {
+      fields.append(
+        Field(
+          title: warnings.count == 1 ? "Warning" : "Warnings",
+          value: warnings.joined(separator: "\n")))
+    }
+    fields.append(
+      Field(title: "Request details", value: rest.joined(separator: "\n"), monospaced: true))
+    return fields
   }
 
   private static func caller(_ client: ClientIdentity) -> [Field] {
@@ -214,7 +232,7 @@ final class ActivityDetailView: NSView {
       let title = UI.label(
         field.title, size: 12, weight: .semibold, color: .secondaryLabelColor)
       let value = UI.label(field.value)
-      value.lineBreakMode = .byCharWrapping
+      value.lineBreakMode = field.monospaced ? .byCharWrapping : .byWordWrapping
       value.isSelectable = true
       if field.monospaced { value.font = .monospacedSystemFont(ofSize: 12, weight: .regular) }
       value.setAccessibilityTitleUIElement(title)

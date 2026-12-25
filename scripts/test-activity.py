@@ -169,6 +169,52 @@ class ActivityTest(unittest.TestCase):
 
     # Compatibility
 
+    def test_git_requests_keep_their_details_and_warnings(self):
+        self.start()
+        self.add()
+        program = "/usr/bin/git"
+        digest = hashlib.sha256(Path(program).read_bytes()).hexdigest()
+        self.ok(
+            op="exec", scope=SCOPE, command=["git", "push", "origin", TOKEN],
+            commandTarget={
+                "workingDirectory": "/", "environmentDigest": "0" * 64,
+                "files": [{"role": "Program", "path": program, "resolvedPath": program,
+                           "digest": digest}],
+            },
+            commandContext={
+                "details": ["Branch: main", "Remote: origin https://example.invalid/r.git"],
+                "warnings": ["Repository hooks can run programs that read the credential: pre-push"],
+                "digest": "1" * 64,
+            })
+        operation = self.details(self.events("exec")[0])["operation"].splitlines()
+        self.assertIn("Command: git push origin '[REDACTED]'", operation)
+        self.assertIn("WARNING: Repository hooks can run programs that read the credential: pre-push",
+                      operation)
+        self.assertIn("Git and the programs it starts can read this credential.", operation)
+        self.assertIn("Branch: main", operation)
+
+    def test_a_failed_start_is_recorded_once_and_keeps_the_log_valid(self):
+        self.start()
+        self.add()
+        self.stop()
+        key = self.home / "dev-master.key"
+        saved = key.read_bytes()
+        key.unlink()
+        before = (self.home / "vault.enc").read_bytes()
+        for _ in range(3):  # The app retries by itself.
+            failed = subprocess.run([BIN / "secretbrokerd"], env=self.environment,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertIn("fatal (key-missing)", failed.stderr)
+        self.assertFalse(key.exists())
+        self.assertEqual((self.home / "vault.enc").read_bytes(), before)
+        key.write_bytes(saved)
+        self.start()
+        failures = self.events("start-failed")
+        self.assertEqual([event["scope"] for event in failures], ["key-missing"])
+        self.assertEqual(len(self.events("start-failed", outcome="failed")), 1)
+        self.assertTrue(self.ok(op="audit", verify=True)["auditChain"]["intact"])
+        self.assertTrue(released_format_is_intact(self.log.read_text().splitlines()))
+
     def test_versions_without_details_still_accept_the_log(self):
         self.start()
         self.add()

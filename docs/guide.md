@@ -785,7 +785,9 @@ end it or it expires.
 first. Filter it by credential or result. **Verified caller** is the program
 whose signature SecretBroker checked; the name below it is what the caller said.
 The status line shows whether the record chain is intact and when the records
-start. Records from earlier versions have fewer details.
+start. Records from earlier versions have fewer details. Editing a credential is
+recorded without its old or new value. If SecretBroker could not start, for
+example because the key was missing, History shows the reason once it runs again.
 
 History includes the approved command or operation. SecretBroker masks known
 values of that credential but cannot recognize other secrets in arguments, so

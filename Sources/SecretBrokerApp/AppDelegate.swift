@@ -59,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self?.auditNotices = []
         self?.daemon.confirmConnection()
         self?.manager?.serviceChanged()
+        self?.activity.connected()
       }
       self?.updateGrants(GrantsChanged(count: 0, nextExpiry: nil))
     }
@@ -87,11 +88,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     switch daemon.state {
     case .starting: break
     case .running:
+      activity.problem = nil
       problemShown = false
       startClient()
       agentConnection.introduceIfNeeded()
     case .stopped(let problem):
       NSLog("%@", "Could not start SecretBroker. \(problem.title). \(problem.reason)")
+      activity.problem = problem.title
       // The service may still answer, for example after a keychain prompt.
       if problem.kind == .notResponding { startClient() }
       showsProblem = !problemShown

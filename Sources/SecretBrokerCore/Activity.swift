@@ -232,6 +232,7 @@ extension AuditEvent {
     default: break
     }
     if ["audit-recovery", "audit-gap"].contains(mode) { return .approval }
+    if mode == "start-failed" { return .change }
     guard result == "OK", details?.unchanged != true else { return nil }
     if mode == "release" { return scope == "-" ? nil : .use }
     if ["expire", "panic"].contains(mode) || decision == "completed" { return .use }

@@ -730,7 +730,11 @@ final class Broker {
     // Prompts and cached approvals describe the old credential, including its name.
     storedRevisions[id] = UUID()
     approval.reset()
-    if deliveryChanged { revokeCredentialGrants(id) }
+    if deliveryChanged {
+      revokeCredentialGrants(id)
+    } else {
+      grants.rename(credentialSetID: id, to: name)
+    }
     record("OK")
 
     var r = RPCResponse(ok: true, requestID: rid)

@@ -5,7 +5,7 @@ import SecretBrokerCore
 struct IssuedGrant {
   let grant: Grant
   let client: ClientIdentity
-  let credentialName: String
+  var credentialName: String
   let operation: String
   /// The remembered approval that issued it, if any.
   let approvalID: String?
@@ -35,6 +35,14 @@ final class GrantManager {
 
   func commit(_ issued: IssuedGrant) {
     lock.withLock { grants[issued.grant.grantID] = issued }
+  }
+
+  func rename(credentialSetID: String, to name: String) {
+    lock.withLock {
+      for (id, issued) in grants where issued.grant.credentialSetID == credentialSetID {
+        grants[id]?.credentialName = name
+      }
+    }
   }
 
   @discardableResult

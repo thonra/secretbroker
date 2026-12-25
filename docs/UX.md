@@ -205,6 +205,10 @@ command does not make it flicker.
 - History shows events in plain language, loads older pages while scrolling, and
   filters by credential and result.
 - A caller's verified identity and the name it reported are separate fields.
+- Warnings from the approval prompt, such as those for Git hooks, are listed
+  separately from the request details.
+- While the service is stopped, the window shows the problem and loads by itself
+  once SecretBroker runs again. A failed start appears in History afterwards.
 - Audit problems appear in the window as the text of the existing menu notice,
   not as another alert.
 - The status line tells whether the record chain is intact and where it starts.
