@@ -42,6 +42,24 @@ int main(int argc, char **argv) {
 }
 """
 
+# Older versions could store two credentials with one name. The daemon no longer
+# creates them, so rename one directly in the isolated development vault.
+RENAME_IN_VAULT = r"""
+import CryptoKit
+import Foundation
+let arguments = CommandLine.arguments
+let vault = URL(fileURLWithPath: arguments[1] + "/vault.enc")
+let keyFile = URL(fileURLWithPath: arguments[1] + "/dev-master.key")
+let key = SymmetricKey(data: try Data(contentsOf: keyFile))
+let plain = try AES.GCM.open(.init(combined: Data(contentsOf: vault)), using: key)
+var blob = try JSONSerialization.jsonObject(with: plain) as! [String: Any]
+var sets = blob["sets"] as! [[String: Any]]
+sets[sets.firstIndex { $0["id"] as? String == arguments[2] }!]["name"] = arguments[3]
+blob["sets"] = sets
+let edited = try JSONSerialization.data(withJSONObject: blob)
+try AES.GCM.seal(edited, using: key).combined!.write(to: vault)
+"""
+
 
 def run(directory):
     path = directory / "broker.sock"
@@ -60,10 +78,15 @@ def run(directory):
         SECRETBROKER_DEV_FILEKEY="1", SECRETBROKER_DEV_ALLOW_UNSIGNED="1",
         SECRETBROKER_APPROVAL_TIMEOUT="8",
     )
-    with (directory / "daemon.log").open("wb") as log, subprocess.Popen(
-        [binaries / "secretbrokerd"], env=environment, stdin=subprocess.DEVNULL,
-        stdout=log, stderr=log,
-    ) as daemon:
+
+    def launch(log):
+        path.unlink(missing_ok=True)
+        return subprocess.Popen(
+            [binaries / "secretbrokerd"], env=environment, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=log,
+        )
+
+    with (directory / "daemon.log").open("ab") as log, launch(log) as daemon:
         try:
             wait_for(path.exists, 5)
 
@@ -83,6 +106,7 @@ def run(directory):
                     input="".join(json.dumps(frame) + "\n" for frame in (hello, request)),
                 ).stdout
                 assert "original-value" not in output and "replacement-value" not in output
+                assert "rotated-value" not in output
                 return json.loads(output.splitlines()[1])
 
             def prompted(choice, **request):
@@ -184,6 +208,19 @@ def run(directory):
                 fails_with(edit(**change), "INVALID_ARGS")
             assert stored()["name"] == "after"
 
+            other = succeeds(rpc(op="add", name="Other", value="other-value"))
+            other = other["credentials"][0]["id"]
+            before = stored()
+            for name in ("Other", "oTHER", " other ", "Ot\u200bher", "\uff2fther"):
+                response = edit(name=name, value="another-value")
+                fails_with(response, "INVALID_ARGS")
+                assert "already exists" in response["error"]["message"], response
+                assert stored() == before
+            response = succeeds(rpc(**execute))
+            assert response["grant"]["issuedVia"] == "session"
+            assert injects(response, "SECRETBROKER_TOKEN", "replacement-value")
+            print("PASS: a rename cannot take a name that another credential uses")
+
             home.chmod(0o500)
             try:
                 response = edit(name="unsaved", value="another-value")
@@ -209,6 +246,29 @@ def run(directory):
                         assert b"-value" not in file.read_bytes()
             print("PASS: edits are audited without values")
             approver.close()
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=5)
+
+    source = directory / "rename.swift"
+    source.write_text(RENAME_IN_VAULT)
+    rename = directory / "rename-in-vault"
+    subprocess.run(["xcrun", "swiftc", source, "-o", rename], check=True)
+    subprocess.run([rename, home, other, "after"], check=True)
+    with (directory / "daemon.log").open("ab") as log, launch(log) as daemon:
+        try:
+            wait_for(path.exists, 5)
+            names = [c["name"] for c in succeeds(rpc(op="list"))["credentials"]]
+            assert names == ["after", "after"], names
+            succeeds(edit(name="after", value="rotated-value"))
+            approver = Channel(path, approver=True)
+            assert injects(prompted("once", **execute), "SECRETBROKER_TOKEN", "rotated-value")
+            fails_with(edit(name="AFTER"), "INVALID_ARGS")
+            succeeds(edit(name="distinct"))
+            succeeds(edit(name="Distinct"))
+            assert stored()["name"] == "Distinct"
+            approver.close()
+            print("PASS: an existing duplicate can change its value or take an unused name")
         finally:
             daemon.terminate()
             daemon.wait(timeout=5)

@@ -747,7 +747,7 @@ Command Providers, and External Secrets are rejected with `INVALID_ARGS`.
 | Field | Effect |
 |---|---|
 | `credentialSetID` | Required. |
-| `name` | New name. |
+| `name` | New name. A change must follow the [credential name](#credential-names) rules. |
 | `value` | New value. It must not be empty. |
 | `envNames` | Replaces the list. An empty array restores the default. |
 | `header` | Replaces the proxy header. An empty string restores the default. |

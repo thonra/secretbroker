@@ -64,7 +64,7 @@ This file records user-visible changes to SecretBroker.
   deleting a credential now need approval in the menu-bar app when requested
   outside it. These commands fail when the app is not running, so scripts that
   relied on them running unattended need a change.
-- A new credential can no longer reuse an existing credential's name.
+- A new or renamed credential can no longer reuse an existing credential's name.
 
 ### Security
 

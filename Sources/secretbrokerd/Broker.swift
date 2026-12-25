@@ -525,6 +525,7 @@ final class Broker {
       throw SBError(.invalidArgs, "only a stored Secret can be edited")
     }
     let name = try req.name.map(validatedCredentialName) ?? existing.name
+    if name != existing.name { try requireUnusedName(name, except: id) }
     let value = req.value ?? existing.tokenValue
     guard value?.isEmpty == false else {
       throw SBError(.invalidArgs, "the value must not be empty")

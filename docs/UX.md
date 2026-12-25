@@ -160,7 +160,9 @@ App; the CLI and MCP server cannot change a stored Secret.
 
 A new value, environment variable list, or proxy header ends the credential's
 active grants and reusable approvals. A rename alone keeps active grants but asks
-again before the next use, because approvals name the credential.
+again before the next use, because approvals name the credential. A name that
+another credential uses is rejected in the form. A credential that already shares
+its name can still change its other settings.
 
 ### Reveal and copy
 

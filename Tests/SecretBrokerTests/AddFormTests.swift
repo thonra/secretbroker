@@ -130,6 +130,47 @@ final class AddFormTests: XCTestCase {
   }
 
   @MainActor
+  func testRejectedRenameIsShownAndKeepsTheDraft() async throws {
+    let stored = CredentialMeta(
+      from: CredentialSet(
+        id: "fixture", name: "before", type: .token, scopes: [], source: "manual",
+        sensitive: true, createdAt: Date(), tokenValue: "fictional-2026"))
+    let problem = "Not saved: a credential named 'taken' already exists; choose another name"
+    let save: @MainActor (AddForm.Draft) async -> String? = { $0.name == "taken" ? problem : nil }
+    let draft = try await useSheet(editing: stored, save: save) { sheet in
+      let fields = inputs(in: sheet)
+      let entered = [
+        "Name": "taken", "New value": "synthetic value", "Environment variables": "DEMO_TOKEN",
+        "Proxy header": "X-API-Key",
+      ]
+      for (label, text) in entered { fields[label]?.stringValue = text }
+      let save = try XCTUnwrap(button("Save", in: sheet))
+      save.performClick(nil)
+      try await settle { save.isEnabled }
+      XCTAssertNotNil(sheet.sheetParent)
+      XCTAssertEqual(message(in: sheet), problem)
+      XCTAssertEqual(fields.mapValues(\.stringValue), entered)
+      fields["Name"]?.stringValue = "free"
+      save.performClick(nil)
+    }
+    XCTAssertEqual(draft?.name, "free")
+    XCTAssertEqual(draft?.value, "synthetic value")
+  }
+
+  @MainActor
+  func testAnUntouchedNameIsSavedExactlyAsStored() async throws {
+    let stored = CredentialMeta(
+      from: CredentialSet(
+        id: "fixture", name: " legacy ", type: .token, scopes: [], source: "manual",
+        sensitive: true, createdAt: Date(), tokenValue: "fictional-2026"))
+    let draft = try await useSheet(editing: stored) { sheet in
+      inputs(in: sheet)["New value"]?.stringValue = "synthetic value"
+      try XCTUnwrap(button("Save", in: sheet)).performClick(nil)
+    }
+    XCTAssertEqual(draft?.name, " legacy ")
+  }
+
+  @MainActor
   func testFocusingAFieldInAFormWindowScrollsItFullyIntoView() async {
     _ = NSApplication.shared
     let size = NSSize(width: 380, height: 140)

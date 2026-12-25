@@ -14,7 +14,8 @@ final class AddForm: NSObject {
 
   private static let width: CGFloat = 420
   private let window: NSWindow
-  private let isEditing: Bool
+  private let storedName: String?
+  private var isEditing: Bool { storedName != nil }
   private let save: @MainActor (Draft) async -> String?
   private let name = NSTextField()
   private let value = NSSecureTextField()
@@ -44,7 +45,7 @@ final class AddForm: NSObject {
   ) {
     let heading = credential == nil ? "Add Secret" : "Edit Secret"
     window = UI.formWindow(title: heading, width: Self.width)
-    isEditing = credential != nil
+    storedName = credential?.name
     self.save = save
     super.init()
     if isEditing { add.title = "Save" }
@@ -229,8 +230,11 @@ final class AddForm: NSObject {
   }
 
   private var draft: Draft {
-    Draft(
-      name: name.stringValue.trimmingCharacters(in: .whitespaces),
+    // Trimming an untouched name would turn a value change into a rename.
+    let enteredName = name.stringValue
+    return Draft(
+      name: enteredName == storedName
+        ? enteredName : enteredName.trimmingCharacters(in: .whitespaces),
       scopes: splitList(scope.stringValue), envNames: splitList(env.stringValue),
       header: header.stringValue.trimmingCharacters(in: .whitespaces), value: value.stringValue)
   }

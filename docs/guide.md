@@ -651,8 +651,8 @@ a policy from the CLI asks for approval in the menu-bar app. The command fails
 if the app is not running. Changes you make in the app's own windows do not ask
 twice. Removing a scope, tightening a policy, and revoking grants never ask.
 
-Each credential needs its own name. SecretBroker rejects a new credential whose
-name matches an existing one, even if only the case differs.
+Each credential needs its own name. SecretBroker rejects a new or renamed
+credential whose name matches an existing one, even if only the case differs.
 
 ## Configure policies
 
