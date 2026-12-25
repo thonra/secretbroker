@@ -252,6 +252,7 @@ public struct RPCRequest: Codable, Sendable {
   public var format: String?  // state format: playwright|netscape|header
   public var command: [String]?  // exec
   public var commandContext: CommandContext?  // exec
+  public var commandTarget: CommandTarget?  // exec
   public var inject: String?  // cookiejar|env|header
   public var raw: Bool?  // get --raw
   // management

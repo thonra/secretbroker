@@ -124,6 +124,51 @@ public func runCoreChecks() -> [String] {
       && GitInvocation.redactedURL("https://h.example/a@b") == "https://h.example/a@b"
   }
 
+  // MARK: - Command target
+
+  check("command target follows PATH order, links, interpreters and env") {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("sb-target-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = root.appendingPathComponent("first")
+    let second = root.appendingPathComponent("second")
+    for directory in [first, second] {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    func write(_ url: URL, _ text: String, mode: Int = 0o700) throws {
+      try Data(text.utf8).write(to: url)
+      try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+    try write(first.appendingPathComponent("tool"), "not executable", mode: 0o600)
+    try write(second.appendingPathComponent("tool"), "#!/usr/bin/env helper\n")
+    try write(second.appendingPathComponent("helper"), "#!/bin/sh\n")
+    try write(root.appendingPathComponent("run.py"), "print()\n", mode: 0o600)
+    let environment = ["PATH": "\(first.path):\(second.path):/bin:/usr/bin"]
+    func target(_ command: [String], _ environment: [String: String]) throws -> CommandTarget {
+      try CommandTarget.resolve(
+        command: command, environment: environment, workingDirectory: root.path)
+    }
+    let tool = try target(["tool"], environment)
+    let viaEnv = try target(["env", "A=b", "tool"], environment)
+    let shell = try target(["sh", "-x", "run.py"], environment)
+    let reordered = try target(["tool"], ["PATH": "\(second.path):/bin"])
+    try write(second.appendingPathComponent("helper"), "#!/bin/sh\n# changed\n")
+    let changed = try target(["tool"], environment)
+    return tool.files.map(\.path)
+      == [second.appendingPathComponent("tool").path, second.appendingPathComponent("helper").path]
+      && tool.files.map(\.role) == ["Program", "Interpreter"]
+      && viaEnv.files.last?.path == second.appendingPathComponent("tool").path
+      && shell.files.last?.role == "Script"
+      && shell.files.last?.path.hasSuffix("/run.py") == true
+      && tool.files == reordered.files && tool != reordered
+      && changed != tool
+      && CommandTarget.childEnvironment(["DYLD_X": "1", "A": "1"], adding: ["A": "2"]) == ["A": "2"]
+  }
+  checkThrows("command target rejects a missing program") {
+    _ = try CommandTarget.resolve(
+      command: ["no-such-program"], environment: ["PATH": "/bin"], workingDirectory: "/")
+  }
+
   // MARK: - Scope
 
   check("exact host matches host + domain cookie") {

@@ -182,30 +182,32 @@ func runExec(_ args: inout [String]) -> Never {
   let envNames = popAllValues("--env", &left)
   guard let scope = popValue("--scope", &left) else { die("--scope required") }
 
-  var req = RPCRequest(op: "exec")
-  req.scope = scope
-  req.ttl = ttl
-  req.clientLabel = label
-  req.command = command
-  req.account = account
-  if !envNames.isEmpty { req.envNames = envNames }
-
   var activeGrantID: String?
   do {
+    let environment = ProcessInfo.processInfo.environment
+    let target = try CommandTarget.resolve(command: command, environment: environment)
+    var req = RPCRequest(op: "exec")
+    req.scope = scope
+    req.ttl = ttl
+    req.clientLabel = label
+    req.command = command
+    req.commandTarget = target
+    req.account = account
+    if !envNames.isEmpty { req.envNames = envNames }
     let resp = try CLIClient.send(req, clientLabel: label)
     guard resp.ok else { exit(printResponse(resp, json: json)) }
     activeGrantID = resp.grant?.grantID
 
+    let launch = try target.launch(
+      arguments: (resp.injectArgs ?? []) + command.dropFirst())
     let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    var finalArgs = [command[0]]
-    if let inj = resp.injectArgs { finalArgs += inj }
-    finalArgs += Array(command.dropFirst())
-    proc.arguments = finalArgs
-    var env = ProcessInfo.processInfo.environment
-    for (k, v) in resp.injectEnv ?? [:] { env[k] = v }
-    proc.environment = env
+    proc.executableURL = URL(fileURLWithPath: launch.executable)
+    proc.arguments = launch.arguments
+    proc.currentDirectoryURL = URL(fileURLWithPath: target.workingDirectory)
+    proc.environment = CommandTarget.childEnvironment(
+      environment, adding: resp.injectEnv ?? [:])
 
+    try target.requireUnchanged(command: command, environment: environment)
     try proc.run()
     proc.waitUntilExit()
 
@@ -242,6 +244,7 @@ func runGit(scope: String, account: String?, label: String?, gitArgs: [String]) 
     req.account = account
     req.command = ["git"] + gitArgs
     req.commandContext = context
+    req.commandTarget = git.target
     let resp = try CLIClient.send(req, clientLabel: label)
     guard resp.ok else { exit(printResponse(resp, json: false)) }
     activeGrantID = resp.grant?.grantID
@@ -260,8 +263,9 @@ func runGit(scope: String, account: String?, label: String?, gitArgs: [String]) 
     }
     let dir = "\(NSTemporaryDirectory())sbgit-\(UUID().uuidString)"
     defer { try? FileManager.default.removeItem(atPath: dir) }
-    let proc = git.process(
-      extraEnvironment: try git.askpassEnvironment(directory: dir, token: token))
+    let proc = try git.process(
+      extraEnvironment: git.askpassEnvironment(directory: dir, token: token))
+    try git.target.requireUnchanged(command: req.command ?? [], environment: git.environment)
     try proc.run()
     proc.waitUntilExit()
     try? FileManager.default.removeItem(atPath: dir)  // exit() skips the deferred removal

@@ -520,6 +520,19 @@ construct an `Authorization` header. For a Secret-backed HTTP request, use
 `grant`, or run a trusted script that reads the injected environment variable
 and constructs the request.
 
+The approval panel shows the working directory and the absolute path of the
+program that will run. When it can identify them, it also shows a script's
+interpreter, the script passed to an interpreter such as `python3`, or the
+program started by `env`. A reusable approval applies only while the command,
+directory, `PATH`, and the content of those files stay the same. SecretBroker
+checks them again after approval and does not start the command if anything
+changed.
+
+SecretBroker does not track libraries, modules, configuration, data files, or
+other programs that the command loads or starts, and it does not check
+environment variables other than `PATH` and `DEVELOPER_DIR`. A small interval
+remains between the final check and the moment macOS opens the program.
+
 The child runs with your macOS user's permissions. The default five-minute
 grant TTL controls cleanup of broker-owned files, with a periodic sweep after
 expiry. It sets no time limit on the process. CLI stdout and stderr go to the
@@ -599,8 +612,8 @@ secretbroker git --scope github.com -- \
 ```
 
 Use a Secret containing a token the Git server accepts. The approval panel
-shows the complete Git command, the current branch, and the repository's
-remotes. A reusable approval applies only to the same arguments and the same
+shows the complete Git command, the working directory, the Git program, the
+current branch, and the repository's remotes. A reusable approval applies only to the same arguments and the same
 repository settings, remotes, branch, and hooks.
 
 Git receives the token only for servers inside the approved scope. If a remote,

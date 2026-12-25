@@ -277,7 +277,7 @@ The UI marks `clientLabel` as self-reported and displays `clientIdentity`
 separately. Control characters in command arguments and labels are escaped
 before display. For `exec`, the summary contains the complete requested
 executable, arguments, and requested environment-variable names, followed by any
-[`commandContext`](#git) lines. Commands whose
+[`commandTarget`](#exec) and [`commandContext`](#git) lines. Commands whose
 displayed form exceeds 1,024 UTF-8 bytes are rejected. Other release modes
 describe the state file or proxy operation. Session and window approvals are
 cached for the exact requested scope, validated code signature/CDHash,
@@ -516,6 +516,40 @@ same path. When the executable's basename is `curl`, `injectArgs` contains
 `--cookie <jar-path>`. The jar is empty for a Secret. A Secret sets
 `SECRETBROKER_TOKEN`, its compatibility alias `KEYBROKER_TOKEN`, and the union
 of validated names configured on the credential or requested for this call.
+
+Before the request, the client resolves the program the way `execvp` does and
+sends the optional `commandTarget` field:
+
+```json
+{
+  "workingDirectory": "/Users/me/project",
+  "files": [
+    {"role": "Program", "path": "/Users/me/project/deploy.sh",
+     "resolvedPath": "/Users/me/project/deploy.sh", "digest": "<SHA-256>"},
+    {"role": "Interpreter", "path": "/bin/sh", "resolvedPath": "/bin/sh", "digest": "<SHA-256>"}
+  ],
+  "environmentDigest": "<SHA-256 of PATH and DEVELOPER_DIR>"
+}
+```
+
+The first file is the program named by the command. Up to three more identify
+the interpreter of a script, the first script file passed to a known
+interpreter, or the program started by `env`. The approval summary shows every
+path, and the whole object is part of the reuse key. The daemon relies on the
+signed client for these values and does not open the files itself.
+
+After approval the client resolves the target again. If it differs, the client
+releases the grant and returns `APPROVAL_DENIED`. Otherwise it starts the
+resolved path directly, in the approved directory, without `DYLD_*` variables.
+macOS has no call that executes an already opened file, so a replacement between
+this check and the launch is not detected. Libraries, imported modules, data
+files, other environment variables, and programs that the command starts are not
+covered. The program behind an Apple launcher such as `/usr/bin/git` is covered
+only through `DEVELOPER_DIR`.
+
+A daemon that receives `exec` without `commandTarget`, as older clients send it,
+adds a `WARNING:` line and allows one-time approval only. Older daemons ignore
+the field; the new client still refuses to run a target that changed.
 
 `--` separates CLI options from child argv. Exec never converts a Secret into
 an HTTP authentication header. A bare curl command therefore authenticates

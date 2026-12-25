@@ -8,6 +8,7 @@ struct GitCommand {
   let scope: Scope
   let invocation: GitInvocation
   let environment: [String: String]
+  let target: CommandTarget
 
   init(arguments: [String], scope: String) throws {
     self.arguments = arguments
@@ -15,12 +16,15 @@ struct GitCommand {
     invocation = try GitInvocation(arguments)
     environment = try GitInvocation.environment(
       from: ProcessInfo.processInfo.environment, scope: self.scope)
+    target = try CommandTarget.resolve(command: ["git"] + arguments, environment: environment)
   }
 
-  func process(extraEnvironment: [String: String]) -> Process {
+  func process(extraEnvironment: [String: String]) throws -> Process {
+    let launch = try target.launch(arguments: GitInvocation.credentialArguments + arguments)
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    process.arguments = ["git"] + GitInvocation.credentialArguments + arguments
+    process.executableURL = URL(fileURLWithPath: launch.executable)
+    process.arguments = launch.arguments
+    process.currentDirectoryURL = URL(fileURLWithPath: target.workingDirectory)
     process.environment = environment.merging(extraEnvironment) { $1 }
     return process
   }
@@ -121,9 +125,11 @@ struct GitCommand {
   }
 
   private func query(_ command: [String]) -> Data? {
+    guard let launch = try? target.launch(arguments: invocation.globalArguments + command) else {
+      return nil
+    }
     let result = try? ProcessGroupExecution.run(
-      executable: "/usr/bin/env",
-      arguments: ["git"] + invocation.globalArguments + command,
+      executable: launch.executable, arguments: launch.arguments,
       environment: environment, captureLimit: 4 * 1_024 * 1_024,
       cancellation: CommandCancellation(), shouldCancel: { false })
     guard let result, result.exitCode == 0, !result.stdoutTruncated else { return nil }

@@ -56,6 +56,11 @@ This file records user-visible changes to SecretBroker.
 
 ### Security
 
+- Command approvals show the working directory and resolved program path. They
+  bind the directory, `PATH`, and the content of the program and a recognized
+  interpreter or script, in the CLI and MCP server. A command does not start if
+  any of these change during approval. Requests from older clients need approval
+  every time.
 - `secretbroker git` approvals show and bind the complete arguments, remotes,
   branch, and repository settings. Passwords are supplied only to servers in the
   approved scope. Options that run other programs are refused, and hooks or
