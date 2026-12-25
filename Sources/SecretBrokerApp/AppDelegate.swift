@@ -9,6 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var panicInProgress = false
   private var lastPanicResult: (status: String, detail: String)?
   private var lastApprovalNotice: String?
+  private var auditNotices: [String] = [] {
+    didSet { updateStatusIcon() }
+  }
   private lazy var approvals = ApprovalController(
     client: client,
     onRequestEnded: { [weak self] title in
@@ -32,12 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       DispatchQueue.main.async { UI.info(message) }
     }
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    if let icon = NSImage(systemSymbolName: "key.fill", accessibilityDescription: "SecretBroker") {
-      icon.isTemplate = true
-      statusItem.button?.image = icon
-    } else {
-      statusItem.button?.title = "🔑"
-    }
+    updateStatusIcon()
 
     let menu = NSMenu()
     menu.delegate = self
@@ -53,6 +51,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     client.onConnectionChange = { [weak self] connected in
       if !connected { self?.approvals.disconnect() }
+      // The daemon sends its current notices after every connection.
+      if connected { self?.auditNotices = [] }
+    }
+    client.onAuditNotices = { [weak self] notices in
+      guard let self else { return }
+      let isNew = !Set(notices).isSubset(of: self.auditNotices)
+      self.auditNotices = notices
+      if isNew {
+        self.showFeedback(Self.auditTitle, detail: notices.joined(separator: "\n\n"))
+      }
     }
     client.onProviderLaunch = { [weak self] request in
       self?.providerSessions.launch(request)
@@ -75,6 +83,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       .applying(.init(paletteColors: [connected ? .systemGreen : .systemRed]))
     header.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
       .withSymbolConfiguration(dot)
+    if !auditNotices.isEmpty {
+      add(
+        menu, "\(Self.auditTitle)…", #selector(showAuditNotices),
+        symbol: "exclamationmark.triangle.fill")
+    }
     menu.addItem(.separator())
     add(menu, "Open Credential Manager", #selector(openManager), key: "o", symbol: "macwindow")
     if Bundle.main.bundleIdentifier == "com.secretbroker.app", connected {
@@ -107,6 +120,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let it = menu.addItem(withTitle: title, action: sel, keyEquivalent: key)
     it.target = self
     if let symbol { it.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+  }
+
+  private static let auditTitle = "Audit Log Needs Attention"
+
+  private func updateStatusIcon() {
+    guard let button = statusItem?.button else { return }
+    let warning = !auditNotices.isEmpty
+    let description = warning ? "SecretBroker: \(Self.auditTitle)" : "SecretBroker"
+    button.toolTip = warning ? description : nil
+    let symbol = warning ? "exclamationmark.triangle.fill" : "key.fill"
+    if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: description) {
+      icon.isTemplate = true
+      button.image = icon
+    } else {
+      button.title = "🔑"
+    }
+  }
+
+  @objc private func showAuditNotices() {
+    UI.info("\(Self.auditTitle)\n\n" + auditNotices.joined(separator: "\n\n"))
   }
 
   @objc private func openManager() {

@@ -54,8 +54,14 @@ This file records user-visible changes to SecretBroker.
   retries for rapid failures. The app login agent no longer uses KeepAlive, so
   an explicit Quit remains quit.
 
+- A damaged audit log no longer prevents startup. SecretBroker keeps the damaged
+  file, starts a new log, and shows in the app and CLI that the record chain is
+  interrupted.
+
 ### Security
 
+- Failed audit writes now produce a warning in the app, CLI, and MCP results. A
+  gap in the log is recorded when writing resumes.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,

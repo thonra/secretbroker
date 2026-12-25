@@ -181,6 +181,8 @@ final class Broker {
     }
   }
 
+  var auditWriteWarning: String? { audit.writeWarning }
+
   private func route(
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
@@ -247,6 +249,8 @@ final class Broker {
       vaultState: "unlocked", credentialCount: vault.count + externalStore.count,
       activeGrants: grants.activeCount,
       activeAcquisitions: acquisitions.activeCount + externalLoaderManager.activeCount)
+    let notices = audit.notices
+    r.status?.auditNotices = notices.isEmpty ? nil : notices
     return r
   }
 
@@ -303,6 +307,7 @@ final class Broker {
         v.ok
         ? "audit chain OK (\(v.count) event(s))"
         : "TAMPER DETECTED at event #\(v.brokenAt ?? -1) (\(v.count) valid before it)"
+      for notice in audit.notices { r.message! += "\nWARNING: \(notice)" }
       return r
     }
     r.audit = audit.read(sinceSeconds: req.since.flatMap(parseDuration))

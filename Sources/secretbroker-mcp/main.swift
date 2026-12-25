@@ -177,19 +177,27 @@ let authoringGuide = """
 
 // MARK: - daemon client
 
+/// Warnings for the tool call on this thread. Each call runs on one thread.
+var callWarnings: [String] {
+  get { Thread.current.threadDictionary["warnings"] as? [String] ?? [] }
+  set { Thread.current.threadDictionary["warnings"] = newValue }
+}
+
 func daemonSend(_ req: RPCRequest, label: String?) -> RPCResponse? {
-  try? BrokerRPCClient.sendResolvingAcquisition(
-    req, clientLabel: label,
-    progress: { info in logErr("acquisition \(info.id): \(info.state.rawValue)") })
+  daemonSend(req, label: label, cancelled: { false })
 }
 
 func daemonSend(
   _ req: RPCRequest, label: String?, cancelled: @escaping () -> Bool
 ) -> RPCResponse? {
-  try? BrokerRPCClient.sendResolvingAcquisition(
+  let response = try? BrokerRPCClient.sendResolvingAcquisition(
     req, clientLabel: label,
     progress: { info in logErr("acquisition \(info.id): \(info.state.rawValue)") },
     cancelled: cancelled)
+  for warning in response?.warnings ?? [] where !callWarnings.contains(warning) {
+    callWarnings.append(warning)
+  }
+  return response
 }
 
 func errText(_ resp: RPCResponse) -> String {
@@ -519,11 +527,16 @@ while let line = readLine(strippingNewline: true) {
         cancellations.finish(key)
         toolCalls.leave()
       }
+      callWarnings = []
       let (text, isError) = handleTool(
         name, args, cancelled: { cancellations.isCancelled(key) })
       respond(
         id: id,
-        result: ["content": [["type": "text", "text": text]], "isError": isError])
+        result: [
+          "content": ([text] + callWarnings.map { "WARNING: \($0)" }).map {
+            ["type": "text", "text": $0]
+          }, "isError": isError,
+        ])
     }
 
   case "notifications/cancelled", "$/cancelRequest":

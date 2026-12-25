@@ -59,7 +59,10 @@ SecretBroker does not defend against:
 - continued access to credentials, files, or responses already copied before
   [revocation](docs/guide.md#audit-and-emergency-revocation);
 - compromise of the browser profile, login Keychain, daemon process, or signing identity;
-- deletion or wholesale replacement of the audit log by a process with filesystem access.
+- deletion or wholesale replacement of the audit log by a process with filesystem access,
+  or removal of a kept damaged log and its notice;
+- operations that complete while the audit log cannot be written. They produce a
+  warning but no record.
 
 Command-provider recipes are user-approved code that runs with the current
 macOS user's permissions. When Parse is configured, SecretBroker pipes at most

@@ -890,6 +890,53 @@ values never appear in audit fields.
 
 The audit file is append-only by convention and owner-only by permissions. `audit --verify` rejects malformed records and hash mismatches. Rotation starts a new independent chain.
 
+### Damaged log
+
+At startup the daemon verifies `audit.log`. If verification fails, it renames
+the file without changing its contents and starts a new chain:
+
+| New name | Finding |
+|---|---|
+| `audit.log.incomplete-<time>` | Only the last record is malformed, and it has no line ending |
+| `audit.log.invalid-<time>` | Any other failure, including an unreadable file or a hash mismatch |
+
+An interrupted write leaves an incomplete last record, but so can an edit. The
+daemon reports both findings as an interrupted chain and never calls either one
+harmless. The first event of the new chain has mode `audit-recovery` and result
+`CHAIN_INTERRUPTED`. Its `scope` holds the new file name, the number of valid
+events before the damage, and the SHA-256 of the kept file. If the rename
+fails, the daemon does not start.
+
+The notice remains, including after a restart, until the kept file is moved
+out of the support directory. Older daemons refuse to start on a damaged log
+and ignore kept files.
+
+### Failed writes
+
+Operations continue when an audit record cannot be written. While writes fail,
+every response to a trusted client carries a top-level `warnings` array of
+strings. The CLI prints each warning to standard error. MCP adds a separate
+text item that starts with `WARNING:` after the tool result. Exit codes and
+`isError` do not change. Older clients ignore the field.
+
+A record is written completely or removed again, and a lost event does not
+advance the chain. When writes work again, an event with mode `audit-gap` and
+result `WRITE_FAILED` records how many events were lost, before the next event.
+The count covers the current daemon process.
+
+### Notices
+
+`status` returns current problems in `auditNotices`, and `audit --verify`
+prints them after its result. The daemon also sends the full list to the App on
+connection and whenever it changes. An empty list clears earlier notices:
+
+```json
+{"op":"audit_notice","notices":["The audit log failed verification. ..."]}
+```
+
+Older Apps ignore this frame.
+
+
 This design is tamper-evident within a retained file, not tamper-proof against the same user.
 
 ## Known limitations

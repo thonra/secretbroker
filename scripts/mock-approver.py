@@ -48,6 +48,10 @@ while True:
                 "--challenge", req["challenge"],
             ])
         continue
+    if req.get("op") == "audit_notice":
+        sys.stderr.write(f"[mock-approver:{mode}] audit notices: {json.dumps(req['notices'])}\n")
+        sys.stderr.flush()
+        continue
     if req.get("op") != "approval_request":
         continue
     sys.stderr.write(f"[mock-approver:{mode}] request kind={req.get('kind','release')} scope={req['scope']} client={req.get('clientLabel')}\n")

@@ -11,6 +11,7 @@ final class ApproverClient {
   var onRequest: ((ApprovalRequest, Date) -> Void)?
   var onCancellation: ((ApprovalCancelled) -> Void)?
   var onProviderLaunch: ((ProviderLaunchRequest) -> Void)?
+  var onAuditNotices: (([String]) -> Void)?
   var onConnectionChange: ((Bool) -> Void)?
 
   private var fd: Int32 = -1
@@ -89,6 +90,10 @@ final class ApproverClient {
             ProviderLaunchRequest.self, from: line)
         else { continue }
         DispatchQueue.main.async { [weak self] in self?.onProviderLaunch?(request) }
+      case "audit_notice":
+        guard let notice = try? WireJSON.decoder.decode(AuditNotice.self, from: line)
+        else { continue }
+        DispatchQueue.main.async { [weak self] in self?.onAuditNotices?(notice.notices) }
       default:
         continue
       }

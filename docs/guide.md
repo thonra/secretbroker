@@ -668,6 +668,17 @@ secretbroker audit --verify
 secretbroker panic
 ```
 
+If the audit log is damaged when the app starts, SecretBroker keeps it under a
+new name in `~/Library/Application Support/SecretBroker` and starts a new log.
+The menu-bar icon changes to a warning triangle, and the menu shows **Audit Log
+Needs Attention**. The record chain is interrupted at that point. A power loss
+or full disk can leave an incomplete last record, but so can an edit, so review
+the kept file. Move it elsewhere to dismiss the notice after the next restart.
+
+If a record cannot be written, for example because the disk is full, the
+operation still completes. The app, the CLI, and MCP results show a warning.
+Free up space or fix the file's permissions to resume recording.
+
 Use **Revoke All Grants** in the menu bar or `secretbroker panic` in Terminal.
 The daemon withdraws pending approvals, revokes grants, cancels running
 acquisitions, clears cached approvals and External Secret values, and removes

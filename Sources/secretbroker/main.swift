@@ -104,6 +104,7 @@ func printResponse(_ resp: RPCResponse, json: Bool) -> Int32 {
     print("credentials:  \(s.credentialCount)")
     print("active grants:\(s.activeGrants)")
     print("acquisitions: \(s.activeAcquisitions ?? 0)")
+    for notice in s.auditNotices ?? [] { print("WARNING: \(notice)") }
   }
   if let sc = resp.scopes {
     if sc.isEmpty { print("(no scopes)") }

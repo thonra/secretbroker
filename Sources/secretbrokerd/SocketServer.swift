@@ -159,7 +159,7 @@ final class SocketServer {
       return
     }
 
-    let response = broker.handle(
+    var response = broker.handle(
       req, client: client,
       disconnected: {
         var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -171,6 +171,9 @@ final class SocketServer {
         // without sending a frame so half-closed clients can still read it.
         return send(fd, nil, 0, MSG_DONTWAIT) < 0 && errno != EINTR && errno != EAGAIN
       })
+    if client.trusted == true, let warning = broker.auditWriteWarning {
+      response.warnings = [warning]
+    }
     if !sbWriteLine(fd, encode(response)) {
       broker.abandon(req, response: response, client: client)
     }
