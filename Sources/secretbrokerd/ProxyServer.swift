@@ -77,6 +77,16 @@ final class ProxyServer {
     while true {
       let cfd = accept(listenFD, nil, nil)
       if cfd < 0 { continue }
+      // A write to a client that has left must fail, not end the daemon. If the
+      // option cannot be set, serve nothing on this connection.
+      var enabled: Int32 = 1
+      guard
+        setsockopt(
+          cfd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0
+      else {
+        close(cfd)
+        continue
+      }
       DispatchQueue.global().async { [weak self] in self?.handle(cfd) }
     }
   }
