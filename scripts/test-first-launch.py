@@ -246,8 +246,9 @@ class FirstLaunchTest(unittest.TestCase):
         config.write_text("user configuration")
         old_inode = self.bin.stat().st_ino
         self.launch()
+        # The stand-ins for old tools run every core check, so do not ask them for a status.
+        self.wait_until(lambda: self.bin.stat().st_ino != old_inode)
         self.wait_until(self.healthy)
-        self.assertNotEqual(self.bin.stat().st_ino, old_inode)
         self.assertEqual(config.read_text(), "user configuration")
         self.assertEqual(vault.read_bytes(), vault_before)
         credentials = subprocess.check_output([self.bin / "secretbroker", "list"], env=self.env)
