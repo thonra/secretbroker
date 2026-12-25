@@ -60,10 +60,11 @@ shows less of the history:
   or other new details. It can also list `audit-retention` entries, which only
   connect the log files.
 - It does not show the older records in `audit.log.1` and `audit.log.kept`. When
-  its log fills up, it replaces `audit.log.1`, and those records are lost.
+  its log fills up, it replaces `audit.log.1`, and the records in that file are
+  lost. It leaves `audit.log.kept` as it is.
 
-After you upgrade again, History shows the records that are still there and the
-date since when they are complete.
+After you upgrade again, History shows the records in `audit.log.kept` and the
+other files again, and the date since when the records are complete.
 
 ## Build and install from source
 
@@ -836,8 +837,8 @@ complete. If older records may be missing, they add a date for each kind that is
 complete for longer. This includes records removed by an earlier version, lost
 with a missing or damaged file, or not written because the disk was full.
 Earlier versions still read and verify the log after a downgrade. They do not
-show the details or the kept older records, and they discard older records when
-the log fills up.
+show the details or the kept older records. When the log fills up, they discard
+the previous full log but leave the kept older records in place.
 
 If the audit log is damaged when the app starts or when a full log is replaced,
 SecretBroker keeps it under a

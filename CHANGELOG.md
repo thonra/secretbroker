@@ -26,8 +26,10 @@ This file records user-visible changes to SecretBroker.
   damaged file, or that could not be written are not counted as present.
 - Audit records limit the length of callers' names and other text from requests,
   and mark where it was shortened. Known credential values are masked in names.
-- `secretbroker audit` escapes control characters and line breaks. Its `--json`
-  output is unchanged.
+- `secretbroker audit` escapes control characters and line breaks. In its
+  `--json` output, the event format is unchanged except for the added `detail`
+  and `detailHash` fields. The output now includes older logs, and a `message`
+  once older records may be missing.
 - Ending a grant in the app also forgets the approval that issued it.
 - `secretbroker audit` includes older logs.
 
