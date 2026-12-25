@@ -155,7 +155,7 @@ LOADER_REVISION=$(echo "$LOADER_RESPONSE" | /usr/bin/python3 -c 'import json,sys
 # External Secret approval needs the two External capabilities.
 kill "$APPROVER_PID"
 wait "$APPROVER_PID" 2>/dev/null || true
-export SECRETBROKER_TEST_APPROVER_CAPABILITIES="external-secret-v1,external-loader-library-v1"
+export SECRETBROKER_TEST_APPROVER_CAPABILITIES="external-secret-v1,external-loader-library-v1,management-approval-v1"
 python3 scripts/mock-approver.py approve once 2>>"$TMP/approver.log" & APPROVER_PID=$!
 pause 0.5
 

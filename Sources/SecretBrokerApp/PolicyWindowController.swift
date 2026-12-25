@@ -171,7 +171,7 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
         await UI.confirm(
           "Delete policy “\(p.scope) [\(p.clientLabel)]”?",
           informative:
-            "Requests for this scope and client will return to the default each-time policy.",
+            "Requests for this scope and client will use the next matching policy, which may ask less often.",
           destructive: "Delete", on: window
         )
       else { return }

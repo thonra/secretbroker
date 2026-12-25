@@ -63,6 +63,7 @@ Run the integration tests relevant to the change:
 ./test-proxy.sh
 ./test-hardening.sh
 ./test-request-scope.sh
+./test-management.sh
 ./test-protocol.sh
 ./test-command-provider.sh
 ./test-external-secret.sh

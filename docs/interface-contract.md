@@ -320,7 +320,52 @@ discards any later decision for that ID.
 The App closes the matching prompt and discards pending authentication when
 it receives the event or loses the approval connection.
 
-Import requests use `kind: "import"`, always prompt, and allow only one-time approval.
+Import requests use `kind: "import"` and allow only one-time approval.
+`request_scope` always prompts. `import_chrome` prompts unless the App sent it.
+
+### Management changes
+
+These operations need one-time approval in the App when any client other than
+the App requests them:
+
+| Operation | Prompts when | `kind` |
+|---|---|---|
+| `scope_add` | a scope is new to the credential | `scope-add` (`provider-add` for a command provider) |
+| `policy_set`, `policy_rm` | any host and client would be asked less often | `policy-relax` |
+| `import_chrome`, `request_scope` | always | `import` |
+| `rm` | the credential exists | `credential-remove` |
+
+From strictest to loosest, policies order as `each-time`, `window` by duration,
+`session`, and `auto`. The daemon compares the effective policy before and
+after the change, so removing a strict rule that exposes a looser broader rule
+also prompts. The prompt lists the affected hosts and clients.
+
+The daemon treats a request as made in the App only when the peer's verified
+code identity is the App. Labels, capabilities, and request fields have no
+effect. The App confirms its own changes in its window, so they do not prompt
+again. `request_scope` and command-provider `scope_add` prompt for every client.
+
+These approvals have no headless fallback. Without a connected App, the
+operation fails with `POLICY_FORBIDDEN`. The kinds `scope-add`,
+`policy-relax`, and `credential-remove` also need an App that advertised
+`management-approval-v1`; with an older App they fail the same way. An older
+CLI works unchanged but can now wait for approval. An older daemon does not
+prompt for these operations, so update the App and its bundled tools together.
+
+If the credential or policy list changes while the prompt is open, the
+operation fails and changes nothing.
+
+`scope_rm`, policy changes that only ask more often, `release`, and `panic` do
+not prompt. `add` does not prompt because the caller already holds the value.
+
+### Credential names
+
+A new or renamed credential cannot reuse an existing name. The comparison
+ignores case, surrounding spaces, Unicode compatibility forms, and invisible
+format characters, and covers vault credentials and External Secrets. A
+conflict returns `INVALID_ARGS`. An import without a name uses the host and
+appends a number when that name is taken. Duplicates saved by older versions
+keep working.
 
 Command-provider registration uses `kind: "provider-add"`; the App labels the
 action as executable-code registration rather than browser import. Registration
@@ -889,6 +934,15 @@ Commands may appear in the approval summary, but captured stdout and credential
 values never appear in audit fields.
 
 The audit file is append-only by convention and owner-only by permissions. `audit --verify` rejects malformed records and hash mismatches. Rotation starts a new independent chain.
+
+Management changes are audited when they succeed, are denied, time out, or fail
+for lack of an App. Modes are `add`, `import`, `scope-add`, `scope-rm`,
+`policy-set`, `policy-rm`, `rm`, `release`, and `panic`, with a `provider-`
+prefix for command-provider scope changes. For `add`, scope, policy, and `rm`
+events, `scope` holds a description that names the credential or policy and the
+change. `issuedVia` is the approval kind, `app` for a change made in the App,
+or absent when no approval was needed; `decision` is then `n/a`. The record
+format is unchanged, so older daemons can still verify the log.
 
 This design is tamper-evident within a retained file, not tamper-proof against the same user.
 

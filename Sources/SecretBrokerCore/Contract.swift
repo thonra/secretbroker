@@ -6,8 +6,10 @@ public enum Contract {
   public static let commandProviderCapability = "command-provider-v1"
   public static let externalSecretCapability = "external-secret-v1"
   public static let externalLoaderLibraryCapability = "external-loader-library-v1"
+  public static let managementApprovalCapability = "management-approval-v1"
   public static let appCapabilities = [
     commandProviderCapability, externalSecretCapability, externalLoaderLibraryCapability,
+    managementApprovalCapability,
   ]
   public static let externalLoaderProtocol = "secretbroker.external-loader.v1"
   public static let maxCommandOutputBytes = 65_536

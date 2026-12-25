@@ -21,7 +21,9 @@ class Channel:
         self.send(
             op="hello_approver" if approver else "hello",
             contract="0.1",
-            capabilities=["command-provider-v1", "external-secret-v1"],
+            capabilities=[
+                "command-provider-v1", "external-secret-v1", "management-approval-v1"
+            ],
         )
         assert self.read()["op"] == "hello_ok"
 
@@ -161,7 +163,7 @@ def run(directory):
             assert granted["maxUses"] == 3 and granted["issuedVia"] == "each-time"
             request.close()
 
-            succeeds(rpc(op="policy_set", scope=scope, policyMode="session"))
+            succeeds(approve(op="policy_set", scope=scope, policyMode="session"))
             request = start(**grant)
             prompt = approver.read()
             assert prompt["allowedGrants"] == ["once", "session"]
@@ -189,7 +191,7 @@ def run(directory):
             fails_with(request.read(), "APPROVAL_DENIED")
             request.close()
             assert rpc(op="status")["status"]["activeGrants"] == 0
-            succeeds(rpc(op="scope_add", credentialSetID=credential["id"], scopes=[scope]))
+            succeeds(approve(op="scope_add", credentialSetID=credential["id"], scopes=[scope]))
             succeeds(approve(**grant))
             print("PASS: scope revision changes invalidate an outstanding release")
 

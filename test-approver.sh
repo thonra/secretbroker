@@ -62,8 +62,8 @@ echo "PASS: timed out (exit 11 APPROVAL_TIMEOUT)"
 kill "$M" 2>/dev/null || true
 
 echo; echo "### TEST 4: reusable approval is limited to the exact command ###"
-"$BIN/secretbroker" policy set example.com --client debug.secretbroker --mode session >/dev/null
 python3 scripts/mock-approver.py approve session 2>>/tmp/sbappr.log & M=$!; pause 0.8
+"$BIN/secretbroker" policy set example.com --client debug.secretbroker --mode session >/dev/null
 out=$(run_exec)
 [ "$out" = "secret-tok-XYZ" ]
 kill "$M" 2>/dev/null || true

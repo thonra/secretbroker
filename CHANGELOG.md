@@ -54,8 +54,16 @@ This file records user-visible changes to SecretBroker.
   retries for rapid failures. The app login agent no longer uses KeepAlive, so
   an explicit Quit remains quit.
 
+- Adding a credential scope, relaxing a policy, importing a login session, and
+  deleting a credential now need approval in the menu-bar app when requested
+  outside it. These commands fail when the app is not running, so scripts that
+  relied on them running unattended need a change.
+- A new credential can no longer reuse an existing credential's name.
+
 ### Security
 
+- The audit log now records credential additions, scope and policy changes, and
+  releases, including changes that were denied.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,
