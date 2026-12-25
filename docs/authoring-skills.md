@@ -26,6 +26,7 @@ discover available scopes.
 | Run a trusted authenticated command | `sb_exec` | Cookies reach curl through a private jar. Secrets enter environment variables named by `env_name`; `sb_exec` does not construct HTTP authentication headers. |
 | Drive a trusted browser process | `sb_get_state_file` | Returns a path to plaintext `storageState` or cookie-jar material. |
 | Send HTTP requests with automatic header injection | `sb_grant` | Returns a local endpoint and bearer token. Call the endpoint separately with `X-SecretBroker-Token`. The proxy adds the upstream credential. |
+| Push to a GitHub branch more than once | `sb_task_start`, `sb_task_push`, `sb_task_end` | The user approves one repository and branch. SecretBroker pushes, and no command receives the token. |
 | The browser scope you need is missing | `sb_request_scope` | Asks the user to approve importing a browser login and returns imported cookie names. |
 
 ## Extras you may need
@@ -39,6 +40,12 @@ discover available scopes.
   command or put one of the Secrets in a file.
 - **Approval** — a request may prompt the user for Touch ID or their account
   password. Wait for the result.
+- **Tasks**: call `sb_task_start` only when you expect several pushes, and
+  `sb_task_end` when you have finished. Commit and run the project's checks
+  before `sb_task_push`, because Git hooks do not run. Read `status`: only
+  `pushed` and `up_to_date` mean that the branch has your commit. After
+  `rejected`, `unknown`, or `not_sent`, follow `next_step` and never report
+  success. If the user declines a task, continue with single operations.
 - **Command providers** — an `sb_exec` or `sb_grant` call first attempts
   Credential and optional Parse privately. If Sign-in is needed, the same call
   may open Terminal, run Sign-in, and retry Credential and Parse. Keep the tool

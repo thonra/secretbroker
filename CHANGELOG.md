@@ -21,6 +21,14 @@ This file records user-visible changes to SecretBroker.
   command-line tool must all be updated. Restart your agents after the update, so
   that they use the new MCP server. See
   [several credentials for one command](docs/guide.md#several-credentials-for-one-command).
+- **Approve a task instead of each push.** An agent can ask once to push to one
+  branch of one GitHub repository, up to 10 times within 30 minutes, 1 hour, or 2
+  hours. SecretBroker pushes itself, so the agent and Git never get the token. Tasks
+  cannot push to the default branch, and pushes outside the task still ask.
+  **Active Grants** shows and ends the task, and **History** lists each push.
+  What an agent pushes can become public and can start CI. Tasks work only through
+  MCP; restart your agents after the update. See
+  [approve a task](docs/guide.md#approve-a-task).
 
 ### Changed
 

@@ -174,7 +174,7 @@ Client handshake:
 Server handshake:
 
 ```json
-{"op":"hello_ok","contract":"0.1","server":"secretbrokerd/0.1","vaultState":"unlocked","capabilities":["multiple-credentials-v1"]}
+{"op":"hello_ok","contract":"0.1","server":"secretbrokerd/0.1","vaultState":"unlocked","capabilities":["multiple-credentials-v1","task-approval-v1"]}
 ```
 
 The client then sends one `RPCRequest` JSON line and receives one `RPCResponse` JSON line.
@@ -371,6 +371,51 @@ it receives the event or loses the approval connection.
 
 Import requests use `kind: "import"` and allow only one-time approval.
 `request_scope` always prompts. `import_chrome` prompts unless the App sent it.
+
+### Tasks
+
+A [task](#task) uses two kinds of approval. Both have
+`allowedGrants: ["once"]`, need an App that advertised `task-approval-v1`, and have no
+headless fallback. Without such an App, the operation fails with
+`POLICY_FORBIDDEN`. Policies do not apply to them.
+
+`kind: "task-start"` adds:
+
+```json
+{
+  "task": {
+    "id": "tk_...",
+    "repository": "github.com/acme/web",
+    "branch": "fix-login",
+    "operations": [{"id": "push", "maxUses": 10}],
+    "launcher": {"name": "Claude", "signer": "Anthropic PBC"},
+    "directory": "/Users/me/code/web",
+    "connectedAt": "2026-12-01T00:00:00Z",
+    "purpose": "Fix the login timeout"
+  },
+  "taskDurations": [1800, 3600],
+  "taskReplaces": "acme/web, branch old-fix"
+}
+```
+
+`taskDurations` lists the selectable seconds, with the longest last.
+`taskReplaces` names the running task that this one ends. `launcher` is the
+program that started the MCP server. `signer` is present only when its signature
+is valid. `purpose` is the caller's own text.
+
+The decision returns the selected duration in `windowSecs` and the operations
+that remain selected in `operations`, such as `["push"]`. A missing value, or one
+that was not offered, starts no task.
+
+`kind: "task-push"` asks for one push outside the task. Its `task` describes the
+requested repository and branch and adds `push.newCommit`, `permitted` with the
+target of the task, and `exception`:
+
+| `exception` | Meaning |
+|---|---|
+| `other-repository`, `other-branch` | The task does not include this target |
+| `used-up` | No approved pushes are left |
+| `not-recorded` | The audit log cannot be written |
 
 ### Management changes
 
@@ -593,6 +638,56 @@ entries use a daemon-internal identity and never include the reference or value.
 External Secrets support `exec` and `proxy`; `state` is rejected. App `reveal`
 and CLI raw access can use an already cached value after their normal checks,
 but neither operation starts a Loader.
+
+## Task
+
+A task allows one MCP server to push to one branch of one GitHub repository. The
+operations accept only a verified client with the MCP role:
+
+| Operation | Parameters | Result |
+|---|---|---|
+| `task_start` | `task` with `repository`, `branch`, optional `minutes` (30, 60, or 120) and `purpose`; optional `account` | `task`, `taskExpiresAt`, `taskLimits` |
+| `task_push` | `push` with `commit`, `directory`, optional `repository` and `branch` | The same and `pushTicket` |
+| `task_push_result` | `pushID` | The same, with the outcome in `task.push` |
+| `task_end` | None | The ended task |
+
+A task belongs to the process that the audit token identifies and exists only in
+daemon memory. Each process has at most one, and a new one replaces it. The
+credential must be a stored Secret whose scopes cover the repository on
+`github.com` and `api.github.com`.
+
+The daemon first uses the credential after the approval, to ask GitHub for the
+repository's name and default branch. It asks again before each push and refuses
+the default branch. After a refusal by the user, `task_start` fails for that process
+for 10 minutes with `APPROVAL_DENIED`.
+
+`pushTicket` contains `id`, `url`, `password`, and `ref`. The URL has the form
+`http://127.0.0.1:<port>/t/<push-id>/<owner>/<repo>.git` and accepts only Git's
+smart HTTP requests for a push, with Basic authentication and the one-time
+password. The ticket is valid for 15 minutes, for one commit and `ref`. The daemon
+reads the whole upload, at most 100 MB, before it contacts GitHub, and refuses
+anything but one update of `ref` to that commit. The password is not a
+credential for GitHub.
+
+The caller fetches the outcome with `task_push_result` and must not infer it from
+Git's output or exit status, because Git can print `Everything up-to-date` after
+a failed push. `task.push.result` is:
+
+| Value | Meaning |
+|---|---|
+| `OK` | GitHub confirmed that the branch has the commit |
+| `UP_TO_DATE` | The branch already had it |
+| `PUSH_REJECTED` | GitHub refused; `message` holds its reason |
+| `PUSH_UNKNOWN` | The push was sent, but no clear answer arrived |
+| `PUSH_NOT_SENT` | Nothing was sent to GitHub |
+
+A push reduces the count when it is admitted, just before GitHub is contacted.
+Pushes approved separately do not reduce it. Only one push of a task runs at a
+time.
+
+`release` with the ID of the task ends it. `list_grants` lists a task with
+`kind: "task"` and the additional `task` object. The `grants_changed` event
+has an optional `endedTask`, a sentence about the task that ended last.
 
 ## CLI
 
@@ -1145,6 +1240,47 @@ token. There is no MCP tool to make that request or release the grant.
 The import requires one-time user approval. On success the result includes
 `scope`, `imported_cookies` (cookie names), and `message`.
 
+`sb_task_start`
+
+```json
+{
+  "repository": "acme/web",
+  "branch": "fix-login",
+  "minutes": 60,
+  "purpose": "Fix the login timeout",
+  "account": "github-work"
+}
+```
+
+Asks the user to approve a [task](#task). Returns `status: "started"`,
+`repository`, `branch`, `pushes_left`, `expires_at`, and `next_step`. `minutes` is
+30, 60, or 120, and 60 by default.
+
+`sb_task_push`
+
+```json
+{"directory": "/Users/me/code/web", "overwrite": false}
+```
+
+Pushes the commit checked out in `directory` to the branch of the task.
+Uncommitted changes, Git hooks, and Git LFS files are not included.
+`overwrite: true` replaces commits on the branch that the local history does not
+contain. An optional `branch` or `repository` outside the task asks the user for
+that one push.
+
+Returns `status`, `commit`, `previous_commit`, `pushes_left`, `expires_at`, and,
+when useful, `message` and `next_step`. `status` is `pushed`, `up_to_date`,
+`rejected`, `unknown`, or `not_sent`. All but the first two also set
+`isError: true`. After `unknown`, do not report success.
+
+`sb_task_end`
+
+```json
+{}
+```
+
+Ends the task and returns its `repository`, `branch`, and `pushes_left`.
+
 No raw MCP tool is registered.
 
 Pre-rename `kb_*` tool names are accepted as call aliases but are not advertised
@@ -1227,6 +1363,7 @@ fields they do not know:
 | `endReason` | `released`, `ended-by-user`, `expired`, or `used-up` |
 | `unchanged` | `true` when the request had nothing to change |
 | `notShown` | `true` when a request that needed approval ended before the user saw it |
+| `task` | The task and, for a push, its commits and answer. See [task events](#task-events) |
 | `credentials` | Every credential of a command that used several, with `id`, `name`, `scope`, and `envNames`. The event has no `credentialSetID` |
 
 Text that a request can choose is limited before it is recorded: 256 bytes for
@@ -1383,6 +1520,21 @@ connection and whenever it changes. An empty list clears earlier notices:
 Older Apps ignore this frame.
 
 This design is tamper-evident within a retained file, not tamper-proof against the same user.
+
+### Task events
+
+Tasks use the modes `task-start`, `task-push`, and `task-end`, with the task's ID
+as the grant ID. `issuedVia` is `task` for a push that the task covered and
+`each-time` for one with its own approval.
+
+A push has two events with the same request ID: `STARTED` before the MCP server
+receives the ticket, and its outcome. A `STARTED` event without an outcome means
+that SecretBroker stopped in between. A covered push does not begin until its
+first event is written.
+
+In `detail`, `task` holds the fields of the approval request and `push` with
+`oldCommit`, `newCommit`, `result`, `message`, and `at`. `endReason` can also be
+`replaced`, `agent-exited`, `credential-changed`, or `revoked`.
 
 ## Known limitations
 
