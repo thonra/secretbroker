@@ -31,8 +31,6 @@ final class BrokerTask {
   var pullRequest: Int?
   /// Attempts to open one whose outcome is not known.
   var openings: [PullRequestOpening] = []
-  /// The pull request is being changed.
-  var changing = false
 
   init(
     info: TaskInfo, repository: GitHubRepository, client: ClientIdentity, sessionID: String,
@@ -116,6 +114,8 @@ final class TaskStore {
   var permits: [String: PushPermit] = [:]
   var refusals: [String: Lifetime] = [:]
   var lastEnded: String?
+  /// Requests to the API that are running, also for tasks that have ended.
+  var actions: [TaskAction] = []
 }
 
 extension Broker {
@@ -124,6 +124,7 @@ extension Broker {
   func startTask(
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
+    let began = Date()
     let (sessionID, process) = try taskCaller(client)
     guard let start = req.task else { throw SBError(.invalidArgs, "task required") }
     let repository = try GitHubRepository(start.repository)
@@ -227,7 +228,11 @@ extension Broker {
     do {
       defaultBranch = try context.prepare {
         let name = try GitHubClient().defaultBranch(of: repository, token: token)
-        if let base = info.base { try requireBranch(base, repository, token) }
+        if let base = info.base {
+          // The agent has been waiting since before the approval.
+          let left = TimeInterval(Contract.requestTimeoutSecs - 5) - Date().timeIntervalSince(began)
+          try requireBranch(base, repository, token, timeout: min(30, max(left, 3)))
+        }
         return name
       }
       try validate()

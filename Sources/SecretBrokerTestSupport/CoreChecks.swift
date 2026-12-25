@@ -275,19 +275,19 @@ public func runCoreChecks() -> [String] {
   }
   check("pull request and view events have readable text") {
     var event = activityEvent(mode: "task-pull-request", result: "OK", issuedVia: "task")
-    let texts = ["OK", "STARTED", "PR_REJECTED", "PR_UNKNOWN", "PR_NOT_SENT"]
+    let texts = ["OK", "STARTED", "PR_REJECTED", "PR_UNKNOWN", "PR_NOT_SENT", "PR_EXISTS"]
       .map { result -> String in
         event.result = result
         return ActivityText.result(event)
       }
     let view = activityEvent(mode: "task-view", result: "OK", issuedVia: "task")
-    return Set(texts).count == 5 && !texts.contains("It could not be completed.")
+    return Set(texts).count == 6 && !texts.contains("It could not be completed.")
       && event.outcome == .failed && event.kept == .use && view.kept == .use
       && view.outcome == .allowed && ActivityText.action(mode: "task-view") != "Other activity"
       && ActivityText.uses([
         UseLimit(operation: "pull-request", max: 20, remaining: 19),
         UseLimit(operation: "view", max: 200, remaining: 194),
-      ]) == "19 of 20 pull request changes left, 194 of 200 views left"
+      ]) == "19 of 20 pull request attempts left, 194 of 200 views left"
   }
   check("only GitHub's log storage is a place for logs") {
     [

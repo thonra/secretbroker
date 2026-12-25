@@ -6,11 +6,30 @@ import SecretBrokerCore
 /// `isSending`.
 final class TaskAction {
   let task: BrokerTask
+  let kind: Kind
   let interruption = Interruption()
+  /// For all requests together, so that the agent still waits for the answer.
+  let timeout = TimeInterval(TaskLimits.actionTimeout)
+  private let started = ContinuousClock.now
+  /// Nobody waits for a view any longer.
+  var isAbandoned: () -> Bool = { false }
   /// A change was admitted. It may finish after the time of the task is over.
   var isSending = false
 
-  init(task: BrokerTask) { self.task = task }
+  enum Kind { case change, status, log }
+
+  init(task: BrokerTask, kind: Kind) {
+    self.task = task
+    self.kind = kind
+  }
+
+  var remaining: TimeInterval {
+    let (seconds, fraction) = started.duration(to: .now).components
+    return timeout - TimeInterval(seconds) - TimeInterval(fraction) / 1e18
+  }
+
+  /// Time for one request, which leaves the rest for the ones after it.
+  func time(share: Double = 1) -> TimeInterval { min(30, max(remaining * share, 0.1)) }
 }
 
 /// A request to open a pull request, kept to recognize the result later.
@@ -18,7 +37,12 @@ struct PullRequestOpening {
   let title: String
   let description: String
   /// Numbers grow, so an earlier pull request cannot be the result.
-  let after: Int
+  var after: Int
+
+  func hasSameText(as other: PullRequestOpening) -> Bool {
+    Self.normalized(title) == Self.normalized(other.title)
+      && Self.normalized(description) == Self.normalized(other.description)
+  }
 
   func isResult(_ pull: GitHubAPI.Pull) -> Bool {
     pull.number > after && Self.normalized(pull.title) == Self.normalized(title)
@@ -101,11 +125,11 @@ extension Broker {
 
   /// Checked with the approved credential before the task starts.
   func requireBranch(
-    _ branch: String, _ repository: GitHubRepository, _ token: String
+    _ branch: String, _ repository: GitHubRepository, _ token: String, timeout: TimeInterval
   ) throws {
     let response = try answer {
       try GitHubClient().api(
-        "GET", Self.reference(branch), of: repository, token: token,
+        "GET", Self.reference(branch), of: repository, token: token, timeout: timeout,
         interruption: Interruption())
     }
     if response.status == 200 {
@@ -151,13 +175,20 @@ extension Broker {
     }
   }
 
-  private func get(_ path: String, _ action: TaskAction) throws -> GitHubClient.Response {
+  private func get(
+    _ path: String, _ action: TaskAction, share: Double = 1,
+    abandoned: @escaping () -> Bool = { false }
+  ) throws -> GitHubClient.Response {
     let token = try token(for: action)
+    guard action.remaining > 0 else {
+      throw SBError(.internal, "GitHub took too long to answer; try again later")
+    }
     do {
       return try answer {
         try GitHubClient().api(
           "GET", path, of: action.task.repository, token: token,
-          interruption: action.interruption)
+          timeout: action.time(share: share), interruption: action.interruption,
+          abandoned: { abandoned() || action.isAbandoned() })
       }
     } catch {
       if brokerState.withLock({ action.task.ended }) { throw Self.endedTask }
@@ -166,9 +197,10 @@ extension Broker {
   }
 
   private func get<T: Decodable>(
-    _ type: T.Type, _ path: String, _ action: TaskAction, needs permission: String
+    _ type: T.Type, _ path: String, _ action: TaskAction, needs permission: String,
+    share: Double = 1, abandoned: @escaping () -> Bool = { false }
   ) throws -> T {
-    let response = try get(path, action)
+    let response = try get(path, action, share: share, abandoned: abandoned)
     guard response.status == 200 else { throw problem(response, needs: permission) }
     guard let value = try? JSONDecoder().decode(type, from: response.data) else {
       throw SBError(.internal, "GitHub's answer could not be used")
@@ -217,13 +249,34 @@ extension Broker {
     return GitHubProblem(status: status, error: error, missingHead: missingHead)
   }
 
-  private func begin(_ task: BrokerTask) -> TaskAction {
-    let action = TaskAction(task: task)
+  /// Refuses instead of waiting, because waiting requests would occupy the
+  /// threads that everything else needs, such as Revoke All Grants.
+  private func begin(_ task: BrokerTask, _ kind: TaskAction.Kind) throws -> TaskAction {
+    let running = tasks.actions
+    let isView = kind != .change
+    guard !isView || !task.actions.contains(where: { $0.kind != .change }) else {
+      throw SBError(
+        .policyForbidden,
+        "another view of this task is running. Wait for its answer, then try again. This call "
+          + "was not counted.")
+    }
+    guard running.count < TaskLimits.maxRunningActions,
+      !isView || running.filter({ $0.kind != .change }).count < TaskLimits.maxRunningViews,
+      kind != .log || running.filter({ $0.kind == .log }).count < TaskLimits.maxRunningLogs
+    else {
+      throw SBError(
+        .policyForbidden,
+        "other tasks are using GitHub right now. Try again in 10 seconds. This call was not "
+          + "counted.")
+    }
+    let action = TaskAction(task: task, kind: kind)
     task.actions.append(action)
+    tasks.actions.append(action)
     return action
   }
 
   private func finish(_ action: TaskAction) {
+    tasks.actions.removeAll { $0 === action }
     action.isSending = false
     action.task.actions.removeAll { $0 === action }
   }
@@ -268,12 +321,15 @@ extension Broker {
     }
     let task = try currentTask(sessionID)
     try requireOperation(TaskLimits.pullRequestOperation, task)
-    guard !task.changing else {
+    guard !task.actions.contains(where: { $0.kind == .change }) else {
       throw SBError(
         .policyForbidden, "another change of the pull request is running; wait for it to end")
     }
     try requireUse(TaskLimits.pullRequestOperation, task)
     guard let base = task.info.base else { throw SBError(.internal, "no target branch") }
+    guard task.pullRequest != nil || start.title != nil else {
+      throw SBError(.invalidArgs, "a title is required to open the pull request")
+    }
     let secret = try taskToken(taskCredential(for: task.repository, id: task.credentialID))
     guard ![start.title, start.description].contains(where: { $0?.contains(secret) == true })
     else {
@@ -281,51 +337,31 @@ extension Broker {
         .invalidArgs, "the text contains the credential, so it was not published. Remove it.")
     }
 
-    task.changing = true
-    let action = begin(task)
-    defer {
-      task.changing = false
-      finish(action)
-    }
-    var known = 0
-    if task.pullRequest == nil {
-      guard start.title != nil else {
-        throw SBError(.invalidArgs, "a title is required to open the pull request")
-      }
-      let found: [GitHubAPI.Pull]
-      do {
-        found = try context.prepare { try pulls(action) }
-      } catch {
-        throw masked(error)
-      }
-      guard !task.ended, !task.lifetime.isOver() else { throw Self.noTask }
-      if let (pull, opening) = result(of: task.openings, in: found, base) {
-        // An earlier request arrived after all.
-        var change = describe(TaskPullRequest.open, opening.title, opening.description)
-        change.number = pull.number
-        complete(&change, .done, message: nil, task, rid)
-        if PullRequestOpening(
-          title: start.title ?? "", description: start.description ?? "", after: 0
-        ).isResult(pull) {
-          return pullRequestResponse(task, change, rid, [])
-        }
-      } else if let other = found.first(where: {
-        $0.state == "open" && PushRef.same($0.base.ref, base)
-      }) {
-        var response = taskResponse(task, rid)
-        var report = TaskReport()
-        report.pulls = [shown(other, task)]
-        report.notes = [
-          "This branch already has an open pull request that this task did not open, so the task "
-            + "can only view it. " + Self.singleApproval
-        ]
-        response.taskReport = cleaned(report)
-        return response
-      }
-      known = found.map(\.number).max() ?? 0
-    }
-
+    let action = try begin(task, .change)
+    defer { finish(action) }
+    // Looking for the pull request uses the credential as well, so an attempt
+    // counts and has its record before that.
     let number = task.pullRequest
+    var change = try startAttempt(number, start, task, rid)
+    var report = TaskReport()
+    // The outcome is recorded even if nobody waits for it any longer.
+    _ = try? context.prepare {
+      if let number {
+        edit(number, start, action, &change, &report, rid)
+      } else {
+        open(start, base, action, &change, &report, rid, abandoned: { context.isCancelled })
+      }
+    }
+    var response = taskResponse(task, rid)
+    response.task?.pullRequest = change
+    response.taskReport = cleaned(report)
+    return response
+  }
+
+  /// Counts and records an attempt. Requires the state lock.
+  private func startAttempt(
+    _ number: Int?, _ start: TaskPullRequestStart, _ task: BrokerTask, _ rid: String
+  ) throws -> TaskPullRequest {
     var change = describe(
       number == nil ? TaskPullRequest.open : TaskPullRequest.edit, start.title,
       start.description ?? (number == nil ? "" : nil))
@@ -333,29 +369,16 @@ extension Broker {
     guard recordPullRequest(change, "STARTED", task, rid) else { throw Self.noHistory }
     task.remaining[TaskLimits.pullRequestOperation, default: 1] -= 1
     task.info.pullRequest = change
-    action.isSending = true
     publishGrants()
+    return change
+  }
 
-    var next: [String] = []
-    // The outcome is recorded even if nobody waits for it any longer.
-    _ = try? context.prepare {
-      let outcome =
-        if let number {
-          edit(number, start, action)
-        } else {
-          open(
-            PullRequestOpening(
-              title: start.title ?? "", description: start.description ?? "", after: known),
-            base, action)
-        }
-      next = outcome.next
-      brokerState.withLock {
-        change.number = outcome.number ?? change.number
-        action.isSending = false
-        complete(&change, outcome.result, message: outcome.message, task, rid)
-      }
+  /// The last check before a change. Afterwards it may outlast the time.
+  private func admit(_ action: TaskAction) throws {
+    try brokerState.withLock {
+      guard !action.task.ended, !action.task.lifetime.isOver() else { throw Self.endedTask }
+      action.isSending = true
     }
-    return pullRequestResponse(task, change, rid, next)
   }
 
   private struct Outcome {
@@ -363,16 +386,121 @@ extension Broker {
     var number: Int?
     var message: String?
     var next: [String] = []
+    /// The attempt that opened the pull request, if it was not this one.
+    var earlier: PullRequestOpening?
+
+    static func notSent(_ message: String) -> Outcome {
+      Outcome(
+        result: .notSent, message: message,
+        next: ["No change was sent to GitHub. Resolve the cause in 'message' and try again."])
+    }
+  }
+
+  /// Opens the pull request, unless the branch already has one.
+  private func open(
+    _ start: TaskPullRequestStart, _ base: String, _ action: TaskAction,
+    _ change: inout TaskPullRequest, _ report: inout TaskReport, _ rid: String,
+    abandoned: @escaping () -> Bool
+  ) {
+    let task = action.task
+    var opening = PullRequestOpening(
+      title: start.title ?? "", description: start.description ?? "", after: 0)
+    var outcome: Outcome
+    do {
+      let found = try pulls(action, share: 0.25, abandoned: abandoned)
+      let openings = brokerState.withLock { task.openings }
+      if let (pull, earlier) = result(of: openings, in: found, base) {
+        outcome = Outcome(result: .done, number: pull.number, earlier: earlier)
+      } else if let other = found.first(where: {
+        $0.state == "open" && PushRef.same($0.base.ref, base)
+      }) {
+        report.pulls = [shown(other, task)]
+        outcome = Outcome(
+          result: .exists, message: "Pull request #\(other.number) already exists.",
+          next: [
+            "This branch already has an open pull request that this task did not open, so the "
+              + "task can only view it. " + Self.singleApproval
+          ])
+      } else {
+        guard !abandoned() else { throw SBError(.approvalDenied, "the request was cancelled") }
+        try admit(action)
+        opening.after = found.map(\.number).max() ?? 0
+        outcome = send(opening, base, action)
+      }
+    } catch {
+      outcome = .notSent(Self.unwrapped(error).message)
+    }
+    report.notes = outcome.next
+    guard let earlier = outcome.earlier, !earlier.hasSameText(as: opening) else {
+      complete(&change, outcome, action, rid)
+      return
+    }
+
+    // An earlier attempt with another text arrived after all. The history shows
+    // what it published, and the new text follows as an edit of its own.
+    let requested = change
+    change = brokerState.withLock {
+      describe(TaskPullRequest.open, earlier.title, earlier.description)
+    }
+    outcome.message = "This is the pull request of an earlier attempt, whose answer was missing."
+    complete(&change, outcome, action, rid)
+    let opened = change
+    do {
+      guard let number = outcome.number else { return }
+      let new = TaskPullRequestStart(title: opening.title, description: opening.description)
+      change = try brokerState.withLock {
+        guard !task.ended, !task.lifetime.isOver() else { throw Self.endedTask }
+        guard action.remaining > action.timeout / 5 else {
+          throw SBError(.internal, "GitHub took too long")
+        }
+        try requireUse(TaskLimits.pullRequestOperation, task)
+        return try startAttempt(number, new, task, rid)
+      }
+      edit(number, new, action, &change, &report, rid)
+      if change.result != .done {
+        report.notes.insert(
+          "The pull request was opened with the text of an earlier attempt.", at: 0)
+      }
+    } catch {
+      change = opened
+      change.message = nil
+      report.hasEarlierText = true
+      report.notes = [
+        "The pull request now has the title and description of an earlier attempt, whose answer "
+          + "was missing. The text of this call, with the title “\(requested.title ?? "")”, was not "
+          + "published. Reason: \(Self.unwrapped(error).message)",
+        "To publish it, call sb_task_pull_request again while the task has attempts left. "
+          + Self.singleApproval,
+      ]
+    }
+  }
+
+  private func edit(
+    _ number: Int, _ start: TaskPullRequestStart, _ action: TaskAction,
+    _ change: inout TaskPullRequest, _ report: inout TaskReport, _ rid: String
+  ) {
+    var outcome: Outcome
+    do {
+      try admit(action)
+      outcome = send(start, to: number, action)
+    } catch {
+      outcome = .notSent(Self.unwrapped(error).message)
+    }
+    outcome.number = number
+    report.notes = outcome.next
+    complete(&change, outcome, action, rid)
   }
 
   /// Pull requests from the branch of the task, newest first, in any state.
-  private func pulls(_ action: TaskAction) throws -> [GitHubAPI.Pull] {
+  private func pulls(
+    _ action: TaskAction, share: Double = 1, abandoned: @escaping () -> Bool = { false }
+  ) throws -> [GitHubAPI.Pull] {
     let (repository, branch) = (action.task.repository, action.task.info.branch)
     let head = GitHubAPI.escaped("\(repository.owner):\(branch)")
     return try get(
       [GitHubAPI.Pull].self,
       "pulls?head=\(head)&state=all&sort=created&direction=desc&per_page=30", action,
-      needs: "Pull requests: read"
+      needs: "Pull requests: read", share: share, abandoned: abandoned
     ).filter { $0.isFrom(repository, branch) }
   }
 
@@ -389,7 +517,7 @@ extension Broker {
     return nil
   }
 
-  private func open(
+  private func send(
     _ opening: PullRequestOpening, _ base: String, _ action: TaskAction
   ) -> Outcome {
     let task = action.task
@@ -403,7 +531,8 @@ extension Broker {
         body: [
           "title": opening.title, "body": opening.description, "head": task.info.branch,
           "base": base,
-        ], of: task.repository, token: token, interruption: action.interruption)
+        ], of: task.repository, token: token, timeout: action.time(share: 0.6),
+        interruption: action.interruption)
       if [200, 201].contains(response.status),
         let pull = try? JSONDecoder().decode(GitHubAPI.Pull.self, from: response.data),
         pull.isFrom(task.repository, task.info.branch), PushRef.same(pull.base.ref, base)
@@ -413,11 +542,7 @@ extension Broker {
       if (300..<500).contains(response.status) {
         brokerState.withLock { _ = task.openings.removeLast() }
         // An earlier request may have arrived in the meantime.
-        if !task.openings.isEmpty, let found = try? pulls(action),
-          let (pull, _) = result(of: task.openings, in: found, base)
-        {
-          return Outcome(result: .done, number: pull.number)
-        }
+        if let outcome = lookUp(base, action) { return outcome }
         let problem = problem(response, needs: "Pull requests: write")
         guard problem.missingHead else {
           return Outcome(
@@ -433,20 +558,16 @@ extension Broker {
       let failure = error as? GitHubClient.Failure
       if failure == nil || failure?.certainlyNotSent == true {
         if failure != nil { brokerState.withLock { _ = task.openings.removeLast() } }
-        return Outcome(
-          result: .notSent, message: failure?.message ?? Self.unwrapped(error).message,
-          next: ["Nothing was sent to GitHub. Resolve the cause in 'message' and try again."])
+        return .notSent(failure?.message ?? Self.unwrapped(error).message)
       }
       problemText = failure?.message ?? ""
     }
     // It may exist by now. Opening it again could only confuse.
     for pause in [0.2, 1, 3] {
+      guard action.remaining > pause else { break }
       Thread.sleep(forTimeInterval: pause)
       guard !brokerState.withLock({ task.ended }) else { break }
-      if let found = try? pulls(action), let (pull, _) = result(of: task.openings, in: found, base)
-      {
-        return Outcome(result: .done, number: pull.number)
-      }
+      if let outcome = lookUp(base, action) { return outcome }
     }
     return Outcome(
       result: .unknown, message: problemText,
@@ -458,8 +579,17 @@ extension Broker {
       ])
   }
 
-  private func edit(
-    _ number: Int, _ start: TaskPullRequestStart, _ action: TaskAction
+  /// Finds the pull request of an attempt whose answer was missing.
+  private func lookUp(_ base: String, _ action: TaskAction) -> Outcome? {
+    let openings = brokerState.withLock { action.task.openings }
+    guard !openings.isEmpty, let found = try? pulls(action),
+      let (pull, opening) = result(of: openings, in: found, base)
+    else { return nil }
+    return Outcome(result: .done, number: pull.number, earlier: opening)
+  }
+
+  private func send(
+    _ start: TaskPullRequestStart, to number: Int, _ action: TaskAction
   ) -> Outcome {
     let path = "pulls/\(number)"
     var body: [String: String] = [:]
@@ -470,7 +600,7 @@ extension Broker {
       let token = try token(for: action)
       let response = try GitHubClient().api(
         "PATCH", path, body: body, of: action.task.repository, token: token,
-        interruption: action.interruption)
+        timeout: action.time(share: 0.6), interruption: action.interruption)
       if response.status == 200,
         let pull = try? JSONDecoder().decode(GitHubAPI.Pull.self, from: response.data),
         pull.number == number
@@ -490,9 +620,7 @@ extension Broker {
     } catch {
       let failure = error as? GitHubClient.Failure
       if failure == nil || failure?.certainlyNotSent == true {
-        return Outcome(
-          result: .notSent, message: failure?.message ?? Self.unwrapped(error).message,
-          next: ["Nothing was sent to GitHub. Resolve the cause in 'message' and try again."])
+        return .notSent(failure?.message ?? Self.unwrapped(error).message)
       }
       problemText = failure?.message ?? ""
     }
@@ -528,37 +656,31 @@ extension Broker {
     return change
   }
 
+  /// Records the outcome. Takes the state lock.
   private func complete(
-    _ change: inout TaskPullRequest, _ result: TaskPullRequestResult, message: String?,
-    _ task: BrokerTask, _ rid: String
+    _ change: inout TaskPullRequest, _ outcome: Outcome, _ action: TaskAction, _ rid: String
   ) {
-    change.result = result
-    change.at = Date()
-    change.message = message.map {
-      shortenedText(maskedOperation(sanitizedDisplay($0), tokens: []), bytes: 2_048)
-    }
-    if result == .done {
-      if change.change == TaskPullRequest.open {
-        task.pullRequest = change.number
-        task.openings = []
+    let task = action.task
+    brokerState.withLock {
+      action.isSending = false
+      change.number = outcome.number
+      change.result = outcome.result
+      change.at = Date()
+      change.message = outcome.message.map {
+        shortenedText(maskedOperation(sanitizedDisplay($0), tokens: []), bytes: 2_048)
       }
-      touchUsed(task.credentialID)
+      if outcome.result == .done {
+        if change.change == TaskPullRequest.open {
+          task.pullRequest = change.number
+          task.openings = []
+        }
+        touchUsed(task.credentialID)
+      }
+      task.info.pullRequest = change
+      recordPullRequest(change, outcome.result.rawValue, task, rid)
+      if task.lifetime.isOver(), !task.isSending { endTask(task, reason: "expired") }
+      publishGrants()
     }
-    task.info.pullRequest = change
-    recordPullRequest(change, result.rawValue, task, rid)
-    if task.lifetime.isOver(), !task.isSending { endTask(task, reason: "expired") }
-    publishGrants()
-  }
-
-  private func pullRequestResponse(
-    _ task: BrokerTask, _ change: TaskPullRequest, _ rid: String, _ next: [String]
-  ) -> RPCResponse {
-    var response = taskResponse(task, rid)
-    response.task?.pullRequest = change
-    var report = TaskReport()
-    report.notes = next
-    response.taskReport = report
-    return response
   }
 
   // MARK: - view
@@ -573,14 +695,18 @@ extension Broker {
     }
     let task = try currentTask(sessionID)
     try requireUse(TaskLimits.viewOperation, task)
-    try countView(log: req.jobID != nil, task, rid)
-    let action = begin(task)
+    let action = try begin(task, req.jobID == nil ? .status : .log)
     defer { finish(action) }
+    action.isAbandoned = { context.isCancelled }
+    try countView(log: req.jobID != nil, task, rid)
     let mask = secretMask
     let report: TaskReport
     do {
       report = try context.prepare {
-        try req.jobID.map { try log(of: $0, action, mask) } ?? status(action)
+        // Logs are large, and this thread may not end soon.
+        try autoreleasepool {
+          try req.jobID.map { try log(of: $0, action, mask) } ?? status(action)
+        }
       }
     } catch {
       throw masked(error)
@@ -592,13 +718,14 @@ extension Broker {
     return response
   }
 
-  /// The first view of each kind has a record of its own. The number of all
-  /// views is part of the record of the end, so that they do not hide changes.
+  /// The first view of each kind and then every 25th view have a record. The
+  /// record of the end has the total, too. So views do not hide changes.
   private func countView(log: Bool, _ task: BrokerTask, _ rid: String) throws {
     var views = task.info.views ?? TaskViews()
     let isFirst = (log ? views.logs : views.status) == 0
     if log { views.logs += 1 } else { views.status += 1 }
-    if isFirst || audit.isIncomplete {
+    let isDue = (views.status + views.logs).isMultiple(of: TaskLimits.viewsPerRecord)
+    if isFirst || isDue || !audit.isWritable {
       var info = task.info
       info.views = views
       info.push = nil
@@ -679,24 +806,31 @@ extension Broker {
     let runs = listed.runs.filter { $0.isFrom(repository, branch) && $0.headCommit == commit }
     let complete = listed.runs.count >= listed.count
     var shown: [TaskReport.Run] = []
-    var described = 0
+    var (described, jobsLeft, stepsLeft) = (0, 50, 100)
+    var isPartial = false
     for run in runs {
       var jobs: [TaskReport.Job]?
-      if !run.succeeded, described < 10 {
+      if !run.succeeded, described == 10 || jobsLeft == 0 {
+        isPartial = true
+      } else if !run.succeeded {
         described += 1
         let found = try get(
           GitHubAPI.Jobs.self, "actions/runs/\(run.id)/jobs?filter=latest&per_page=100", action,
           needs: permission)
-        jobs = found.jobs.filter {
+        let unsuccessful = found.jobs.filter {
           $0.run == run.id && !["success", "skipped", "neutral"].contains($0.conclusion)
-        }.map { job in
-          TaskReport.Job(
+        }
+        jobs = unsuccessful.prefix(jobsLeft).map { job in
+          let failed = (job.steps ?? []).filter { $0.conclusion == "failure" }.map(\.name)
+          let steps = Array(failed.prefix(stepsLeft))
+          stepsLeft -= steps.count
+          if steps.count < failed.count { isPartial = true }
+          return TaskReport.Job(
             id: job.id, name: job.name, status: job.status, conclusion: job.conclusion,
-            failedSteps: (job.steps ?? []).filter { $0.conclusion == "failure" }.map(\.name))
+            failedSteps: steps)
         }
-        if found.jobs.count < found.count {
-          report.notes.append("Run \(run.id) has more jobs than are listed here.")
-        }
+        if found.jobs.count < found.count || unsuccessful.count > jobsLeft { isPartial = true }
+        jobsLeft -= jobs?.count ?? 0
       }
       shown.append(
         TaskReport.Run(
@@ -705,6 +839,10 @@ extension Broker {
     }
     report.runs = shown
     report.ci = GitHubAPI.summary(runs, complete: complete)
+    if isPartial {
+      report.notes.append(
+        "Not all unsuccessful jobs and steps are listed here. The others are on GitHub.")
+    }
     if !complete { report.notes.append("There are more CI runs than are listed here.") }
     switch report.ci {
     case "none":
@@ -785,7 +923,9 @@ extension Broker {
     _ = try token(for: action)
     let file: GitHubClient.Response
     do {
-      file = try GitHubClient().download(place, interruption: action.interruption)
+      file = try GitHubClient().download(
+        place, timeout: max(action.remaining, 0.1), interruption: action.interruption,
+        abandoned: action.isAbandoned)
     } catch let failure as GitHubClient.Failure {
       if brokerState.withLock({ task.ended }) { throw Self.endedTask }
       throw SBError(

@@ -85,14 +85,15 @@ public enum ActivityText {
     case _ where event.mode == "task-push" && TaskPushResult(rawValue: event.result) != nil:
       return push(TaskPushResult(rawValue: event.result)!)
     case "STARTED" where event.mode == "task-pull-request":
-      return "The change was about to be sent to GitHub."
+      return "The attempt was about to start."
     case _
     where event.mode == "task-pull-request"
       && TaskPullRequestResult(rawValue: event.result) != nil:
       return pullRequest(
         TaskPullRequestResult(rawValue: event.result)!, event.details?.task?.pullRequest?.change)
     case "OK" where event.mode == "task-view":
-      return "Allowed. Later views of this kind are only counted until the task ends."
+      return "Allowed. The first view of each kind, every \(TaskLimits.viewsPerRecord)th view, "
+        + "and the total at the end are recorded."
     case "OK" where event.mode == "credential-update":
       return "Saved. Earlier access to this credential ended."
     case "OK":
@@ -134,7 +135,9 @@ public enum ActivityText {
         : "GitHub refused. The pull request did not change."
     case .unknown:
       return "The change may have reached GitHub, but no clear answer arrived. Check it there."
-    case .notSent: return "Nothing was sent to GitHub."
+    case .notSent: return "No change was sent to GitHub."
+    case .exists:
+      return "The branch already had a pull request that this task did not open. Nothing changed."
     }
   }
 
@@ -266,7 +269,7 @@ public enum ActivityText {
       let plural = $0.max == 1 ? "" : $0.operation == TaskLimits.pushOperation ? "es" : "s"
       let name =
         $0.operation == TaskLimits.pullRequestOperation
-        ? "pull request change" : sanitizedDisplay($0.operation)
+        ? "pull request attempt" : sanitizedDisplay($0.operation)
       return "\($0.remaining) of \($0.max) \(name)\(plural) left"
     }.joined(separator: ", ")
   }

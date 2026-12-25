@@ -91,7 +91,7 @@ final class TaskWindowTests: XCTestCase {
     let text = try texts(window).joined(separator: "\n")
     for part in [
       "Target branch", "Push to fix-login, up to 10 times",
-      "Open 1 pull request into main and edit its title and description, up to 20 times in total.",
+      "Open 1 pull request into main and edit its title and description, up to 20 attempts in total.",
       "View the pull requests, CI results, and CI logs of this branch, up to 200 times.",
       "You do not see them before they are published", "can overwrite the branch",
       "the repository's secrets", "running CI again",
@@ -181,7 +181,7 @@ final class TaskWindowTests: XCTestCase {
     XCTAssertEqual(active.trailingDetail, "8 of 10 pushes left")
     XCTAssertEqual(
       field("Uses", active),
-      "8 of 10 pushes left, 19 of 20 pull request changes left, 194 of 200 views left")
+      "8 of 10 pushes left, 19 of 20 pull request attempts left, 194 of 200 views left")
     XCTAssertEqual(field("Pull request", active), "#57. The pull request was opened.")
     XCTAssertEqual(field("Title from the agent", active), "Fix 'the login")
     XCTAssertTrue(field("Allowed without asking", active)?.contains("into main") == true)
@@ -214,6 +214,19 @@ final class TaskWindowTests: XCTestCase {
     XCTAssertEqual(field("Successful pushes", item), "2")
     XCTAssertEqual(field("Pull request", item), "#57")
     XCTAssertEqual(field("Views", item), "4 of pull requests and CI, 2 of CI logs")
+
+    // Each line stands for itself.
+    task.pushed = nil
+    item = try Self.recorded("task-end", task, "OK")
+    XCTAssertNil(field("Successful pushes", item))
+    XCTAssertEqual(field("Pull request", item), "#57")
+    XCTAssertEqual(field("Views", item), "4 of pull requests and CI, 2 of CI logs")
+    task.pullRequest = nil
+    item = try Self.recorded("task-end", task, "OK")
+    XCTAssertNil(field("Pull request", item))
+    XCTAssertNotNil(field("Views", item))
+    item = try Self.recorded("task-view", task, "OK")
+    XCTAssertEqual(field("Views so far", item), "4 of pull requests and CI, 2 of CI logs")
   }
 
   @MainActor

@@ -261,15 +261,15 @@ struct ActivityItem: Equatable {
     }
     if let pushed = task?.pushed, event.mode == "task-end" {
       fields.append(Field(title: "Successful pushes", value: "\(pushed)"))
-      if let number = task?.pullRequest?.number {
-        fields.append(Field(title: "Pull request", value: "#\(number)"))
-      }
-      if let views = task?.views {
-        fields.append(
-          Field(
-            title: "Views",
-            value: "\(views.status) of pull requests and CI, \(views.logs) of CI logs"))
-      }
+    }
+    if let number = task?.pullRequest?.number, event.mode == "task-end" {
+      fields.append(Field(title: "Pull request", value: "#\(number)"))
+    }
+    if let views = task?.views, ["task-end", "task-view"].contains(event.mode) {
+      fields.append(
+        Field(
+          title: event.mode == "task-end" ? "Views" : "Views so far",
+          value: "\(views.status) of pull requests and CI, \(views.logs) of CI logs"))
     }
     if let failure = StartupFailure(rawValue: event.scope), event.mode == "start-failed" {
       let problem = DaemonProblem(.reported(failure), "")

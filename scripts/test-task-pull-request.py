@@ -11,9 +11,12 @@ import hashlib
 import importlib.util
 import json
 import re
+import signal
+import socket
 import sys
 import threading
 import time
+import unicodedata
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -198,7 +201,7 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertEqual(result["allowed"], ALL)
         self.assertNotIn("not_allowed", result)
         self.assertEqual(result["target_branch"], "main")
-        self.assertEqual((result["pushes_left"], result["pull_request_changes_left"],
+        self.assertEqual((result["pushes_left"], result["pull_request_attempts_left"],
                           result["views_left"]), (10, 20, 200))
 
     def test_nothing_is_asked_of_github_before_the_approval(self):
@@ -289,6 +292,43 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertTrue(self.app.is_quiet())
         self.assertEqual(self.github.requests, [])
 
+    def test_an_old_service_never_starts_a_smaller_task(self):
+        path = self.root / "old"
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(path))
+        server.listen(5)
+        requests = []
+
+        def serve():
+            while True:
+                try:
+                    peer = server.accept()[0]
+                except OSError:
+                    return
+                with peer, peer.makefile("rw") as stream:
+                    stream.readline()
+                    stream.write(json.dumps({
+                        "op": "hello_ok", "contract": "0.1", "server": "secretbrokerd/0.1",
+                        "vaultState": "unlocked", "capabilities": push.APP}) + "\n")
+                    stream.flush()
+                    if line := stream.readline():
+                        requests.append(json.loads(line)["op"])
+
+        self.launch()
+        threading.Thread(target=serve, daemon=True).start()
+        agent = self.agent(SECRETBROKER_SOCK=str(path))
+        for tool, arguments in (
+                ("sb_task_start", {"repository": "acme/web", "branch": "fix-login",
+                                   "operations": ALL, "target_branch": "main"}),
+                ("sb_task_start", {"repository": "acme/web", "branch": "fix-login",
+                                   "operations": ["view"]}),
+                ("sb_task_pull_request", {"title": "x"}), ("sb_task_checks", {})):
+            self.assertIn("supports only tasks that push", agent.call(tool, **arguments))
+        self.assertEqual(requests, [])
+        agent.call("sb_task_start", repository="acme/web", branch="fix-login")
+        self.assertEqual(requests, ["task_start"])
+
     # 2. The whole route
 
     def test_the_usual_route_needs_two_approvals(self):
@@ -377,6 +417,9 @@ class TaskPullRequestTest(push.TaskPushTest):
             self.assertEqual((result["status"], result["number"]), ("exists", 57), result)
             self.assertIn("did not open", result["next_step"])
         self.assertEqual(self.api.changes(), [])
+        self.assertEqual(result["pull_request_attempts_left"], 18)
+        self.assertEqual([result for result, _ in self.records()], ["STARTED", "PR_EXISTS"] * 2)
+        self.assertNotIn("number", self.records()[-1][1]["pullRequest"])
         [shown] = agent.call("sb_task_checks")["pull_requests"]
         self.assertEqual((shown["number"], shown["opened_by_this_task"]), (57, False))
         self.assertNotIn("Their text", str(shown))
@@ -444,13 +487,27 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.open(agent)
         for count in range(19):
             result = agent.call("sb_task_pull_request", title=f"Title {count}")
-        self.assertEqual((result["status"], result["pull_request_changes_left"]), ("updated", 0))
+        self.assertEqual((result["status"], result["pull_request_attempts_left"]), ("updated", 0))
         result = agent.call("sb_task_pull_request", title="One more")
         self.assertIn("USES_EXHAUSTED", result)
         self.assertIn("single approval", result)
         self.assertEqual(self.api.pulls[0]["title"], "Title 18")
         # The other operations continue.
         self.assertIn("ci", agent.call("sb_task_checks"))
+
+    def test_looking_for_the_pull_request_is_counted_and_recorded(self):
+        self.launch()
+        agent = self.started(allowed=["push", "pull-request"])
+        self.commit("one")
+        self.push(agent)
+        self.api.pull("Written by someone")
+        before = len(self.api.calls)
+        for left in range(19, -1, -1):
+            self.assertEqual(self.open(agent)["pull_request_attempts_left"], left)
+        for _ in range(5):
+            self.assertIn("USES_EXHAUSTED", self.open(agent))
+        self.assertEqual(len(self.api.calls) - before, 20)
+        self.assertEqual(len(self.records()), 40)
 
     # 4. Honest results
 
@@ -487,6 +544,79 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertEqual((result["status"], result["number"]), ("opened", 57), result)
         self.assertEqual([call[0] for call in self.api.changes()], ["POST"])
         self.assertEqual(self.records()[-1][0], "OK")
+
+    def late_arrival(self, agent):
+        """The first attempt appears only when the second one was just sent."""
+        hidden = []
+        self.api.after = lambda method, path: (hidden.append(self.api.pulls.pop()), "drop")[1]
+        self.assertEqual(
+            self.open(agent, "First text", "First why")["status"], "unknown")
+        self.api.after = lambda method, path: None
+
+        def appear(method, path):
+            if method == "POST":
+                self.api.pulls += hidden
+                hidden.clear()
+
+        self.api.before = appear
+
+    def test_an_earlier_attempt_that_arrives_late_gets_the_new_text(self):
+        self.launch()
+        agent = self.pushed()
+        self.late_arrival(agent)
+        result = self.open(agent, "Second text", "Second why")
+        self.assertEqual((result["status"], result["number"]), ("updated", 57), result)
+        self.assertEqual(result["pull_request_attempts_left"], 17)
+        [pull] = self.api.pulls
+        self.assertEqual((pull["title"], pull["body"]), ("Second text", "Second why"))
+        self.assertEqual(
+            [(result, task["pullRequest"]["change"], task["pullRequest"]["title"])
+             for result, task in self.records()[2:]],
+            [("STARTED", "open", "Second text"), ("OK", "open", "First text"),
+             ("STARTED", "edit", "Second text"), ("OK", "edit", "Second text")])
+        self.assertIn("earlier attempt", self.records()[3][1]["pullRequest"]["message"])
+
+    def test_the_new_text_is_not_claimed_when_it_cannot_be_sent(self):
+        self.launch()
+        agent = self.pushed()
+        for _ in range(18):  # without a change, these use up the attempts
+            self.api.before = lambda method, path: (500, {}) if path == "pulls" else None
+            self.assertEqual(self.open(agent)["status"], "not_sent")
+        self.api.before = lambda method, path: None
+        self.late_arrival(agent)
+        result = self.open(agent, "Second text", "Second why")
+        self.assertEqual(result["status"], "opened_with_earlier_text", result)
+        self.assertEqual((result["number"], result["title"]), (57, "First text"))
+        self.assertIn("not published", result["next_step"])
+        self.assertIn("single approval", result["next_step"])
+        self.assertEqual(self.api.pulls[0]["title"], "First text")
+        self.assertEqual(self.records()[-1][1]["pullRequest"]["title"], "First text")
+
+    def test_a_failed_edit_after_a_late_arrival_says_what_is_there(self):
+        self.launch()
+        agent = self.pushed()
+        self.late_arrival(agent)
+        appear = self.api.before
+        self.api.before = lambda method, path: (
+            (403, {"message": "no"}) if method == "PATCH" else appear(method, path))
+        result = self.open(agent, "Second text", "Second why")
+        self.assertEqual((result["status"], result["number"]), ("rejected", 57), result)
+        self.assertIn("earlier attempt", result["next_step"])
+
+    def test_only_a_new_pull_request_into_the_target_is_adopted(self):
+        self.launch()
+        agent = self.pushed()
+        self.api.pull("Fix the login", "Why and how", state="closed")
+        for base in (None, "other"):
+            def replaced(method, path):
+                self.api.pulls.pop()
+                if base:
+                    self.api.pull("Fix the login", "Why and how", base=base)
+                return "drop"
+
+            with self.subTest(base):
+                self.api.after = replaced
+                self.assertEqual(self.open(agent)["status"], "unknown")
 
     def test_a_similar_pull_request_is_not_taken_for_the_lost_one(self):
         self.launch()
@@ -612,6 +742,106 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertIn("task has ended", agent.reply(10))
         self.assertEqual(len(self.api.calls), before)
 
+    def test_a_log_is_not_downloaded_after_the_time(self):
+        self.launch(SECRETBROKER_DEV_TASK_SECONDS="4", SECRETBROKER_REAP_INTERVAL="60")
+        agent = self.pushed()
+        job = self.failed_job("x")
+        self.api.before = lambda method, path: (
+            time.sleep(4.2) if path.endswith("/logs") else None)
+        self.assertIn("task has ended", agent.call("sb_task_checks", job=job))
+        self.assertEqual(self.api.downloads, [])
+
+    def test_no_change_begins_after_the_time(self):
+        self.launch(SECRETBROKER_DEV_TASK_SECONDS="4", SECRETBROKER_REAP_INTERVAL="60")
+        agent = self.pushed()
+        self.api.before = lambda method, path: (
+            time.sleep(4.2) if (method, path) == ("GET", "pulls") else None)
+        result = self.open(agent)
+        self.assertEqual(result["status"], "not_sent", result)
+        self.assertEqual(self.api.changes(), [])
+        self.assertEqual(self.records()[-1][0], "PR_NOT_SENT")
+
+    def test_views_cannot_hold_up_anything_else(self):
+        self.launch()
+        agents = [self.pushed() for _ in range(5)]
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.api.before = lambda method, path: (release.wait(30), None)[1]
+        first = agents[0]
+        for _ in range(100):
+            first.send("sb_task_checks")
+        refused = [first.reply(5) for _ in range(99)]
+        for text in refused:
+            self.assertIn("another view", text)
+        for agent in agents[1:4]:
+            agent.send("sb_task_checks")
+        wait_for(lambda: len([c for c in self.api.calls if c[1] == "pulls"]) == 4, 5)
+        self.assertIn("other tasks", agents[4].call("sb_task_checks", timeout=5))
+        limits = {task["id"]: [x["remaining"] for x in task["limits"] if x["operation"] == "view"]
+                  for task in self.tasks()}
+        self.assertEqual(sorted(sum(limits.values(), [])), [199] * 4 + [200])
+        # A push does not need one of the places.
+        self.commit("meanwhile")
+        self.assertEqual(self.push(agents[4], timeout=10)["status"], "pushed")
+        started = time.monotonic()
+        self.as_app(op="release", grantID=self.tasks()[0]["id"])
+        self.ok(op="panic")
+        self.assertLess(time.monotonic() - started, 2)
+        for agent in agents[:4]:
+            self.assertIsInstance(agent.reply(5), str)
+
+    def test_few_logs_are_read_at_a_time(self):
+        self.launch()
+        agents = [self.pushed() for _ in range(3)]
+        job = self.failed_job("x")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.api.before = lambda method, path: (
+            (release.wait(30), None)[1] if path.endswith("/logs") else None)
+        for agent in agents[:2]:
+            agent.send("sb_task_checks", job=job)
+        wait_for(lambda: len([c for c in self.api.calls if c[1].endswith("/logs")]) == 2, 5)
+        self.assertIn("other tasks", agents[2].call("sb_task_checks", job=job, timeout=5))
+        self.assertIn("ci", agents[2].call("sb_task_checks", timeout=5))
+        release.set()
+        for agent in agents[:2]:
+            self.assertEqual(agent.reply(5)["log"], "x")
+        self.assertEqual(agents[2].call("sb_task_checks", job=job)["log"], "x")
+
+    def test_a_cancelled_view_makes_room(self):
+        self.launch()
+        agent = self.pushed()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.api.before = lambda method, path: (release.wait(30), None)[1]
+        agent.send("sb_task_checks")
+        wait_for(lambda: any(call[1] == "pulls" for call in self.api.calls), 5)
+        agent.process.stdin.write(json.dumps({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": agent.count}}).encode() + b"\n")
+        self.api.before = lambda method, path: None
+        self.assertIsInstance(agent.reply(5), str)
+        time.sleep(1)
+        self.assertIn("ci", agent.call("sb_task_checks", timeout=5))
+
+    def test_a_slow_github_gets_an_answer_in_time(self):
+        # The agent waits 15 seconds longer than this.
+        self.launch(SECRETBROKER_APPROVAL_TIMEOUT="8")
+        agent = self.pushed()
+        self.api.after = lambda method, path: (time.sleep(20), "drop")[1]
+        slow = threading.Event()
+        self.api.before = lambda method, path: (
+            time.sleep(1.5) if method == "GET" else slow.set())
+        started = time.monotonic()
+        result = self.open(agent)
+        self.assertLess(time.monotonic() - started, 9.5)
+        self.assertTrue(slow.is_set())
+        self.assertIn(result["status"], ("opened", "unknown"), result)
+        self.api.before = lambda method, path: (time.sleep(20), None)[1]
+        started = time.monotonic()
+        self.assertIn("INTERNAL", agent.call("sb_task_checks"))
+        self.assertLess(time.monotonic() - started, 9.5)
+
     def test_another_mcp_server_cannot_use_the_task(self):
         self.launch()
         agent = self.pushed()
@@ -647,6 +877,20 @@ class TaskPullRequestTest(push.TaskPushTest):
             self.assertIn("cannot write its history", result)
             self.assertIn("single approval", result)
         self.assertEqual(self.api.changes(), [])
+
+    def test_later_views_need_a_writable_history_too(self):
+        self.launch()
+        agent = self.pushed()
+        job = self.failed_job("x")
+        agent.call("sb_task_checks")
+        agent.call("sb_task_checks", job=job)
+        self.log.chmod(0o400)
+        before = len(self.api.calls)
+        for arguments in ({}, {"job": job}) * 3:
+            self.assertIn("cannot write its history", agent.call("sb_task_checks", **arguments))
+        self.assertEqual(len(self.api.calls), before)
+        self.log.chmod(0o600)
+        self.assertEqual(agent.call("sb_task_checks")["views_left"], 197)
 
     # 6. History
 
@@ -686,7 +930,52 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertEqual(details["task"]["views"], {"status": 4, "logs": 2})
         self.assertIn({"operation": "view", "max": 200, "remaining": 194}, details["limits"])
 
+    def test_the_number_of_views_survives_a_crash(self):
+        self.launch()
+        agent = self.pushed()
+        for _ in range(26):
+            agent.call("sb_task_checks")
+        self.daemon.send_signal(signal.SIGKILL)
+        self.daemon.wait()
+        views = [json.loads(json.loads(line)["detail"])["task"]["views"]
+                 for line in self.log.read_text().splitlines() if '"task-view"' in line]
+        self.assertEqual(views, [{"status": 1, "logs": 0}, {"status": 25, "logs": 0}])
+
     # 7. CI status
+
+    def test_names_are_compared_byte_by_byte(self):
+        self.launch()
+        ours, other = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
+        agent = self.started(branch=ours)
+        self.commit("one")
+        self.push(agent)
+        commit = self.github.refs()[f"refs/heads/{ours}"]
+        self.api.pull("Elsewhere", head=other)
+        self.api.run("failure", branch=other, commit=commit, jobs=[("test", "failure")])
+        self.api.logs[70001] = "x"
+        # A server that does not tell the names apart.
+        usual = self.api.usual
+        self.api.usual = lambda method, path, query, body: (
+            (200, self.api.pulls) if (method, path) == ("GET", "pulls")
+            else usual(method, path, {} if path == "actions/runs" else query, body))
+        result = agent.call("sb_task_checks")
+        self.assertEqual((result["pull_requests"], result["runs"]), ([], []), result)
+        self.assertIn("does not belong", agent.call("sb_task_checks", job=70001))
+
+    def test_very_many_failures_still_get_an_answer(self):
+        self.launch()
+        agent = self.pushed()
+        for run in range(10):
+            self.api.run("failure", name="n" * 900, jobs=[
+                (f"{run} {job} " + "j" * 900, "failure",
+                 *((f"{step} " + "s" * 900, "failure") for step in range(20)))
+                for job in range(100)])
+        result = agent.call("sb_task_checks")
+        self.assertEqual(result["ci"], "failed")
+        jobs = [job for run in result["runs"] for job in run.get("jobs", [])]
+        self.assertEqual(len(jobs), 50)
+        self.assertEqual(sum(len(job["failed_steps"]) for job in jobs), 100)
+        self.assertIn("Not all", " ".join(result["notes"]))
 
     def test_only_runs_of_this_branch_and_commit_count(self):
         self.launch()

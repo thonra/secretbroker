@@ -6,13 +6,16 @@ public enum TaskLimits {
   public static let pullRequestOperation = "pull-request"
   public static let viewOperation = "view"
   public static let maxPushes = 10
-  /// Opening the pull request and every edit of it.
-  public static let maxPullRequestChanges = 20
+  /// Every attempt to open the pull request or to edit it. An attempt that only
+  /// finds another pull request counts, too, because it uses the credential.
+  public static let maxPullRequestAttempts = 20
   public static let maxViews = 200
+  /// A record with the number of views follows after this many.
+  public static let viewsPerRecord = 25
   /// Every operation a task can have, in the order the window lists them.
   public static let operations = [
     TaskOperation(id: pushOperation, maxUses: maxPushes),
-    TaskOperation(id: pullRequestOperation, maxUses: maxPullRequestChanges),
+    TaskOperation(id: pullRequestOperation, maxUses: maxPullRequestAttempts),
     TaskOperation(id: viewOperation, maxUses: maxViews),
   ]
   public static let durations = [1_800, 3_600, 7_200]
@@ -24,6 +27,13 @@ public enum TaskLimits {
   public static let pushTimeout = 900
   public static let maxPurposeBytes = 200
   public static let maxLogBytes = 32 * 1_024 * 1_024
+  /// Each request in progress occupies a thread of the service, and each log
+  /// much memory. These limits apply to all tasks together.
+  public static let maxRunningActions = 8
+  public static let maxRunningViews = 4
+  public static let maxRunningLogs = 2
+  /// The agent gets an answer within this time, before it stops waiting.
+  public static var actionTimeout: Int { min(60, Contract.approvalTimeoutSecs) }
   /// The limits of GitHub, in characters.
   public static let maxTitleLength = 256
   public static let maxDescriptionLength = 65_536
@@ -104,8 +114,10 @@ public enum TaskPullRequestResult: String, Codable, Sendable {
   case rejected = "PR_REJECTED"
   /// The change may have been made, but no clear answer came back.
   case unknown = "PR_UNKNOWN"
-  /// Nothing was sent to GitHub.
+  /// No change was sent to GitHub.
   case notSent = "PR_NOT_SENT"
+  /// The branch has a pull request that the task did not open.
+  case exists = "PR_EXISTS"
 }
 
 /// One change of a pull request, as it is shown and recorded. The texts are
@@ -297,7 +309,8 @@ public enum TaskText {
       return "Push to \(branch), \(limit). This can overwrite the branch."
     case TaskLimits.pullRequestOperation:
       return "Open 1 pull request into \(base ?? "an unknown branch") and edit its title and "
-        + "description, \(limit) in total."
+        + "description, "
+        + "up to \(operation.maxUses) attempts in total."
     case TaskLimits.viewOperation:
       return "View the pull requests, CI results, and CI logs of this branch, \(limit)."
     default: return sanitizedDisplay(operation.id) + ", \(limit)"

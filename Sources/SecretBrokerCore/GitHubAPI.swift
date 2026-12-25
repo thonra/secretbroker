@@ -9,6 +9,8 @@ public struct TaskReport: Codable, Sendable, Equatable {
   public var pulls: [Pull]?
   public var runs: [Run]?
   public var log: Log?
+  /// The pull request was opened, but with the text of an earlier attempt.
+  public var hasEarlierText: Bool?
   /// Plain sentences for the agent.
   public var notes: [String] = []
 

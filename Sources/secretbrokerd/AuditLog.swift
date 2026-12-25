@@ -153,8 +153,16 @@ final class AuditLog {
 
   /// Problems the user should see: interrupted chains and lost records.
   var notices: [String] { queue.sync { currentNotices } }
-  /// Some events were lost and could not be noted in the log since then.
-  var isIncomplete: Bool { queue.sync { lostEvents > 0 } }
+  /// Whether a record would probably succeed, without writing one.
+  var isWritable: Bool {
+    queue.sync {
+      let fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC | O_NONBLOCK)
+      guard fd >= 0 else { return false }
+      defer { close(fd) }
+      var volume = statvfs()
+      return lostEvents == 0 && fstatvfs(fd, &volume) == 0 && volume.f_bavail > 16
+    }
+  }
 
   /// Set while records cannot be written, for the callers affected by it.
   var writeWarning: String? {
