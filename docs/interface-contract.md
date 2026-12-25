@@ -318,12 +318,13 @@ before display. For `exec`, the summary contains the complete requested
 executable, arguments, and requested environment-variable names, followed by any
 [`commandTarget`](#exec) and [`commandContext`](#git) lines. Commands whose
 displayed form exceeds 1,024 UTF-8 bytes are rejected. Other release modes
-describe the state file or proxy operation. A `window` approval is
-remembered in memory for the exact requested scope, client, credential identity and fingerprint, mode, and effective request parameters.
-Changes to the request parameters or applicable credential fingerprint
-require a new approval. This includes a new command, delivery limit, binary
-build, token value, or different matching live cookies. Credential, scope,
-and policy edits can invalidate remembered approvals. Command Providers and
+describe the state file or proxy operation. A `window` approval is remembered
+in memory for the exact requested scope, client, credential identity and
+fingerprint, mode, and effective request parameters. Changes to the request
+parameters or applicable credential fingerprint require a new approval. This
+includes a new command, delivery limit, binary build, token value, or different
+matching live cookies. Credential, scope, and policy edits can invalidate
+remembered approvals. Command Providers and
 on-demand External Secret loads always require one-time approval.
 
 The client part of a remembered approval is the validated code signature and

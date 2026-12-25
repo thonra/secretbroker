@@ -108,9 +108,10 @@ let serverInstructions = """
   Secret-backed HTTP requests or repeated calls to one host.
 
   A request may prompt the user for Touch ID or their account password. Keep the call pending and \
-  wait. The user is asked every time unless they chose to reuse an approval for a limited time. \
-  Such reuse covers only identical requests to this running server. If a scope uses an on-demand command provider, SecretBroker first runs Credential and the \
-  optional Parse command privately. If that attempt needs Sign-in, the same call opens Terminal, \
+  wait. The user is asked every time unless they chose to reuse an approval for a limited \
+  time. Such reuse covers only identical requests to this running server. If a scope uses an \
+  on-demand command provider, SecretBroker first runs Credential and the optional Parse \
+  command privately. If that attempt needs Sign-in, the same call opens Terminal, \
   runs the Sign-in commands, and retries Credential and Parse. Wait for the original call; the \
   acquired secret is injected but never returned. An External Secret may load from a remote store \
   and open Terminal if its approved Loader requests authentication. Do not run the provider or \
