@@ -854,6 +854,10 @@ caller-supplied Host, proxy token, Cookie, Authorization, the configured
 credential header if any, and the relevant connection and framing headers.
 It injects the selected cookies, a Bearer credential, or the configured
 credential header.
+An upstream `Set-Cookie` header is returned to the caller. The proxy does not
+store it or add it to later requests, for the same grant or any other. Because
+caller-supplied `Cookie` headers are stripped, a flow that depends on cookies
+set during the exchange needs another delivery mode.
 Only exact `localhost` and `127.x.x.x` loopback hosts use plaintext HTTP
 upstream; lookalike DNS names such as `localhost.example.com` use HTTPS.
 

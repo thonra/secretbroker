@@ -576,6 +576,10 @@ agent's HTTP tool as data that can enter the model context. Redirects return to
 the caller for handling. The proxy handles HTTP requests. WebSockets are
 unsupported.
 
+The proxy sends only the cookies stored in the selected credential. It returns
+an upstream `Set-Cookie` header to the caller but does not remember it for later
+requests.
+
 The defaults are five minutes and one request per grant. The proxy consumes
 one use when it admits a request, before it contacts the upstream. The limit
 counts requests even if the upstream fails. One request can perform any

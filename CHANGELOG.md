@@ -56,6 +56,9 @@ This file records user-visible changes to SecretBroker.
 
 ### Security
 
+- The reverse proxy sends only the selected credential's cookies. Cookies set by
+  an upstream response are returned to the caller and are not kept between
+  requests or grants.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,
