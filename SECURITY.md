@@ -44,6 +44,8 @@ SecretBroker aims to reduce accidental plaintext exposure and require visible us
 - the SecretBroker binaries and approval app have not been replaced;
 - the user reviews approval prompts;
 - same-user processes may request credentials but cannot silently bypass enforced approval;
+- changes that widen access or delete a credential need the same approval, except
+  when the user makes them in the approval app itself;
 - temporary files remain protected by owner-only filesystem permissions.
 
 SecretBroker does not defend against:

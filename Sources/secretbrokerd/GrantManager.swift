@@ -20,10 +20,9 @@ final class GrantManager {
     lock.withLock { grants[grant.grantID] = grant }
   }
 
-  func revoke(id: String) {
-    lock.lock()
-    grants[id] = nil
-    lock.unlock()
+  @discardableResult
+  func revoke(id: String) -> Grant? {
+    lock.withLock { grants.removeValue(forKey: id) }
   }
 
   func revokeAll() -> [String] {

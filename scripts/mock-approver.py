@@ -22,7 +22,8 @@ elif "SECRETBROKER_TEST_APPROVER_CAPABILITIES" in os.environ:
     ]
 else:
     capabilities = [
-        "command-provider-v1", "external-secret-v1", "external-loader-library-v1"
+        "command-provider-v1", "external-secret-v1", "external-loader-library-v1",
+        "management-approval-v1"
     ]
 f.write((json.dumps({
     "op": "hello_approver", "contract": "0.1", "capabilities": capabilities

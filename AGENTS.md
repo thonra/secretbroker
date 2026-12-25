@@ -66,6 +66,7 @@ Run the integration tests relevant to the change:
 ./test-hardening.sh
 ./test-audit.sh
 ./test-request-scope.sh
+./test-management.sh
 ./test-protocol.sh
 ./test-command-provider.sh
 ./test-external-secret.sh

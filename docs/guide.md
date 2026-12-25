@@ -267,7 +267,8 @@ was withdrawn or expired, submit a new request.
 
 ### Browser cookies
 
-Run `secretbroker import` in Terminal. Set `--scope` to the host you need
+Run `secretbroker import` in Terminal and approve the request in the menu-bar
+app, which must be running. Set `--scope` to the host you need
 (`github.com` for that host or `.github.com` to include subdomains). Use the
 browser and profile where you signed in. The defaults are Chrome and the
 `Default` profile.
@@ -520,9 +521,9 @@ secretbroker scope add <credential-id> api.second.example
 secretbroker scope rm <credential-id> api.old.example
 ```
 
-Adding a scope to a command provider displays the full bound recipe and requires
-fresh one-time approval. Removing a scope narrows access and does not rerun the
-provider.
+Adding a scope requires approval in the menu-bar app. For a command provider,
+the approval displays the full bound recipe. Removing a scope narrows access
+and does not ask or rerun the provider.
 
 ## Use credentials
 
@@ -694,6 +695,14 @@ daemon-side authentication. The audit log records plaintext exposure. Keep the
 setting disabled for routine use. See the [raw CLI contract](interface-contract.md#raw)
 for supported credential sources.
 
+Deleting a credential, adding a scope, importing a login session, or relaxing
+a policy from the CLI asks for approval in the menu-bar app. The command fails
+if the app is not running. Changes you make in the app's own windows do not ask
+twice. Removing a scope, tightening a policy, and revoking grants never ask.
+
+Each credential needs its own name. SecretBroker rejects a new credential whose
+name matches an existing one, even if only the case differs.
+
 ## Configure policies
 
 Open **Policies** in Credential Manager, or use the CLI:
@@ -737,6 +746,8 @@ the kept file. Move it elsewhere to dismiss the notice after the next restart.
 If a record cannot be written, for example because the disk is full, the
 operation still completes. The app, the CLI, and MCP results show a warning.
 Free up space or fix the file's permissions to resume recording.
+The log records credential, scope, and policy changes, including denied ones,
+as well as credential use.
 
 Use **Revoke All Grants** in the menu bar or `secretbroker panic` in Terminal.
 The daemon withdraws pending approvals, revokes grants, cancels running

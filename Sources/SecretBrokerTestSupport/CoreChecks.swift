@@ -288,8 +288,32 @@ public func runCoreChecks() -> [String] {
   check("SecretBroker App capability profile includes Loader-backed acquisitions") {
     Set(Contract.appCapabilities) == [
       Contract.commandProviderCapability, Contract.externalSecretCapability,
-      Contract.externalLoaderLibraryCapability,
+      Contract.externalLoaderLibraryCapability, Contract.managementApprovalCapability,
     ]
+  }
+  check("policy changes that ask less often are reported for every affected lookup") {
+    func policy(_ scope: String, _ client: String, _ mode: PolicyMode, _ window: Int? = nil)
+      -> Policy
+    {
+      Policy(scope: scope, clientLabel: client, mode: mode, window: window)
+    }
+    func loosened(_ old: [Policy], _ new: [Policy]) -> [String] {
+      PolicyRules.loosened(from: old, to: new).map { "\($0.scope)|\($0.clientLabel)" }
+    }
+    let strict = policy("a", "*", .eachTime)
+    let global = policy("*", "*", .session)
+    return loosened([], [global]) == ["*|*"]
+      && loosened([global], []).isEmpty
+      && loosened([global], [global, strict]).isEmpty
+      && loosened([global, strict], [global]) == ["a|*"]
+      // The host rule outranks a stricter client rule.
+      && loosened(
+        [global, policy("*", "c", .eachTime)],
+        [global, policy("*", "c", .eachTime), policy("a", "*", .session)]) == ["a|c"]
+      && loosened([policy("a", "*", .window, 60)], [policy("a", "*", .window, 61)]) == ["a|*"]
+      && loosened([policy("a", "*", .window, 60)], [policy("a", "*", .window, 59)]).isEmpty
+      && loosened([policy("a", "*", .session)], [policy("a", "*", .auto)]) == ["a|*"]
+      && loosened([policy("a", "*", .auto)], [policy("a", "*", .session)]).isEmpty
   }
   check("registered command steps retain their daemon hash binding") {
     let step = CommandStep(
