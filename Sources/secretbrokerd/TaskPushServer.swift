@@ -45,7 +45,7 @@ final class TaskPushServer {
       }
     } catch {
       let message = (error as? SBError)?.message ?? "\(error)"
-      broker.finishPush(permit, .notSent, message: message)
+      broker.refusePush(permit, message: message)
       reply(fd, 403, message)
     }
   }
@@ -68,6 +68,7 @@ final class TaskPushServer {
       throw SBError(.internal, "GitHub could not be reached (\(failure.message))")
     }
     guard response.status == 200 else { throw refusal(response.status) }
+    guard !contains(response.data, token) else { throw Self.repeatedCredential }
     broker.noteCurrentCommit(
       try PushRef.commit(of: permit.ref, inAdvertisement: response.data), permit)
     reply(
@@ -111,7 +112,20 @@ final class TaskPushServer {
       responseData: response.data, ref: update.ref, sideBand: update.sideBand)
     let details = [report.reason, report.messages].compactMap { $0 }.joined(separator: "\n")
     broker.finishPush(permit, report.result, message: details.isEmpty ? nil : details)
+    // The result is recorded and masked. Git must not see the credential, even
+    // if the server repeats it.
+    guard !contains(response.data, token), !contains(Data(details.utf8), token) else {
+      reply(fd, 502, Self.repeatedCredential.message)
+      return
+    }
     reply(fd, 200, type: "application/x-git-receive-pack-result", response.data)
+  }
+
+  private static let repeatedCredential = SBError(
+    .internal, "GitHub's answer contained the credential, so it was not passed on")
+
+  private func contains(_ data: Data, _ token: String) -> Bool {
+    data.range(of: Data(token.utf8)) != nil
   }
 
   private func refusal(_ status: Int) -> SBError {

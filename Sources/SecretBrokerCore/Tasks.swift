@@ -66,7 +66,7 @@ public enum TaskPushResult: String, Codable, Sendable {
   case upToDate = "UP_TO_DATE"
   /// The server refused, so the branch did not change.
   case rejected = "PUSH_REJECTED"
-  /// The push was sent, but no clear answer came back.
+  /// The push may have been sent, but no clear answer came back.
   case unknown = "PUSH_UNKNOWN"
   /// Nothing was sent to the server.
   case notSent = "PUSH_NOT_SENT"
@@ -108,6 +108,9 @@ public struct TaskInfo: Codable, Sendable, Equatable {
   public var purpose: String?
   /// The push that an event or a request is about, or the latest one.
   public var push: TaskPush?
+  /// The time is over, but the last push is still being sent. Ending the task
+  /// interrupts it.
+  public var finishing: Bool?
   /// Successful pushes, including those approved separately.
   public var pushed: Int?
   /// Set when this push needed an approval of its own.
@@ -119,6 +122,11 @@ public struct TaskInfo: Codable, Sendable, Equatable {
     self.id = id
     self.repository = repository
     self.branch = branch
+  }
+
+  /// Whether a name here has characters that can look like others.
+  public var hasUnusualNames: Bool {
+    (branch + (permitted ?? "")).utf8.contains { $0 > 0x7F }
   }
 
   /// Without the host, which is always the same.
@@ -176,6 +184,15 @@ public struct TaskPushTicket: Codable, Sendable {
 
 /// Fixed texts about tasks. Only names and numbers are filled in.
 public enum TaskText {
+  /// Text for display inside quotation marks, which it cannot close itself.
+  public static func quotable(_ text: String) -> String {
+    let marks: Set<Unicode.Scalar> = [
+      "\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{FF02}",
+    ]
+    let scalars = sanitizedDisplay(text).unicodeScalars.map { marks.contains($0) ? "'" : $0 }
+    return String(String.UnicodeScalarView(scalars))
+  }
+
   public static func short(_ commit: String) -> String { String(commit.prefix(7)) }
 
   public static func operation(_ operation: TaskOperation, branch: String) -> String {
@@ -219,6 +236,7 @@ public enum TaskText {
     case "replaced": return "replaced by a new task"
     case "agent-exited": return "the agent disconnected"
     case "credential-changed": return "the credential changed"
+    case "policy-changed": return "an approval policy changed"
     case "revoked": return "all access was withdrawn"
     default: return "stopped"
     }

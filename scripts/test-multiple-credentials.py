@@ -119,7 +119,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.environment = environment
         with (self.root / "daemon.log").open("ab") as output:
             self.daemon = subprocess.Popen(
-                [Path(binaries) / "secretbrokerd"], env=environment, stdin=subprocess.DEVNULL,
+                [Path(binaries) / "secretbrokerd"], env=environment, stdin=subprocess.PIPE,
                 stdout=output, stderr=output)
         wait_for(self.sock.exists, 10)
         self.app = App(self.sock, capabilities)
@@ -129,6 +129,7 @@ class MultipleCredentialsTest(unittest.TestCase):
         if self.daemon:
             self.daemon.terminate()
             self.daemon.wait(timeout=10)
+            self.daemon.stdin.close()
             self.daemon = None
             self.sock.unlink(missing_ok=True)
 

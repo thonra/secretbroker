@@ -154,15 +154,10 @@ struct GitHubClient {
       wait()
     }
     if let error = exchange.error {
-      let code = (error as? URLError)?.code
-      let unsent: [URLError.Code] = [
-        .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet,
-        .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
-        .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
-      ]
       throw Failure(
         message: exchange.tooLarge ? "the answer was too large" : error.localizedDescription,
-        certainlyNotSent: code.map(unsent.contains) ?? false)
+        certainlyNotSent: PushRef.isUnsent(
+          (error as? URLError)?.code, bodyBytes: task.countOfBytesSent))
     }
     guard let http = task.response as? HTTPURLResponse else {
       throw Failure(message: "no response", certainlyNotSent: false)

@@ -107,8 +107,8 @@ let serverInstructions = """
   credential as cookies, Authorization: Bearer, or a configured custom header. Use it for \
   Secret-backed HTTP requests or repeated calls to one host.
   - sb_task_start, sb_task_push, sb_task_end: when you expect to push to a GitHub branch more \
-  than once, ask for one task instead of an approval for each push. Everything else, such as \
-  pushing to the default branch, merging, or using gh, still asks each time.
+  than once, ask for one task instead of an approval for each push. A task covers nothing \
+  else: pushing to the default branch, merging, or using gh needs its own approval.
 
   A request may prompt the user for Touch ID or their account password. Keep the call pending and \
   wait. The user is asked every time unless they chose to reuse an approval for a limited \

@@ -8,7 +8,7 @@ let taskToolDefs: [[String: Any]] = [
   [
     "name": "sb_task_start",
     "description":
-      "Ask the user once for a task: up to 10 pushes to one branch of one GitHub repository for a limited time, without asking for each push. Use it when you expect to push more than once. The user sees the repository, branch, limits, and purpose, and can shorten the time. The branch must not be the default branch. The task belongs to this connection, ends when this server exits, and replaces an earlier task. Pushes made with other commands still ask each time. If the user declines, do not ask again; continue with single operations.",
+      "Ask the user once for a task: up to 10 pushes to one branch of one GitHub repository for a limited time, without asking for each push. Use it when you expect to push more than once. The user sees the repository, branch, limits, and purpose, and can shorten the time. The branch must not be the default branch. The task belongs to this connection, ends when this server exits or an approval policy changes, and replaces an earlier task. Pushes made with other commands need their own approval. If the user declines, do not ask again; continue with single operations.",
     "inputSchema": schema(
       #"{"type":"object","properties":{"repository":{"type":"string","description":"GitHub repository, as owner/name"},"branch":{"type":"string","description":"the only branch the task may push to, e.g. fix-login"},"minutes":{"type":"integer","enum":[30,60,120],"description":"requested duration, 60 by default"},"purpose":{"type":"string","description":"what you are doing, in a few words. Shown to the user as unverified"},"account":{"type":"string","description":"credential name, when several exist for the repository"},"client_label":{"type":"string"}},"required":["repository","branch"],"additionalProperties":false}"#
     ),
@@ -16,7 +16,7 @@ let taskToolDefs: [[String: Any]] = [
   [
     "name": "sb_task_push",
     "description":
-      "Push the commit that is checked out in a local repository (HEAD) to the branch of the current task. SecretBroker pushes and reports GitHub's own answer. Commit first: uncommitted changes are not included. Git hooks do not run, so run the project's checks yourself, and Git LFS files are not uploaded. Another branch or repository can be named, but then the user is asked for that one push. Anything you push can become visible to everyone with access to the repository, and can start CI that runs your code.",
+      "Push the commit that is checked out in a local repository (HEAD) to the branch of the current task. SecretBroker pushes and reports GitHub's own answer. Commit first: uncommitted changes are not included. Git hooks do not run, so run the project's checks yourself, and Git LFS files are not uploaded. Another branch or repository can be named, but then the user is asked for that one push. Anything you push can become visible to everyone with access to the repository, and can start CI, which runs your code and may give it the repository's secrets.",
     "inputSchema": schema(
       #"{"type":"object","properties":{"directory":{"type":"string","description":"absolute path of the local repository"},"overwrite":{"type":"boolean","description":"replace commits on the branch that are not in your history, like git push --force. False by default"},"branch":{"type":"string","description":"only for a push outside the task; asks the user"},"repository":{"type":"string","description":"only for a push outside the task; asks the user"},"client_label":{"type":"string"}},"required":["directory"],"additionalProperties":false}"#
     ),
@@ -130,6 +130,8 @@ private func push(
     }
     overwrite = number.boolValue
   }
+  // Without a task, the local repository is not touched.
+  _ = try send(RPCRequest(op: "task_status"), label, cancelled)
   let git = try TaskGit(directory: directory)
   var request = RPCRequest(op: "task_push")
   request.push = TaskPushStart(
@@ -214,7 +216,9 @@ private struct TaskGit {
         .first(where: { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) })
     else { throw SBError(.internal, "git was not found") }
     self.executable = executable
-    let environment = Self.environment(home: source["HOME"] ?? "/var/empty")
+    // Git would otherwise fetch objects that a partial clone lacks, with a
+    // program that the repository names.
+    let environment = Self.environment(home: source["HOME"] ?? "/var/empty", protocols: "")
     func ask(_ arguments: [String], _ problem: String) throws -> [String] {
       let result = try ProcessGroupExecution.run(
         executable: executable, arguments: ["-C", directory, "rev-parse"] + arguments,
@@ -231,7 +235,7 @@ private struct TaskGit {
     let paths = try ask(
       ["--path-format=absolute", "--git-path", "objects", "--git-path", "shallow"],
       "'directory' is not a usable Git repository")
-    commit = try ask(["--verify", "HEAD^{commit}"], "there is no commit to push").first ?? ""
+    commit = try ask(["--verify", "HEAD"], "there is no commit to push").first ?? ""
     guard paths.count == 2, paths[0].hasPrefix("/") else {
       throw SBError(.invalidArgs, "the location of the repository is not supported")
     }
@@ -282,7 +286,7 @@ private struct TaskGit {
         at: URL(fileURLWithPath: shallow), to: directory.appendingPathComponent("shallow"))
     }
 
-    var environment = Self.environment(home: directory.path)
+    var environment = Self.environment(home: directory.path, protocols: "http")
     environment.merge([
       "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
       "GIT_TERMINAL_PROMPT": "0", "NO_PROXY": "127.0.0.1",
@@ -307,10 +311,14 @@ private struct TaskGit {
     return result.exitCode == 0 ? "" : shortenedText(output, bytes: 2_000)
   }
 
-  /// Leaves out every variable that changes how Git works.
-  private static func environment(home: String) -> [String: String] {
+  /// Leaves out every variable that changes how Git works. `protocols` lists the
+  /// kinds of connections Git may open, whatever the settings say.
+  private static func environment(home: String, protocols: String) -> [String: String] {
     let source = ProcessInfo.processInfo.environment
-    var environment = ["HOME": home, "LC_ALL": "C", "PATH": source["PATH"] ?? "/usr/bin:/bin"]
+    var environment = [
+      "HOME": home, "LC_ALL": "C", "PATH": source["PATH"] ?? "/usr/bin:/bin",
+      "GIT_ALLOW_PROTOCOL": protocols, "GIT_NO_LAZY_FETCH": "1",
+    ]
     for name in ["TMPDIR", "DEVELOPER_DIR"] { environment[name] = source[name] }
     return environment
   }

@@ -47,13 +47,19 @@ public enum PushRef {
 
   public static func full(_ branch: String) -> String { headsPrefix + branch }
 
-  /// A branch name that Git accepts and that shows as what it is.
+  /// Git compares names by their bytes. Swift's `==` also accepts names that are
+  /// written with different characters and only look the same.
+  public static func same(_ first: String, _ second: String) -> Bool {
+    first.utf8.elementsEqual(second.utf8)
+  }
+
+  /// A branch name that Git accepts and in which every character is visible.
   public static func branch(_ name: String) throws -> String {
     let parts = name.split(separator: "/", omittingEmptySubsequences: false)
     guard !name.isEmpty, name.utf8.count <= 200, sanitizedDisplay(name) == name,
       !["HEAD", "@"].contains(name), !name.hasPrefix("-"), !name.hasPrefix("refs/"),
       !name.hasSuffix("."), !name.contains(".."), !name.contains("@{"),
-      !name.contains(where: { $0.isWhitespace || "~^:?*[\\".contains($0) }),
+      !name.contains(where: { $0.isWhitespace || "~^:?*[\\".contains($0) }), isVisible(name),
       parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".lock") })
     else {
       throw SBError(
@@ -62,6 +68,37 @@ public enum PushRef {
           + "use a plain name such as fix-login. Tags cannot be pushed by a task.")
     }
     return name
+  }
+
+  /// False for characters that show as nothing or as a placeholder, and for
+  /// marks that have no letter of their own and could cover other text.
+  private static func isVisible(_ name: String) -> Bool {
+    let blank: Set<UInt32> = [0x2800, 0xFFFC, 0xFFFD, 0x1D159]
+    var canCarryMark = false
+    for scalar in name.unicodeScalars {
+      let properties = scalar.properties
+      if properties.isDefaultIgnorableCodePoint || blank.contains(scalar.value) { return false }
+      switch properties.generalCategory {
+      case .unassigned, .privateUse, .surrogate, .spaceSeparator: return false
+      case .nonspacingMark, .enclosingMark:
+        guard canCarryMark else { return false }
+        canCarryMark = false
+      default:
+        canCarryMark = properties.isAlphabetic || properties.numericType != nil
+      }
+    }
+    return true
+  }
+
+  /// Whether a failed push certainly sent nothing. Other errors can also happen
+  /// after data has left, so they do not count.
+  public static func isUnsent(_ error: URLError.Code?, bodyBytes: Int64) -> Bool {
+    let beforeConnecting: [URLError.Code] = [
+      .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .serverCertificateUntrusted,
+      .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+      .serverCertificateNotYetValid,
+    ]
+    return bodyBytes == 0 && error.map(beforeConnecting.contains) == true
   }
 
   public static func isCommit(_ text: some StringProtocol) -> Bool {
@@ -79,9 +116,9 @@ public enum PushRef {
     while true {
       guard let packet = try reader.next() else { throw PacketReader.malformed }
       guard case .line(let line) = packet else { return found }
-      let text = String(decoding: line.prefix { $0 != 0 && $0 != 0x0A }, as: UTF8.self)
-      let fields = text.split(separator: " ", maxSplits: 1)
-      if fields.count == 2, isCommit(fields[0]), fields[1] == ref { found = String(fields[0]) }
+      let entry = line.prefix { $0 != 0 && $0 != 0x0A }
+      let commit = String(decoding: entry.prefix(40), as: UTF8.self)
+      if isCommit(commit), entry.dropFirst(40).elementsEqual(" \(ref)".utf8) { found = commit }
     }
   }
 }
@@ -214,9 +251,11 @@ public struct PushReport: Sendable, Equatable {
     self.messages = text.isEmpty ? nil : text
 
     var lines: [String] = []
+    var names: [Data] = []
     var reader = PacketReader(report)
     while case .line(let line)? = try? reader.next() {
       lines.append(String(decoding: line, as: UTF8.self).trimmingCharacters(in: .newlines))
+      names.append(line.last == 0x0A ? line.dropLast() : line)
     }
     result = .unknown
     guard !failed, let unpack = lines.first, unpack.hasPrefix("unpack ") else { return }
@@ -225,15 +264,16 @@ public struct PushReport: Sendable, Equatable {
       reason = String(unpack.dropFirst(7))
       return
     }
-    let answers = lines.dropFirst().filter { !$0.hasPrefix("option ") }
+    let answers = names.dropFirst().filter { !$0.starts(with: "option ".utf8) }
     guard answers.count == 1, !lines.contains(where: { $0.hasPrefix("option refname ") }) else {
       return
     }
-    if answers[0] == "ok \(ref)" {
+    let refusal = "ng \(ref) "
+    if answers[0].elementsEqual("ok \(ref)".utf8) {
       result = .pushed
-    } else if answers[0].hasPrefix("ng \(ref) ") {
+    } else if answers[0].starts(with: refusal.utf8) {
       result = .rejected
-      reason = String(answers[0].dropFirst(ref.count + 4))
+      reason = String(decoding: answers[0].dropFirst(refusal.utf8.count), as: UTF8.self)
     }
   }
 }

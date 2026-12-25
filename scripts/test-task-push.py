@@ -47,6 +47,10 @@ class FakeGitHub:
         self.after_push = lambda: None  # after the branch changed
         self.push_status = None
         self.drop_answer = False
+        self.after_list = lambda: None  # after Git's list of branches was sent
+        self.extra_answer = b""  # sent after the answer to a push
+        self.extra_api = {}
+        self.drop_upload = False
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -66,6 +70,10 @@ class FakeGitHub:
 
             def serve(self):
                 length = int(self.headers.get("Content-Length") or 0)
+                if self.command == "POST" and fake.drop_upload:
+                    self.rfile.read(1_000)
+                    self.close_connection = True
+                    return self.connection.shutdown(socket.SHUT_RDWR)
                 body = self.rfile.read(length)
                 path, _, query = self.path.partition("?")
                 fake.requests.append((self.command, self.path, len(body)))
@@ -80,7 +88,8 @@ class FakeGitHub:
                         return self.answer(404)
                     return self.answer(200, json.dumps({
                         "full_name": fake.full_name or name,
-                        "default_branch": fake.default_branch}).encode())
+                        "default_branch": fake.default_branch,
+                        **fake.extra_api}).encode())
                 if (scheme, value) != (
                         "Basic", base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()):
                     return self.answer(401)
@@ -106,8 +115,12 @@ class FakeGitHub:
                 head, _, payload = output.partition(b"\r\n\r\n")
                 headers = dict(
                     line.split(": ", 1) for line in head.decode().split("\r\n") if ": " in line)
+                if pushing and payload.endswith(b"0000"):
+                    payload = payload[:-4] + fake.extra_answer + b"0000"
                 self.answer(int(headers.get("Status", "200").split()[0]), payload,
                             headers.get("Content-Type", "text/plain"))
+                if not pushing:
+                    fake.after_list()
 
             do_GET = do_POST = serve
 
@@ -139,6 +152,21 @@ class FakeGitHub:
     def pushes(self):
         return sum(method == "POST" for method, _, _ in self.requests)
 
+
+# Sends one valid push without Git: URL, repository, commit, branch, headers.
+RAW_PUSH = r"""
+import http.client, os, subprocess, sys, urllib.parse
+url, repository, commit, branch, *headers = sys.argv[1:]
+url = urllib.parse.urlsplit(url)
+command = f"{'0' * 40} {commit} refs/heads/{branch}\0 report-status side-band-64k".encode()
+pack = subprocess.run(["/usr/bin/git", "-C", repository, "pack-objects", "--revs", "--stdout", "-q"],
+                      input=commit.encode(), capture_output=True, check=True).stdout
+peer = http.client.HTTPConnection(url.hostname, url.port)
+fields = [os.environ["GIT_CONFIG_VALUE_0"], *headers]
+peer.request("POST", url.path + "/git-receive-pack", b"%04x" % (len(command) + 4) + command
+             + b"0000" + pack, dict(field.split(": ", 1) for field in fields))
+print(peer.getresponse().status)
+"""
 
 GIT_ENVIRONMENT = {
     "PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_CONFIG_NOSYSTEM": "1",
@@ -366,6 +394,29 @@ class TaskPushTest(multiple.MultipleCredentialsTest):
         self.assertEqual(self.github.refs(), {"refs/heads/main": self.main})
         self.assertEqual(self.github.pushes, 0)
 
+    def test_branches_that_only_look_the_same_are_different(self):
+        """One visible name can be written with different characters."""
+        composed, separate = "caf\u00e9", "cafe\u0301"
+        self.launch()
+        agent = self.started(self.agent(**self.hostile_git('exec /usr/bin/git "$@"\n')),
+                             branch=composed)
+        commit = self.commit("one")
+        agent.send("sb_task_push", directory=str(self.work), branch=separate)
+        prompt = self.app.prompt()
+        self.assertEqual(prompt["task"]["exception"], "other-branch")
+        self.answer(prompt, False)
+        self.assertIn("APPROVAL_DENIED", agent.reply())
+        self.hostile_git(f'/usr/bin/git "$dir" push "$url" "$commit:refs/heads/{separate}"\n')
+        self.assertEqual(self.push(agent)["status"], "not_sent")
+        self.assertEqual((self.github.pushes, len(self.github.refs())), (0, 1))
+        self.hostile_git('exec /usr/bin/git "$@"\n')
+        self.assertEqual(self.push(agent)["status"], "pushed")
+        self.assertEqual(self.branch(composed), commit)
+        # The rule for the default branch stays wide.
+        self.github.default_branch = separate
+        self.commit("two")
+        self.assertIn("default branch", self.push(agent))
+
     def test_a_task_for_the_default_branch_does_not_start(self):
         self.launch()
         agent = self.agent()
@@ -452,6 +503,84 @@ class TaskPushTest(multiple.MultipleCredentialsTest):
             capture_output=True)
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual(self.branch(), first)
+
+    def raw_push(self, *headers):
+        """A shell command that sends the approved push without Git."""
+        script = self.root / "raw-push.py"
+        script.write_text(RAW_PUSH)
+        extra = " ".join(f"'{header}'" for header in headers)
+        return (f'/usr/bin/python3 "{script}" "$url" "{self.work}" "$commit" '
+                f'"${{refspec#*:refs/heads/}}" {extra}')
+
+    def test_only_plain_uploads_are_accepted(self):
+        self.launch()
+        commit = self.commit("one")
+        agent = self.started(self.agent(**self.hostile_git("")))
+        for header in ("Content-Encoding: gzip", "Content-Encoding: identity",
+                       "Transfer-Encoding: gzip, chunked"):
+            with self.subTest(header):
+                self.hostile_git(self.raw_push(header) + "\n")
+                result = self.push(agent)
+                self.assertEqual(result["status"], "not_sent", result)
+                self.assertIn("not supported", result["message"])
+                self.assertEqual((self.github.pushes, self.branch()), (0, None))
+        # The same data arrives when it does not claim to be encoded.
+        self.hostile_git(self.raw_push() + "\n")
+        self.assertEqual(self.push(agent)["status"], "pushed")
+        self.assertEqual(self.branch(), commit)
+
+    def second_request(self, kind):
+        """A `git` that pushes and uses its permission again at the same time."""
+        again = {
+            "list": 'curl -s -o /dev/null -w "%{http_code}" -H "$GIT_CONFIG_VALUE_0" '
+                    '"$url/info/refs?service=git-receive-pack"',
+            "unknown path": 'curl -s -o /dev/null -w "%{http_code}" -H "$GIT_CONFIG_VALUE_0" '
+                            '"$url/HEAD"',
+            "broken upload": 'curl -s -o /dev/null -w "%{http_code}" -H "$GIT_CONFIG_VALUE_0" '
+                             '--data-binary x "$url/git-receive-pack"',
+            "same upload": self.raw_push(),
+        }[kind]
+        self.hostile_git(
+            f'/usr/bin/git "$@" & while [ ! -e "{self.root}/sending" ]; do sleep 0.05; done\n'
+            f'{again} > "{self.root}/second.part"; mv "{self.root}/second.part" '
+            f'"{self.root}/second"; wait\n')
+
+    def test_a_second_request_does_not_change_the_push_that_is_being_sent(self):
+        self.launch()
+        agent = self.started(self.agent(**self.hostile_git("")))
+        for kind in ("list", "unknown path", "broken upload", "same upload"):
+            for ends in (False, True):
+                with self.subTest(kind, ends=ends):
+                    for name in ("sending", "second"):
+                        (self.root / name).unlink(missing_ok=True)
+                    self.second_request(kind)
+                    go = threading.Event()
+                    self.github.before_push = lambda: (
+                        (self.root / "sending").touch(), go.wait(20))
+                    self.github.push_status = 503 if ends else None
+                    before = self.branch()
+                    commit = self.commit(f"{kind}-{ends}")
+                    pushes = self.github.pushes
+                    agent.send("sb_task_push", directory=str(self.work))
+                    wait_for((self.root / "second").exists, 15)
+                    self.assertEqual((self.root / "second").read_text().strip(), "403")
+                    self.assertEqual(self.events("task-push")[0]["result"], "STARTED")
+                    self.assertIn("another push", self.push(agent))
+                    if ends:
+                        started = time.monotonic()
+                        self.as_app(op="release", grantID=self.tasks()[0]["id"])
+                        result = agent.reply(10)
+                        self.assertLess(time.monotonic() - started, 8)
+                        go.set()
+                        self.assertEqual((result["status"], self.branch()), ("unknown", before))
+                        self.assert_unusable(agent)
+                        self.started(agent)
+                    else:
+                        go.set()
+                        result = agent.reply()
+                        self.assertEqual((result["status"], self.branch()), ("pushed", commit))
+                        self.assertEqual(self.events("task-push")[0]["result"], "OK")
+                    self.assertEqual(self.github.pushes, pushes + 1)
 
     def test_an_interrupted_upload_never_reaches_github(self):
         self.launch()
@@ -572,6 +701,41 @@ PY
 
     # 5. One task, one MCP server
 
+    def test_the_local_repository_cannot_start_programs(self):
+        """A partial clone names a program that fetches what is missing."""
+        self.launch()
+        seen = self.root / "seen"
+        programs = self.hostile_git("")
+        (self.root / "bin/git").write_text(
+            f'#!/bin/sh\nprintf "%s|" "${{GIT_ALLOW_PROTOCOL-unset}}" "$GIT_NO_LAZY_FETCH" "$@" '
+            f'>> "{seen}"\nexec /usr/bin/git "$@"\n')
+        helper, marker = self.root / "bin/helper", self.root / "marker"
+        helper.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
+        helper.chmod(0o755)
+        (self.root / "bin/git-remote-evil").write_bytes(helper.read_bytes())
+        (self.root / "bin/git-remote-evil").chmod(0o755)
+        agent = self.agent(**programs)
+        # Without a task, the repository is not even looked at.
+        self.assertIn("no task is active", self.push(agent))
+        self.assertFalse(seen.exists())
+        self.started(agent)
+        self.commit("one")
+        self.git("config", "extensions.partialClone", "origin")
+        self.git("config", "core.repositoryFormatVersion", "1")
+        self.git("config", "core.sshCommand", str(helper))
+        self.git("config", "protocol.allow", "always")
+        self.git("update-ref", "--no-deref", "HEAD", "HEAD")
+        (self.work / ".git/HEAD").write_text("1" * 40 + "\n")
+        for url in (f"ext::{helper}", "ssh://example.invalid/x", "evil::x"):
+            with self.subTest(url):
+                self.git("config", "remote.origin.url", url)
+                self.git("config", "remote.origin.promisor", "true")
+                result = self.push(agent)
+                self.assertFalse(marker.exists(), result)
+                self.assertNotIn("pushed", str(result))
+        self.assertEqual(self.github.pushes, 0)
+        self.assertTrue(seen.read_text().startswith("|1|"), seen.read_text())
+
     def test_another_mcp_server_has_no_task(self):
         self.launch()
         first, second = self.started(), self.agent()
@@ -668,6 +832,91 @@ PY
         wait_for(lambda: "agent-exited" in self.ended(), 5)
         wait_for(lambda: self.events("task-push")[0]["result"] == "PUSH_UNKNOWN", 5)
         go.set()
+
+    def test_a_push_that_outlasts_the_time_can_still_be_stopped(self):
+        self.launch(SECRETBROKER_DEV_TASK_SECONDS="2", SECRETBROKER_REAP_INTERVAL="1")
+        rename = {"op": "update_credential", "credentialSetID": self.credential}
+        stops = {
+            "expired": None,
+            "revoked": lambda agent: self.ok(op="panic"),
+            "ended-by-user": lambda agent: self.as_app(
+                op="release", grantID=self.tasks()[0]["id"]),
+            "policy-changed": lambda agent: self.as_app(
+                op="policy_set", scope="a.test", policyMode="each-time"),
+            "credential-changed": lambda agent: self.as_app(**rename, name="renamed"),
+            "agent-exited": lambda agent: agent.process.kill(),
+        }
+        for reason, stop in stops.items():
+            with self.subTest(reason):
+                arrived, go = threading.Event(), threading.Event()
+                self.github.before_push = lambda: (arrived.set(), go.wait(20))
+                self.github.push_status = 503 if stop else None
+                agent = self.started()
+                before = self.branch()
+                commit = self.commit(reason)
+                agent.send("sb_task_push", directory=str(self.work))
+                self.assertTrue(arrived.wait(20))
+                time.sleep(3.2)  # the time is over and the regular cleanup ran
+                [active] = self.tasks()
+                self.assertTrue(active["task"]["finishing"])
+                self.assertNotIn(reason, self.ended()[:1])
+                self.assertIn("no task is active", self.push(agent))
+                if stop:
+                    stop(agent)
+                    wait_for(lambda: self.events("task-push")[0]["result"] == "PUSH_UNKNOWN", 5)
+                go.set()
+                if reason != "agent-exited":
+                    self.assertEqual(agent.reply(10)["status"], "unknown" if stop else "pushed")
+                wait_for(lambda: self.ended()[:1] == [reason], 5)
+                self.assertEqual(self.branch(), before if stop else commit)
+                self.assertEqual(self.tasks(), [])
+
+    def test_quitting_stops_a_push_that_outlasts_the_time(self):
+        self.launch(
+            SECRETBROKER_DEV_TASK_SECONDS="2", SECRETBROKER_REAP_INTERVAL="1",
+            SECRETBROKER_APP_BOUND="1")
+        arrived, go = threading.Event(), threading.Event()
+        self.github.before_push = lambda: (arrived.set(), go.wait(20))
+        self.github.push_status = 503
+        agent = self.started()
+        self.commit("one")
+        agent.send("sb_task_push", directory=str(self.work))
+        self.assertTrue(arrived.wait(20))
+        time.sleep(3.2)
+        self.assertTrue(self.tasks()[0]["task"]["finishing"])
+        self.daemon.stdin.close()  # as when the app quits
+        self.daemon.wait(timeout=5)
+        go.set()
+        self.assertNotIn('"pushed"', str(agent.reply(10)))
+        self.assertIsNone(self.branch())
+        self.start(capabilities=APP, SECRETBROKER_DEV_GITHUB=self.github.url)
+        self.assertEqual(self.ended(), ["revoked"])
+
+    def test_a_changed_policy_ends_every_task(self):
+        self.launch()
+        rule = {"op": "policy_set", "scope": "a.test", "policyMode": "each-time"}
+        self.as_app(**{**rule, "scope": "b.test"})
+        first, second = self.started(), self.started(branch="other")
+        self.as_app(**rule)
+        self.assertEqual(self.ended(), ["policy-changed"] * 2)
+        for agent in (first, second):
+            self.assert_unusable(agent)
+        # Saving the same rule again, or removing one that is absent, changes nothing.
+        self.started(first)
+        for scope in ("b.test", "a.test"):
+            self.as_app(**{**rule, "scope": scope})
+        self.commit("one")
+        self.assertEqual(self.push(first)["status"], "pushed")
+        self.as_app(op="policy_rm", scope="a.test")
+        self.assertEqual(self.ended(), ["policy-changed"] * 3)
+        self.assert_unusable(first)
+        # An answer to a window from before the change starts nothing.
+        first.send("sb_task_start", repository="acme/web", branch="fix-login")
+        prompt = self.app.prompt()
+        self.as_app(**rule)
+        self.answer(prompt)
+        self.assertIn("policies changed", first.reply())
+        self.assertEqual(self.tasks(), [])
 
     def test_every_credential_change(self):
         self.launch()
@@ -914,6 +1163,44 @@ PY
              if event["result"] != "STARTED"],
             ["UP_TO_DATE", "PUSH_UNKNOWN", "PUSH_UNKNOWN"] + ["PUSH_REJECTED"] * 3)
 
+    def test_answers_from_github_are_limited_and_masked(self):
+        self.launch()
+        agent = self.started(self.agent(**self.hostile_git(
+            f'exec /usr/bin/git "$@" 2>&1 | tee "{self.root}/output"\n')))
+        commit = self.commit("one")
+        hook = self.web / "hooks/pre-receive"
+        hook.write_text(f"#!/bin/sh\necho 'bad login {TOKEN}'\nexit 1\n")
+        hook.chmod(0o755)
+        result = self.push(agent)
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertIn("bad login [REDACTED]", result["message"])
+        self.assertNotIn(TOKEN, str(result) + self.log.read_text()
+                         + (self.root / "output").read_text())
+        hook.unlink()
+        # A valid report that is part of far too much data is not used.
+        self.github.extra_answer = (b"%04x\2" % 60_005 + b"x" * 60_000) * 20
+        result = self.push(agent)
+        self.assertEqual((result["status"], self.branch()), ("unknown", commit), result)
+        self.assertIn("too large", result["message"])
+        self.github.extra_answer = b""
+        self.github.extra_api = {"description": "x" * 1_100_000}
+        self.assertIn("too large", self.push(agent))
+        self.github.extra_api = {}
+        self.assertEqual(self.push(agent)["status"], "up_to_date")
+
+    def test_not_sent_means_that_no_data_left(self):
+        self.launch()
+        agent = self.started()
+        self.commit("one", 3_000_000)
+        self.github.drop_upload = True
+        result = self.push(agent)
+        self.assertEqual(result["status"], "unknown", result)
+        self.github.drop_upload = False
+        # The server stops between its list of branches and the upload.
+        self.github.after_list = self.github.server.server_close
+        result = self.push(agent)
+        self.assertEqual((result["status"], self.branch()), ("not_sent", None), result)
+
     def test_overwriting_needs_to_be_asked_for(self):
         self.launch()
         agent = self.started()
@@ -1059,7 +1346,7 @@ PY
         agent = self.agent()
         good = {"repository": "acme/web", "branch": "fix-login"}
         for change in ({"repository": "gitlab.com/acme/web"}, {"repository": "acme"},
-                       {"branch": "refs/tags/v1"}, {"branch": "x\u202ey"}, {"minutes": 45},
+                       {"branch": "refs/tags/v1"}, {"branch": "x\u202ey"}, {"branch": "fix\u3164login"}, {"minutes": 45},
                        {"minutes": 1440}, {"minutes": True}, {"minutes": "60"},
                        {"purpose": 5}, {"branch": ""}):
             with self.subTest(change):

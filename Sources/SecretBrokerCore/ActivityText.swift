@@ -63,6 +63,7 @@ public enum ActivityText {
       case "replaced": return "The agent started a new task."
       case "agent-exited": return "The agent quit or reconnected."
       case "credential-changed": return "The credential was changed or deleted."
+      case "policy-changed": return "An approval policy was changed."
       case "revoked": return "All access was withdrawn."
       default:
         return event.mode == "panic"
@@ -106,7 +107,8 @@ public enum ActivityText {
     case .upToDate: return "The branch already had this commit."
     case .rejected: return "GitHub refused the push. The branch did not change."
     case .unknown:
-      return "The push was sent, but GitHub's answer did not arrive. Check the branch on GitHub."
+      return
+        "The push may have reached GitHub, but no clear answer arrived. Check the branch there."
     case .notSent: return "Nothing was sent to GitHub."
     }
   }
@@ -224,6 +226,7 @@ public enum ActivityText {
   }
 
   public static func remaining(_ grant: ActiveGrant, now: Date = Date()) -> String {
+    if grant.task?.finishing == true { return "Finishing a push" }
     guard let expiresAt = grant.expiresAt else { return "Until SecretBroker quits" }
     let seconds = Int(expiresAt.timeIntervalSince(now).rounded(.up))
     return seconds > 0 ? "\(duration(seconds: seconds)) left" : "Ending now"

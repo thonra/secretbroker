@@ -43,6 +43,8 @@ final class BrokerTask {
       uniqueKeysWithValues: (info.operations ?? []).map { ($0.id, $0.maxUses) })
   }
 
+  var isSending: Bool { permit?.state == .sending }
+
   var limits: [UseLimit] {
     (info.operations ?? []).map {
       UseLimit(operation: $0.id, max: $0.maxUses, remaining: remaining[$0.id] ?? 0)
@@ -131,6 +133,7 @@ extension Broker {
     let credential = try taskCredential(for: repository, account: req.account)
     let revision = storedRevisions[credential.id]
     let current = tasks.bySession[sessionID]
+    let rules = policies.all()
 
     var info = TaskInfo(
       id: "tk_" + shortID(), repository: repository.description, branch: branch)
@@ -158,6 +161,9 @@ extension Broker {
       try requireStoredRevision(id: credential.id, revision: revision)
       guard tasks.bySession[sessionID] === current else {
         throw SBError(.approvalDenied, "the current task changed during approval; try again")
+      }
+      guard policies.all() == rules else {
+        throw SBError(.approvalDenied, "policies changed during approval; try again")
       }
     }
     func record(_ decision: String, _ result: String) -> Bool {
@@ -280,18 +286,19 @@ extension Broker {
     }
   }
 
-  func endAllTasks() {
-    for task in Array(tasks.bySession.values) { endTask(task, reason: "revoked") }
+  func endAllTasks(reason: String = "revoked") {
+    for task in Array(tasks.bySession.values) { endTask(task, reason: reason) }
   }
 
   /// Ends tasks whose time is over. A push that is already on its way to GitHub
-  /// was in time and may finish.
+  /// was in time and may finish. Until then the task stays in the list, so that
+  /// everything that ends a task also interrupts the push.
   func sweepTasks() {
     for task in Array(tasks.bySession.values) {
-      if task.lifetime.isOver() {
-        endTask(task, reason: "expired", interrupting: task.permit?.state != .sending)
-      } else if !task.process.isRunning {
+      if !task.process.isRunning {
         endTask(task, reason: "agent-exited")
+      } else if task.lifetime.isOver(), !task.isSending {
+        endTask(task, reason: "expired")
       }
     }
     for permit in tasks.permits.values where permit.lifetime.isOver() {
@@ -305,14 +312,13 @@ extension Broker {
   }
 
   private func endTask(
-    _ task: BrokerTask, reason: String, interrupting: Bool = true, client: ClientIdentity? = nil,
-    rid: String = shortID()
+    _ task: BrokerTask, reason: String, client: ClientIdentity? = nil, rid: String = shortID()
   ) {
     guard !task.ended else { return }
     task.ended = true
     tasks.bySession[task.sessionID] = nil
     task.exitWatch?.cancel()
-    if interrupting, let permit = task.permit {
+    if let permit = task.permit {
       permit.interruption.interrupt()
       if permit.state == .ready {
         complete(permit, .notSent, message: "the task ended before anything was sent")
@@ -333,14 +339,26 @@ extension Broker {
 
   // MARK: - push
 
+  /// The MCP server asks this before it reads a local repository.
+  func taskStatus(_ client: ClientIdentity, _ rid: String) throws -> RPCResponse {
+    taskResponse(try currentTask(taskCaller(client).sessionID), rid)
+  }
+
+  private func currentTask(_ sessionID: String) throws -> BrokerTask {
+    sweepTasks()
+    guard let task = tasks.bySession[sessionID], !task.lifetime.isOver() else {
+      throw Self.noTask
+    }
+    return task
+  }
+
   func startPush(
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
     let (sessionID, _) = try taskCaller(client)
     guard let start = req.push, PushRef.isCommit(start.commit), start.commit != PushUpdate.noCommit
     else { throw SBError(.invalidArgs, "a full commit ID is required") }
-    sweepTasks()
-    guard let task = tasks.bySession[sessionID] else { throw Self.noTask }
+    let task = try currentTask(sessionID)
     guard !task.pushing else {
       throw SBError(.policyForbidden, "another push of this task is running; wait for it to end")
     }
@@ -375,7 +393,7 @@ extension Broker {
     var exception: TaskException?
     if !sameRepository {
       exception = .otherRepository
-    } else if branch != task.info.branch {
+    } else if !PushRef.same(branch, task.info.branch) {
       exception = .otherBranch
     } else if task.remaining[TaskLimits.pushOperation, default: 0] <= 0 {
       exception = .usedUp
@@ -488,7 +506,10 @@ extension Broker {
 
   /// The MCP server did not receive the permit.
   func abandonPush(_ permit: PushPermit) {
-    complete(permit, .notSent, message: "the request was cancelled")
+    permit.interruption.interrupt()
+    if permit.state == .ready {
+      complete(permit, .notSent, message: "the request was cancelled")
+    }
     tasks.permits[permit.id] = nil
   }
 
@@ -517,7 +538,7 @@ extension Broker {
   /// lock, so nothing is admitted after that.
   func admitPush(_ permit: PushPermit, _ update: PushUpdate) throws -> String {
     try brokerState.withLock {
-      guard update.ref == permit.ref, update.new == permit.commit else {
+      guard PushRef.same(update.ref, permit.ref), update.new == permit.commit else {
         throw SBError(.policyForbidden, "Git tried to push something other than was approved")
       }
       let token = try usableToken(permit)
@@ -536,6 +557,16 @@ extension Broker {
   func finishPush(_ permit: PushPermit, _ result: TaskPushResult, message: String?) {
     brokerState.withLock {
       complete(permit, result, message: message)
+      publishGrants()
+    }
+  }
+
+  /// Refuses one request of Git. If the push is already on its way, this was a
+  /// second request, which says nothing about the push.
+  func refusePush(_ permit: PushPermit, message: String) {
+    brokerState.withLock {
+      guard permit.state == .ready else { return }
+      complete(permit, .notSent, message: message)
       publishGrants()
     }
   }
@@ -569,6 +600,7 @@ extension Broker {
     }
     if permit.exception == nil, result != .notSent { task.info.push = permit.push }
     recordPush(permit, decision: "approved", result: result.rawValue)
+    if task.lifetime.isOver() { endTask(task, reason: "expired") }
   }
 
   // MARK: - shared
@@ -680,12 +712,14 @@ extension Broker {
 
   /// Tasks for the list of active access.
   func activeTasks() -> [ActiveGrant] {
-    tasks.bySession.values.filter { !$0.lifetime.isOver() }.map {
-      ActiveGrant(
-        id: $0.info.id, kind: ActiveGrant.taskKind, credentialName: $0.credentialName,
-        scope: $0.info.repository, mode: "task-start", operation: TaskText.summary($0.info),
+    tasks.bySession.values.filter { !$0.lifetime.isOver() || $0.isSending }.map {
+      var info = $0.info
+      if $0.lifetime.isOver() { info.finishing = true }
+      return ActiveGrant(
+        id: info.id, kind: ActiveGrant.taskKind, credentialName: $0.credentialName,
+        scope: info.repository, mode: "task-start", operation: TaskText.summary(info),
         client: $0.client, startedAt: $0.startedAt, expiresAt: $0.lifetime.expiresAt,
-        limits: $0.limits, task: $0.info)
+        limits: $0.limits, task: info)
     }
   }
 }

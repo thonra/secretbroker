@@ -26,7 +26,7 @@ struct PreparedExternalLoaderRegistration {
 final class Broker {
   let vault: Vault
   private let externalStore: ExternalSecretStore
-  private let policies: PolicyStore
+  let policies: PolicyStore
   let audit: AuditLog
   private let grants = GrantManager()
   let approval: Approval
@@ -156,7 +156,8 @@ final class Broker {
     let active = activeGrants()
     registry.publish(
       GrantsChanged(
-        count: active.count, nextExpiry: active.compactMap(\.expiresAt).min(),
+        count: active.count,
+        nextExpiry: active.filter { $0.task?.finishing != true }.compactMap(\.expiresAt).min(),
         endedTask: tasks.lastEnded))
   }
 
@@ -378,6 +379,7 @@ final class Broker {
     case "rm": return try removeCredential(req, client, rid, context)
     case "release": return try release(req, client, rid)
     case "task_start": return try startTask(req, client, rid, context)
+    case "task_status": return try taskStatus(client, rid)
     case "task_push": return try startPush(req, client, rid, context)
     case "task_push_result": return try pushResult(req, client, rid, context)
     case "task_end": return try endOwnTask(client, rid)
@@ -1729,6 +1731,9 @@ final class Broker {
     }
     try policies.replace(current, with: updated)
     approval.reset()
+    var saved = current.first { $0.scope == scope && $0.clientLabel == clientLabel }
+    saved?.replacedMode = nil  // only informs the user
+    if saved != policy { endAllTasks(reason: "policy-changed") }
     auditManagement(
       client: client, rid: rid, subject: subject, mode: mode, credentialID: nil,
       name: nil, issuedVia: issuedVia, unchanged: updated == current)

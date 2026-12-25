@@ -88,7 +88,10 @@ public func runCoreChecks() -> [String] {
     try GitHubRepository("Acme/Web") == GitHubRepository("acme/web")
   }
   check("only plain branch names are accepted") {
-    try ["fix-login", "feature/a.b", "\u{4FEE}\u{590D}", "release-2"].allSatisfy {
+    try [
+      "fix-login", "feature/a.b", "\u{4FEE}\u{590D}", "release-2", "caf\u{E9}", "cafe\u{301}",
+      "\u{D55C}\u{AE00}", "\u{0438}\u{0306}",
+    ].allSatisfy {
       try PushRef.branch($0) == $0
     }
       && [
@@ -96,6 +99,18 @@ public func runCoreChecks() -> [String] {
         "a*", "a[", "a\\b", "/a", "a/", "a//b", ".a", "a/.b", "a.", "a.lock", "a.lock/b", "a@{1}",
         "@", "a\u{0}b", "a\nb", "a\u{202E}b", "a\u{2028}b", String(repeating: "x", count: 201),
       ].allSatisfy { (try? PushRef.branch($0)) == nil }
+  }
+
+  check("branch names without a clear appearance are refused") {
+    let hidden: [UInt32] = [
+      0xA0, 0xAD, 0x34F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x200B, 0x2060, 0x2800, 0x3000, 0x3164,
+      0xE000, 0xFE0F, 0xFEFF, 0xFFA0, 0xFFFC, 0xFFFD, 0xFFFF, 0x1D159, 0xE0041, 0xE0100,
+    ]
+    return hidden.allSatisfy {
+      (try? PushRef.branch("fix" + String(UnicodeScalar($0)!) + "login")) == nil
+    }
+      && ["e\u{301}\u{301}", "e\u{323}\u{302}", "\u{301}a", "a/\u{301}b", "a-\u{338}b"]
+        .allSatisfy { (try? PushRef.branch($0)) == nil }
   }
 
   let oldCommit = String(repeating: "a", count: 40)
@@ -194,6 +209,35 @@ public func runCoreChecks() -> [String] {
       && PushRef.commit(of: "refs/heads/fix", inAdvertisement: empty) == nil
       && (try? PushRef.commit(of: "x", inAdvertisement: Data("<html>".utf8))) == nil
       && (try? PushRef.commit(of: "x", inAdvertisement: list.dropLast(6))) == nil
+  }
+  check("branch names are compared byte by byte") {
+    let (composed, separate) = ("refs/heads/caf\u{E9}", "refs/heads/cafe\u{301}")
+    let list =
+      packet("# service=git-receive-pack\n") + Data("0000".utf8)
+      + packet("\(oldCommit) \(composed)\0report-status\n")
+      + packet("\(newCommit) \(separate)\n") + Data("0000".utf8)
+    func result(_ line: String, _ ref: String) -> PushReport {
+      PushReport(responseData: report(["unpack ok\n", line]), ref: ref, sideBand: false)
+    }
+    // Data that is no text must not match the character that replaces it.
+    let broken =
+      packet("# service=git-receive-pack\n") + Data("0000".utf8) + Data("0035\(oldCommit) x".utf8)
+      + [0xFF] + Data("abcdef".utf8) + Data("0000".utf8)
+    return try !PushRef.same(composed, separate) && PushRef.same(composed, composed)
+      && PushRef.commit(of: composed, inAdvertisement: list) == oldCommit
+      && PushRef.commit(of: separate, inAdvertisement: list) == newCommit
+      && PushRef.commit(of: "x\u{FFFD}abcdef", inAdvertisement: broken) == nil
+      && result("ok \(composed)\n", composed).result == .pushed
+      && result("ok \(composed)\n", separate).result == .unknown
+      && result("ng \(composed) no\n", separate).result == .unknown
+      && result("ng \(separate) no\n", separate).reason == "no"
+  }
+  check("only a push without any data sent counts as not sent") {
+    !PushRef.isUnsent(.secureConnectionFailed, bodyBytes: 0)
+      && !PushRef.isUnsent(.notConnectedToInternet, bodyBytes: 0)
+      && !PushRef.isUnsent(.cancelled, bodyBytes: 0) && !PushRef.isUnsent(nil, bodyBytes: 0)
+      && PushRef.isUnsent(.cannotConnectToHost, bodyBytes: 0)
+      && !PushRef.isUnsent(.cannotConnectToHost, bodyBytes: 1)
   }
   check("a task ends when either clock reaches its limit") {
     let (date, instant) = (Date(), ContinuousClock.now)
