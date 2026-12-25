@@ -13,6 +13,7 @@ import json
 import re
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -155,12 +156,23 @@ class FakeAPI:
         return [call for call in self.calls if call[0] != "GET"]
 
 
+class Agent(push.Agent):
+    def cancel(self):
+        """Cancel the latest call."""
+        self.process.stdin.write(json.dumps({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": self.count}}).encode() + b"\n")
+
+
 class TaskPullRequestTest(push.TaskPushTest):
     """Uses the helpers of the parent, whose own tests are not repeated."""
 
     def setUp(self):
         super().setUp()
         self.api = FakeAPI(self.github)
+
+    def agent(self, **environment):
+        return Agent(self, **environment)
 
     def launch(self, capabilities=APP, **extra):
         super().launch(capabilities=capabilities, **extra)
@@ -603,6 +615,71 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertEqual((result["status"], result["number"]), ("rejected", 57), result)
         self.assertIn("earlier attempt", result["next_step"])
 
+    def test_an_unclear_attempt_stays_unclear_until_it_is_found(self):
+        self.launch()
+
+        def broken(method, path):
+            return (500, {}) if (method, path) == ("GET", "pulls") else None
+
+        def end(method, path):
+            if (method, path) == ("GET", "pulls"):
+                self.as_app(op="release", grantID=self.tasks()[0]["id"])
+
+        for name, before_change, after_change in (
+                ("no search before", broken, None), ("no search after", None, broken),
+                ("ended before", end, None), ("ended after", None, end)):
+            with self.subTest(name):
+                self.api.pulls.clear()
+                self.api.before = lambda method, path: None
+                agent = self.pushed()
+                self.late_arrival(agent)
+                appear, sent = self.api.before, []
+
+                def before(method, path):
+                    if method == "POST":
+                        sent.append(path)
+                        return appear(method, path)
+                    step = after_change if sent else before_change
+                    return step(method, path) if step else None
+
+                self.api.before = before
+                result = self.open(agent, "First text", "First why")
+                self.assertEqual(bool(sent), before_change is None)
+                self.assertEqual(result["status"], "unknown", result)
+                self.assertNotIn("No pull request was opened", str(result))
+                self.assertEqual(self.records()[-1][0], "PR_UNKNOWN")
+                if "ended" in name:
+                    self.assertNotIn("again", result["next_step"])
+                    self.assertIn("check GitHub", result["next_step"])
+                    continue
+                self.assertIn("Call sb_task_pull_request again", result["next_step"])
+                self.api.before = appear
+                self.assertEqual(self.open(agent, "First text", "First why")["status"], "opened")
+                self.assertEqual(len(self.api.pulls), 1)
+                agent.call("sb_task_end")
+
+    def test_after_the_end_nobody_is_told_to_call_again(self):
+        self.launch(SECRETBROKER_DEV_TASK_SECONDS="12", SECRETBROKER_REAP_INTERVAL="60",
+                    SECRETBROKER_APPROVAL_TIMEOUT="60")
+        agent = self.started()
+        end = time.monotonic() + 12.2
+        self.commit("one")
+        self.push(agent)
+        self.late_arrival(agent)
+        appear = self.api.before
+
+        def before(method, path):
+            if method == "POST":
+                appear(method, path)
+                time.sleep(max(0, end - time.monotonic()))
+
+        self.api.before = before
+        result = self.open(agent, "Second text", "Second why")
+        self.assertEqual(result["status"], "opened_with_earlier_text", result)
+        self.assertIn("the task has ended", result["next_step"])
+        self.assertIn("single approval", result["next_step"])
+        self.assertNotIn("again", result["next_step"])
+
     def test_only_a_new_pull_request_into_the_target_is_adopted(self):
         self.launch()
         agent = self.pushed()
@@ -691,6 +768,7 @@ class TaskPullRequestTest(push.TaskPushTest):
                 if reason != "agent-exited":
                     result = agent.reply(10)
                     self.assertEqual(result["status"], "unknown", result)
+                    self.assertNotIn("again", result["next_step"])
                     self.assertLess(time.monotonic() - started, 8)
                 go.set()
                 self.api.before = lambda method, path: None
@@ -760,6 +838,7 @@ class TaskPullRequestTest(push.TaskPushTest):
         result = self.open(agent)
         self.assertEqual(result["status"], "not_sent", result)
         self.assertIn("the task has ended", result["message"])
+        self.assertNotIn("again", result["next_step"])
         self.assertEqual(self.api.changes(), [])
         self.assertEqual(self.records()[-1][0], "PR_NOT_SENT")
 
@@ -792,6 +871,39 @@ class TaskPullRequestTest(push.TaskPushTest):
         for agent in agents[:4]:
             self.assertIsInstance(agent.reply(5), str)
 
+    def test_all_tasks_share_a_limit(self):
+        self.launch()
+        agents = [self.started() for _ in range(9)]
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.api.before = lambda method, path: (
+            (release.wait(30), (500, {}))[1] if path == "pulls" else None)
+        for agent in agents[:8]:
+            agent.send("sb_task_pull_request", title="Fix", description="")
+        wait_for(lambda: len([c for c in self.api.calls if c[1] == "pulls"]) == 8, 10)
+        self.assertIn("other tasks", self.open(agents[8]))
+        self.assertIn("other tasks", agents[8].call("sb_task_checks"))
+        release.set()
+        for agent in agents[:8]:
+            self.assertEqual(agent.reply(10)["status"], "not_sent")
+        # The refused calls were not counted.
+        result = self.open(agents[8])
+        self.assertEqual((result["status"], result["pull_request_attempts_left"]),
+                         ("not_sent", 19))
+
+    def test_nothing_is_opened_after_the_agent_cancels(self):
+        self.launch()
+        agent = self.pushed()
+        arrived, go = self.slow("GET")
+        agent.send("sb_task_pull_request", title="Fix", description="")
+        self.assertTrue(arrived.wait(20))
+        agent.cancel()
+        self.assertIsInstance(agent.reply(5), str)
+        time.sleep(0.5)  # until the service notices
+        go.set()
+        wait_for(lambda: self.records()[-1][0] == "PR_NOT_SENT", 5)
+        self.assertEqual(self.api.changes(), [])
+
     def test_few_logs_are_read_at_a_time(self):
         self.launch()
         agents = [self.pushed() for _ in range(3)]
@@ -818,9 +930,7 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.api.before = lambda method, path: (release.wait(30), None)[1]
         agent.send("sb_task_checks")
         wait_for(lambda: any(call[1] == "pulls" for call in self.api.calls), 5)
-        agent.process.stdin.write(json.dumps({
-            "jsonrpc": "2.0", "method": "notifications/cancelled",
-            "params": {"requestId": agent.count}}).encode() + b"\n")
+        agent.cancel()
         self.api.before = lambda method, path: None
         self.assertIsInstance(agent.reply(5), str)
         time.sleep(1)
@@ -895,6 +1005,46 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertEqual(agent.call("sb_task_checks")["views_left"], 197)
 
     # 6. History
+
+    def test_a_full_disk_stops_views(self):
+        image = self.root / "disk.dmg"
+
+        def hdiutil(*arguments):
+            return subprocess.run(["hdiutil", *arguments], capture_output=True).returncode == 0
+
+        def detach():
+            self.stop()
+            hdiutil("detach", "-force", str(self.home))
+
+        # Only a volume of its own can be filled. Making one can fail on a busy
+        # machine for reasons that have nothing to do with SecretBroker.
+        self.addCleanup(detach)
+        for _ in range(3):
+            if hdiutil("create", "-size", "8m", "-fs", "HFS+", "-ov", str(image)) and hdiutil(
+                    "attach", "-nobrowse", "-mountpoint", str(self.home), str(image)):
+                break
+            time.sleep(2)
+        else:
+            self.skipTest("no disk image could be made")
+        self.launch()
+        agent = self.pushed()
+        agent.call("sb_task_checks")
+        filler = self.home / "filler"
+        with self.assertRaises(OSError), filler.open("wb", buffering=0) as file:
+            while True:
+                file.write(bytes(512))
+        # The last block of the history can still have room. Until it is full,
+        # each view has a record.
+        before = len(self.events("task-view"))
+        answers = [agent.call("sb_task_checks") for _ in range(12)]
+        allowed = [answer for answer in answers if isinstance(answer, dict)]
+        self.assertEqual(len(self.events("task-view")) - before, len(allowed))
+        self.assertIn("cannot write its history", answers[-1])
+        calls = len(self.api.calls)
+        self.assertIsInstance(agent.call("sb_task_checks"), str)
+        self.assertEqual(len(self.api.calls), calls)
+        filler.unlink()
+        self.assertEqual(agent.call("sb_task_checks")["views_left"], 198 - len(allowed))
 
     def test_the_history_names_the_pull_request(self):
         self.launch()

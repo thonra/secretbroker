@@ -388,12 +388,36 @@ extension Broker {
     var next: [String] = []
     /// The attempt that opened the pull request, if it was not this one.
     var earlier: PullRequestOpening?
+  }
 
-    static func notSent(_ message: String) -> Outcome {
-      Outcome(
-        result: .notSent, message: message,
-        next: ["No change was sent to GitHub. Resolve the cause in 'message' and try again."])
-    }
+  private static let afterEnd = "The task has ended. " + singleApproval
+
+  /// What the agent can do next, which is not another call once the task is over.
+  private func next(
+    _ fact: String, retry: String, ended: String = afterEnd, _ action: TaskAction
+  ) -> [String] {
+    let isOver = brokerState.withLock { action.task.ended || action.task.lifetime.isOver() }
+    return ["\(fact) \(isOver ? ended : retry)"]
+  }
+
+  private func notSent(_ message: String, _ action: TaskAction) -> Outcome {
+    Outcome(
+      result: .notSent, message: message,
+      next: next(
+        "No change was sent to GitHub.", retry: "Resolve the cause in 'message' and try again.",
+        action))
+  }
+
+  private func unclearOpening(_ message: String?, _ action: TaskAction) -> Outcome {
+    Outcome(
+      result: .unknown, message: message,
+      next: next(
+        "It is not known whether the pull request was opened, so report neither success nor "
+          + "failure.",
+        retry: "Call sb_task_pull_request again with the same text: it first looks for the "
+          + "pull request and does not open a second one. If the task has ended, ask the user to "
+          + "check GitHub.",
+        ended: "The task has ended, so ask the user to check GitHub.", action))
   }
 
   /// Opens the pull request, unless the branch already has one.
@@ -428,7 +452,11 @@ extension Broker {
         outcome = send(opening, base, action)
       }
     } catch {
-      outcome = .notSent(Self.unwrapped(error).message)
+      outcome = notSent(Self.unwrapped(error).message, action)
+    }
+    // This call sent nothing, but an earlier one may still have opened it.
+    if outcome.result == .notSent, brokerState.withLock({ !task.openings.isEmpty }) {
+      outcome = unclearOpening(outcome.message, action)
     }
     report.notes = outcome.next
     guard let earlier = outcome.earlier, !earlier.hasSameText(as: opening) else {
@@ -465,13 +493,13 @@ extension Broker {
       change = opened
       change.message = nil
       report.hasEarlierText = true
-      report.notes = [
+      let reason = Self.unwrapped(error).message
+      report.notes = next(
         "The pull request now has the title and description of an earlier attempt, whose answer "
           + "was missing. The text of this call, with the title “\(requested.title ?? "")”, was not "
-          + "published. Reason: \(Self.unwrapped(error).message)",
-        "To publish it, call sb_task_pull_request again while the task has attempts left. "
-          + Self.singleApproval,
-      ]
+          + "published. Reason: \(reason)\(reason.hasSuffix(".") ? "" : ".")",
+        retry: "To publish it, call sb_task_pull_request again while the task has attempts left. "
+          + Self.singleApproval, ended: Self.singleApproval, action)
     }
   }
 
@@ -484,7 +512,7 @@ extension Broker {
       try admit(action)
       outcome = send(start, to: number, action)
     } catch {
-      outcome = .notSent(Self.unwrapped(error).message)
+      outcome = notSent(Self.unwrapped(error).message, action)
     }
     outcome.number = number
     report.notes = outcome.next
@@ -541,13 +569,19 @@ extension Broker {
       }
       if (300..<500).contains(response.status) {
         brokerState.withLock { _ = task.openings.removeLast() }
-        // An earlier request may have arrived in the meantime.
-        if let outcome = lookUp(base, action) { return outcome }
         let problem = problem(response, needs: "Pull requests: write")
+        // An earlier request may have arrived in the meantime.
+        do {
+          if let outcome = try lookUp(base, action) { return outcome }
+        } catch {
+          return unclearOpening(problem.error.message, action)
+        }
         guard problem.missingHead else {
           return Outcome(
             result: .rejected, message: problem.error.message,
-            next: ["No pull request was opened. Resolve the cause in 'message' and try again."])
+            next: next(
+              "No pull request was opened.",
+              retry: "Resolve the cause in 'message' and try again.", action))
         }
         return Outcome(
           result: .rejected, message: "the branch \(task.info.branch) is not on GitHub yet",
@@ -558,7 +592,7 @@ extension Broker {
       let failure = error as? GitHubClient.Failure
       if failure == nil || failure?.certainlyNotSent == true {
         if failure != nil { brokerState.withLock { _ = task.openings.removeLast() } }
-        return .notSent(failure?.message ?? Self.unwrapped(error).message)
+        return notSent(failure?.message ?? Self.unwrapped(error).message, action)
       }
       problemText = failure?.message ?? ""
     }
@@ -567,23 +601,17 @@ extension Broker {
       guard action.remaining > pause else { break }
       Thread.sleep(forTimeInterval: pause)
       guard !brokerState.withLock({ task.ended }) else { break }
-      if let outcome = lookUp(base, action) { return outcome }
+      if let outcome = try? lookUp(base, action) { return outcome }
     }
-    return Outcome(
-      result: .unknown, message: problemText,
-      next: [
-        "It is not known whether the pull request was opened, so report neither success nor "
-          + "failure. Call sb_task_pull_request again with the same text: it first looks for the "
-          + "pull request and does not open a second one. If the task has ended, ask the user to "
-          + "check GitHub."
-      ])
+    return unclearOpening(problemText, action)
   }
 
-  /// Finds the pull request of an attempt whose answer was missing.
-  private func lookUp(_ base: String, _ action: TaskAction) -> Outcome? {
+  /// Finds the pull request of an attempt whose answer was missing. Fails if
+  /// there was such an attempt but GitHub could not be asked.
+  private func lookUp(_ base: String, _ action: TaskAction) throws -> Outcome? {
     let openings = brokerState.withLock { action.task.openings }
-    guard !openings.isEmpty, let found = try? pulls(action),
-      let (pull, opening) = result(of: openings, in: found, base)
+    guard !openings.isEmpty,
+      let (pull, opening) = result(of: openings, in: try pulls(action), base)
     else { return nil }
     return Outcome(result: .done, number: pull.number, earlier: opening)
   }
@@ -614,13 +642,15 @@ extension Broker {
         return Outcome(
           result: .rejected,
           message: problem(response, needs: "Pull requests: write").error.message,
-          next: ["The pull request did not change. Resolve the cause in 'message' and try again."])
+          next: next(
+            "The pull request did not change.",
+            retry: "Resolve the cause in 'message' and try again.", action))
       }
       problemText = "GitHub gave no clear answer (HTTP \(response.status))"
     } catch {
       let failure = error as? GitHubClient.Failure
       if failure == nil || failure?.certainlyNotSent == true {
-        return .notSent(failure?.message ?? Self.unwrapped(error).message)
+        return notSent(failure?.message ?? Self.unwrapped(error).message, action)
       }
       problemText = failure?.message ?? ""
     }
@@ -634,10 +664,10 @@ extension Broker {
     }
     return Outcome(
       result: .unknown, message: problemText,
-      next: [
-        "It is not known whether the text changed, so do not report success. Calling "
-          + "sb_task_pull_request again with the same text is safe."
-      ])
+      next: next(
+        "It is not known whether the text changed, so do not report success.",
+        retry: "Calling sb_task_pull_request again with the same text is safe.",
+        ended: "The task has ended, so ask the user to check GitHub.", action))
   }
 
   private func describe(

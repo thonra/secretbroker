@@ -729,10 +729,11 @@ sent, and `taskReport.pulls` names it. `task.pullRequest` holds `change` (`open`
 
 Each attempt reduces the count and is recorded before GitHub is contacted, also when it
 only looks for a pull request. After `PR_UNKNOWN` for a new pull request, the next call
-first looks for it on GitHub. If it finds an earlier attempt with other text, it records
-that text with `OK` and sends the new text as an edit, which is another attempt. If that
-is no longer possible, `taskReport.hasEarlierText` is `true`, and `task.pullRequest`
-describes the earlier text. One change runs at a time.
+first looks for it on GitHub. If that fails, the result is `PR_UNKNOWN` again. If it
+finds an earlier attempt with other text, it records that text with `OK` and sends the
+new text as an edit, which is another attempt. If that is no longer possible,
+`taskReport.hasEarlierText` is `true`, and `task.pullRequest` describes the earlier
+text. One change runs at a time.
 
 `task_checks` returns `taskReport` with `commit`, `pulls`, `runs`, `notes`, and `ci`:
 
