@@ -243,6 +243,9 @@ class MultipleCredentialsTest(unittest.TestCase):
 
     # Observations
 
+    # Some earlier versions cannot list grants.
+    lists_grants = True
+
     def grants(self):
         return self.ok(op="list_grants")["activeGrants"]["grants"]
 
@@ -264,7 +267,8 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.assert_nothing_left()
 
     def assert_nothing_left(self):
-        self.assertEqual([g for g in self.grants() if g["kind"] == "grant"], [])
+        if self.lists_grants:
+            self.assertEqual([g for g in self.grants() if g["kind"] == "grant"], [])
         self.assertEqual(self.ok(op="status")["status"].get("activeAcquisitions", 0), 0)
         material = self.home / "material"
         self.assertEqual(list(material.iterdir()) if material.exists() else [], [])
@@ -1016,7 +1020,9 @@ class MultipleCredentialsTest(unittest.TestCase):
         self.assertIn("Update SecretBroker", process.communicate(timeout=10)[1])
         self.assertFalse(ran.exists())
         response = self.rpc(**self.execute(use(GIT), use(NPM)))
+        self.lists_grants = self.rpc(op="list_grants")["ok"]
         self.assert_refused(response, "INVALID_ARGS", "scope")
+        self.lists_grants = True
         self.assertTrue(self.app.is_quiet())
         # An older MCP server rejects the new argument form.
         failed, text = self.mcp_result(self.mcp({
@@ -1036,9 +1042,17 @@ class MultipleCredentialsTest(unittest.TestCase):
         # Records of the new version stay readable and valid for the old one.
         succeeds(self.ask(self.execute(use(GIT), use(NPM)))[1])
         self.start(binaries=OLD_BIN)
-        self.assertTrue(self.ok(op="audit", verify=True)["auditChain"]["intact"])
-        name = self.details(self.events("exec")[0])["credentialName"]
-        self.assertEqual(name, "git, npm")
+        verified = self.ok(op="audit", verify=True)
+        if "auditChain" in verified:
+            self.assertTrue(verified["auditChain"]["intact"])
+            name = self.details(self.events("exec")[0])["credentialName"]
+            self.assertEqual(name, "git, npm")
+        else:
+            # These versions report in words, and list events without details.
+            self.assertTrue(verified["message"].startswith("audit chain OK"), verified)
+            self.assertNotIn("WARNING", verified["message"])
+            event = [e for e in self.ok(op="audit")["audit"] if e["mode"] == "exec"][-1]
+            self.assertEqual((event["scope"], event["result"]), (f"{GIT}, {NPM}", "OK"))
 
 
 def run_side_by_side(file, case):
