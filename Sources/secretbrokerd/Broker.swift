@@ -1900,6 +1900,9 @@ final class Broker {
           context.digest.utf8.count <= 128
         else { throw SBError(.invalidArgs, "command context is too large") }
         lines += context.warnings.map { approvalWarningPrefix + sanitizedDisplay($0) }
+        if executable == "git" {
+          lines.append("Git and the programs it starts can read this credential.")
+        }
         lines += context.details.map(sanitizedDisplay)
       }
       return lines.joined(separator: "\n")

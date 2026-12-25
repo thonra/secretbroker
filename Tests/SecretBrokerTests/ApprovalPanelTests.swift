@@ -144,6 +144,53 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertLessThanOrEqual(label.bounds.width, 556, line: line)
   }
 
+  func testWarningsAreCountedAndRepeatedOnlyWhenShortened() throws {
+    XCTAssertNil(ApprovalPanel.Warnings(summary: "Command: git push 'WARNING: x'\nBranch: main"))
+
+    let few = try XCTUnwrap(
+      ApprovalPanel.Warnings(summary: "Command: x\nWARNING: one\nWARNING: two\nBranch: main"))
+    XCTAssertEqual(few.shown, ["one", "two"])
+    XCTAssertEqual(few.title, "2 warnings")
+    XCTAssertEqual(few.remainingSummary, "Command: x\nBranch: main")
+
+    let summary =
+      "Command: x\n" + (1...23).map { "WARNING: \($0)\n" }.joined() + "WARNING: … and 7 more"
+    let many = try XCTUnwrap(ApprovalPanel.Warnings(summary: summary))
+    XCTAssertEqual(many.shown, ["1", "2", "3", "4"])
+    XCTAssertEqual(many.total, 30)
+    XCTAssertFalse(many.isComplete)
+    XCTAssertEqual(many.remainingSummary, summary)
+
+    let forged = ApprovalPanel.Warnings(summary: "WARNING: a\nWARNING: … and \(Int.max) more")
+    XCTAssertEqual(forged?.total, 2)
+
+    let long = try XCTUnwrap(
+      ApprovalPanel.Warnings(summary: "WARNING: " + String(repeating: "a", count: 400)))
+    XCTAssertEqual(long.shown.first?.count, ApprovalPanel.Warnings.maxShownLength)
+    XCTAssertFalse(long.isComplete)
+  }
+
+  @MainActor
+  func testWarningsStayOutsideTheScrollAreaOfALongRequest() throws {
+    var request = request(["once"])
+    request.summary =
+      "Command: git push " + String(repeating: "long-branch-name ", count: 60)
+      + "\nWARNING: Repository hooks: pre-push\nBranch: main"
+    let approval = ApprovalPanel(
+      request: request, title: "Run a Command", approveTitle: "Approve…",
+      summary: request.summary, executesCode: false)
+    let content = try XCTUnwrap(approval.panel.contentView)
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    XCTAssertTrue(views(content).contains { $0 is NSScrollView })
+    let warning = try XCTUnwrap(
+      views(content).first {
+        ($0 as? NSTextField)?.stringValue == "Repository hooks: pre-push"
+      })
+    XCTAssertNil(warning.enclosingScrollView)
+    content.layoutSubtreeIfNeeded()
+    XCTAssertTrue(content.bounds.contains(warning.convert(warning.bounds, to: content)))
+  }
+
   private func request(
     _ allowedGrants: [String], kind: String = "release", mode: String = "exec",
     windowSeconds: Int = 30, credentialName: String = "Fixture"

@@ -44,12 +44,12 @@ public enum PolicyRules {
 
   private static func reuse(_ policy: Policy) -> (rank: Int, seconds: Int) {
     switch policy.mode {
-    case .eachTime: return (0, 0)
+    // Stored credentials are sensitive, and those ask every time under `auto`.
+    case .eachTime, .auto: return (0, 0)
     case .window:
       let seconds = policy.window ?? 0
       return seconds > 0 ? (1, seconds) : (0, 0)
     case .session: return (2, 0)
-    case .auto: return (3, 0)
     }
   }
 }

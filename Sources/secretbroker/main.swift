@@ -297,7 +297,7 @@ func printUsage() {
       release --grant <id>                                revoke one grant by ID
       git    --scope <host> [--account <n>] -- <git args>  run git with a secret via GIT_ASKPASS
              (clone, fetch, pull, push, ls-remote, remote, submodule update, lfs;
-              options that run other programs, such as -c and --exec-path, are refused)
+              only common options are accepted; -c and options that start programs are refused)
              (exec/state/grant/get/git all take --account <name> to pick among same-domain credentials)
       get    --scope <s> --raw                             print plaintext (gated; disabled by default)
 
