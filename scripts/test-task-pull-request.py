@@ -325,6 +325,20 @@ class TaskPullRequestTest(push.TaskPushTest):
         agent.reply()
         self.assertEqual([call[0] for call in self.api.changes()], ["POST", "PATCH"])
 
+    def test_everything_else_still_asks_during_a_task(self):
+        self.launch()
+        agent = self.pushed()
+        self.open(agent)
+        before = len(self.github.requests)
+        for command in (["pr", "merge", "57"], ["pr", "edit", "57", "--base", "other"],
+                        ["pr", "comment", "57"], ["api", "graphql"], ["run", "rerun", "1"]):
+            with self.subTest(command):
+                agent.send("sb_exec", scope="api.github.com/repos/acme/web",
+                           command=["/usr/bin/true", *command])
+                self.app.decide(self.app.prompt(), approved=False)
+                self.assertIn("APPROVAL_DENIED", agent.reply())
+        self.assertEqual(len(self.github.requests), before)
+
     # 3. One pull request
 
     def test_only_title_and_description_can_change(self):
