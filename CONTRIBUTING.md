@@ -64,6 +64,7 @@ swift run secretbroker-check
 ./test-external-secret.sh
 ./test-app-lifecycle.sh
 python3 scripts/test-first-launch.py
+python3 scripts/test-edit-credential.py
 ```
 
 The shell tests use isolated temporary directories. They must leave the user's real SecretBroker support directory and Keychain items unchanged.

@@ -22,6 +22,9 @@ This file records user-visible changes to SecretBroker.
 - Startup, on-demand, scheduled, manual, and test loads; single-flight refresh;
   optional bounded staleness; visible Terminal authentication; App Edit,
   Refresh, Reveal, Copy, and Test Connection actions.
+- **Edit…** for stored Secrets in the Credential Manager. Rename a Secret,
+  replace its value, or change its environment variables or proxy header without
+  deleting it. The form never shows the current value.
 - A reusable External Loader library with Add, Edit, Duplicate, dependency-aware
   Delete, Loader defaults, and per-Secret Parse overrides.
 
@@ -53,7 +56,10 @@ This file records user-visible changes to SecretBroker.
   app restarts an unexpectedly exited daemon while it remains open, with bounded
   retries for rapid failures. The app login agent no longer uses KeepAlive, so
   an explicit Quit remains quit.
-
+- The Add Secret sheet checks required fields before it closes and keeps the
+  draft when a save fails.
+- A failed vault write leaves the credential list unchanged, both in the running
+  daemon and on disk.
 - Adding a credential scope, relaxing a policy, importing a login session, and
   deleting a credential now need approval in the menu-bar app when requested
   outside it. These commands fail when the app is not running, so scripts that
@@ -64,6 +70,8 @@ This file records user-visible changes to SecretBroker.
 
 - The audit log now records credential additions, scope and policy changes, and
   releases, including changes that were denied.
+- Replacing a stored Secret's value or changing how it is delivered clears reusable
+  approvals, withdraws pending requests for it, and revokes its active grants.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,

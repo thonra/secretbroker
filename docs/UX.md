@@ -151,6 +151,17 @@ Agent-initiated import always prompts. The dialog displays:
 
 The agent receives the imported cookie names and a summary.
 
+### Edit a stored Secret
+
+**Edit…** opens the entry form with the name, environment variables, and proxy
+header filled in. **New value** starts empty and says that a blank field keeps the
+current value. The form never loads or shows the stored value. Editing needs the
+App; the CLI and MCP server cannot change a stored Secret.
+
+A new value, environment variable list, or proxy header ends the credential's
+active grants and reusable approvals. A rename alone keeps active grants but asks
+again before the next use, because approvals name the credential.
+
 ### Reveal and copy
 
 Reveal and copy require Touch ID or the account password. The daemon also checks that the caller matches the configured approval-app signing identity.
@@ -255,7 +266,8 @@ when credentials exist. Command-N opens the add menu. Forms and confirmations
 open as sheets on the originating window. **Loaders** manages reusable External
 Loaders and **Policies** opens approval settings.
 
-When a Loader, External Secret, or on-demand command fails to save, the editor
+The Secret form stays open until the save succeeds. It names a missing field or a
+failed save below the fields and keeps everything entered. When a Loader, External Secret, or on-demand command fails to save, the editor
 reopens with the draft in memory. Cancel closes the editor and discards the draft.
 
 ## Approval dialog

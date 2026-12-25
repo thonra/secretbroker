@@ -226,12 +226,13 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         canReveal(credential)
         ? [detailAction("Reveal", #selector(reveal)), detailAction("Copy", #selector(copyVal))]
         : []
-      let sourceActions =
-        credential.externalSecret == true
-        ? [
-          detailAction("Refresh Secret…", #selector(refreshSecret)),
-          detailAction("Edit…", #selector(edit)),
-        ] : []
+      var sourceActions: [NSButton] = []
+      if credential.externalSecret == true {
+        sourceActions.append(detailAction("Refresh Secret…", #selector(refreshSecret)))
+      }
+      if credential.externalSecret == true || isStoredSecret(credential) {
+        sourceActions.append(detailAction("Edit…", #selector(edit)))
+      }
       let delete = detailAction("Delete Credential…", #selector(remove))
       delete.hasDestructiveAction = true
       delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
@@ -390,7 +391,16 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     }
   }
 
+  private func isStoredSecret(_ credential: CredentialMeta) -> Bool {
+    credential.type == .token && credential.externalSecret != true
+      && credential.commandProvider != true
+  }
+
   @objc private func edit() {
+    if let credential = selected, isStoredSecret(credential) {
+      Task { await editSecretValue(credential) }
+      return
+    }
     guard let credential = selected, credential.externalSecret == true else {
       NSSound.beep()
       return
@@ -680,20 +690,38 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
 
   @MainActor
   private func addSecretValue() async {
-    guard let form = await AddForm.run(on: window) else { return }
-    guard !form.name.isEmpty, !form.value.isEmpty else {
-      notify("Name and value are required.")
-      return
+    _ = await AddForm.run(on: window) { [client] draft in
+      var request = RPCRequest(op: "add")
+      request.name = draft.name
+      request.value = draft.value
+      if !draft.scopes.isEmpty { request.scopes = draft.scopes }
+      if !draft.envNames.isEmpty { request.envNames = draft.envNames }
+      request.header = draft.header.isEmpty ? nil : draft.header
+      return await Self.saveProblem(request, client: client)
     }
-    var req = RPCRequest(op: "add")
-    req.name = form.name
-    req.value = form.value
-    if !form.scopes.isEmpty { req.scopes = form.scopes }
-    if !form.envNames.isEmpty { req.envNames = form.envNames }
-    req.header = form.header.isEmpty ? nil : form.header
-    let resp = client.oneShot(req)
     reload()
-    if resp?.ok != true { notify("Add failed: \(resp?.error?.message ?? "daemon unavailable")") }
+  }
+
+  @MainActor
+  private func editSecretValue(_ credential: CredentialMeta) async {
+    let saved = await AddForm.run(on: window, editing: credential) { [client] draft in
+      var request = RPCRequest(op: "update_credential")
+      request.credentialSetID = credential.id
+      request.name = draft.name
+      request.value = draft.value.isEmpty ? nil : draft.value
+      request.envNames = draft.envNames
+      request.header = draft.header
+      return await Self.saveProblem(request, client: client)
+    }
+    reload()
+    if let saved { statusLabel.stringValue = "Saved “\(sanitizedDisplay(saved.name))”" }
+  }
+
+  private static func saveProblem(_ request: RPCRequest, client: ApproverClient) async -> String? {
+    let response = await Task.detached { client.oneShot(request) }.value
+    guard response?.ok != true else { return nil }
+    let reason = response?.error?.message ?? "the daemon is unavailable. Try again in a moment."
+    return "Not saved: \(reason)"
   }
 
   @MainActor
