@@ -746,6 +746,7 @@ the kept file. Move it elsewhere to dismiss the notice after the next restart.
 If a record cannot be written, for example because the disk is full, the
 operation still completes. The app, the CLI, and MCP results show a warning.
 Free up space or fix the file's permissions to resume recording.
+
 The log records credential, scope, and policy changes, including denied ones,
 as well as credential use.
 

@@ -1399,14 +1399,16 @@ final class Broker {
     var issuedVia: String?
     if !loosened.isEmpty {
       let shown = loosened.prefix(8).map { change in
-        "Host \(change.scope == "*" ? "any other" : sanitizedDisplay(change.scope)), client "
-          + "\(change.clientLabel == "*" ? "any other" : sanitizedDisplay(change.clientLabel)): "
-          + "\(change.before.modeDescription) to \(change.after.modeDescription)"
+        "\(change.scope == "*" ? "Any other host" : sanitizedDisplay(change.scope)), "
+          + "\(change.clientLabel == "*" ? "any other client" : sanitizedDisplay(change.clientLabel))"
+          + ": \(change.before.modeDescription) to \(change.after.modeDescription)"
       }
       issuedVia = try confirmManagement(
         client: client, rid: rid, context, scope: scope, subject: subject, mode: mode,
         credentialName: "Approval policy", credentialID: nil, kind: "policy-relax",
-        summary: "\(policy == nil ? "Remove" : "Set") the approval policy for \(key). "
+        summary: "\(policy == nil ? "Remove" : "Set") the approval policy for "
+          + "\(scope == "*" ? "all hosts" : sanitizedDisplay(scope)) and "
+          + "\(clientLabel == "*" ? "all clients" : sanitizedDisplay(clientLabel)). "
           + "SecretBroker will ask less often:\n" + shown.joined(separator: "\n")
           + (loosened.count > 8 ? "\nand \(loosened.count - 8) more" : ""),
         reason: "Relax the approval policy for \(sanitizedDisplay(scope))",

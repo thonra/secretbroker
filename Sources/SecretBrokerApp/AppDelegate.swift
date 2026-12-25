@@ -60,6 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       let isNew = !Set(notices).isSubset(of: self.auditNotices)
       self.auditNotices = notices
       if isNew {
+        // The popover needs a reachable menu bar icon; otherwise use the window.
+        if let button = self.statusItem.button, !self.canAnchorFeedback(to: button) {
+          self.openManager()
+        }
         self.showFeedback(Self.auditTitle, detail: notices.joined(separator: "\n\n"))
       }
     }

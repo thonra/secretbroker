@@ -1013,6 +1013,15 @@ values never appear in audit fields.
 
 The audit file is append-only by convention and owner-only by permissions. `audit --verify` rejects malformed records and hash mismatches. Rotation starts a new independent chain.
 
+Management changes are audited when they succeed, are denied, time out, or fail
+for lack of an App. Modes are `add`, `import`, `scope-add`, `scope-rm`,
+`policy-set`, `policy-rm`, `rm`, `release`, and `panic`, with a `provider-`
+prefix for command-provider scope changes. For `add`, scope, policy, and `rm`
+events, `scope` holds a description that names the credential or policy and the
+change. `issuedVia` is the approval kind, `app` for a change made in the App,
+or absent when no approval was needed; `decision` is then `n/a`. The record
+format is unchanged, so older daemons can still verify the log.
+
 ### Damaged log
 
 At startup the daemon verifies `audit.log`. If verification fails, it renames
@@ -1058,15 +1067,6 @@ connection and whenever it changes. An empty list clears earlier notices:
 ```
 
 Older Apps ignore this frame.
-
-Management changes are audited when they succeed, are denied, time out, or fail
-for lack of an App. Modes are `add`, `import`, `scope-add`, `scope-rm`,
-`policy-set`, `policy-rm`, `rm`, `release`, and `panic`, with a `provider-`
-prefix for command-provider scope changes. For `add`, scope, policy, and `rm`
-events, `scope` holds a description that names the credential or policy and the
-change. `issuedVia` is the approval kind, `app` for a change made in the App,
-or absent when no approval was needed; `decision` is then `n/a`. The record
-format is unchanged, so older daemons can still verify the log.
 
 This design is tamper-evident within a retained file, not tamper-proof against the same user.
 
