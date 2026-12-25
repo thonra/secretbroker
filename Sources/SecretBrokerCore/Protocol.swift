@@ -149,7 +149,7 @@ public struct ApprovalRequest: Codable, Sendable {
   public var mode: String  // GrantMode of the underlying request
   public var sensitive: Bool
   public var credentialName: String
-  public var allowedGrants: [String]  // subset of ["once","window","session"]
+  public var allowedGrants: [String]  // "once", and "window" when policy allows reuse
   public var defaultWindowSecs: Int
   /// Typed approval UI, for example release, import, provider-add,
   /// external-add, or external-loader-update.
@@ -202,7 +202,7 @@ public struct ApprovalCancelled: Codable, Sendable {
   }
 }
 
-/// App → daemon reply. `grantScope` ∈ once | window | session.
+/// App → daemon reply. `grantScope` ∈ once | window.
 public struct ApprovalDecision: Codable, Sendable {
   public var op: String = "approval_decision"
   public var id: String

@@ -229,6 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       DispatchQueue.main.async { [weak self] in
         guard let self, self.policyNotice == nil else { return }
         self.policyNotice = notice
+        NSLog("%@", notice)
         self.showFeedback(Self.policyTitle, detail: notice)
       }
     }

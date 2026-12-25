@@ -2,6 +2,7 @@
 """Launch a release-shaped debug App with an isolated synthetic vault."""
 
 import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -254,6 +255,31 @@ class FirstLaunchTest(unittest.TestCase):
         credentials = subprocess.check_output([self.bin / "secretbroker", "list"], env=self.env)
         self.assertIn(b"upgrade fixture", credentials)
         self.assert_matching_tools()
+
+    def test_policies_of_an_earlier_version_open_and_are_announced(self):
+        self.support.mkdir(mode=0o700, parents=True)
+        policies = self.support / "policies.json"
+        policies.write_text(json.dumps([
+            {"scope": f"{mode}.example.invalid", "clientLabel": "*", "mode": mode,
+             "defaultTTL": 300, "defaultMaxUses": 1}
+            for mode in ("session", "auto")]))
+        saved = policies.read_bytes()
+        app = self.launch()
+        self.wait_until(self.healthy)
+        self.wait_until(lambda: "2 policies now ask every time" in self.app_log())
+        self.assertNotIn("Could not start", self.app_log())
+        listed = subprocess.check_output(
+            [self.bin / "secretbroker", "policy", "list"], env=self.env, text=True)
+        for mode in ("session", "auto"):
+            self.assertIn(f"{mode}.example.invalid [*] = each-time (was {mode})\n", listed)
+        self.assertEqual(policies.read_bytes(), saved)
+        # The Policies window records that the user has seen the change.
+        self.stop(app)
+        (self.support / "policy-change-seen").touch(mode=0o600)
+        self.launch()
+        self.wait_until(self.healthy)
+        time.sleep(1)
+        self.assertEqual(self.app_log().count("now ask every time"), 1)
 
     def test_refuses_to_replace_an_unrelated_command(self):
         self.bin.mkdir(mode=0o700, parents=True)

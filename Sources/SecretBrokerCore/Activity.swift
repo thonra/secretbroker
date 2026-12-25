@@ -102,7 +102,7 @@ public enum AuditOutcome: String, Codable, Sendable, CaseIterable {
 /// Access that needs no further approval while it lasts.
 public struct ActiveGrant: Codable, Sendable, Equatable {
   public static let grantKind = "grant"
-  /// A session or window approval that lets an identical request proceed.
+  /// A remembered approval that lets an identical request proceed.
   public static let rememberedKind = "remembered-approval"
 
   /// Passed to `release` as `grantID` to end this item.

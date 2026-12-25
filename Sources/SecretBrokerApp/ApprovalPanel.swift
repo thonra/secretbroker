@@ -596,8 +596,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     }
     let note =
       grants.contains(.window)
-      ? "Reuse applies to the same request under the current policy. Each running MCP server asks "
-        + "for itself. Approval requires authentication."
+      ? "Covers identical requests. Each MCP server asks for itself. Approval requires authentication."
       : "Approval requires authentication."
     let choice = NSStackView(views: [caption, options])
     choice.orientation = .horizontal

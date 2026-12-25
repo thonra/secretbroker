@@ -45,7 +45,7 @@ final class ManagerTextTests: XCTestCase {
     let old = [PolicyMode.session, .auto].map {
       Policy(scope: "a.test", clientLabel: "*", mode: $0).current
     }
-    for width in [controller.window.contentMinSize.width, 620] {
+    for width in [controller.window.contentMinSize.width, 740] {
       controller.window.setContentSize(NSSize(width: width, height: 380))
       controller.display(old)
       let label = try XCTUnwrap(notice())

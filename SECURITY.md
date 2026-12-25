@@ -88,6 +88,11 @@ their content and `PATH`. The client verifies them again just before launch.
 This does not cover code the program loads later, other environment variables, or
 a replacement in the brief interval between that check and the launch.
 
+A `window` policy lets identical requests reuse an approval for a limited time.
+An approval given to an MCP server works only for that running process, which the
+daemon identifies by the kernel's audit token. Command-line calls share a matching
+approval, so any program that runs the signed CLI can use it while it lasts.
+
 An `exec` request can name several credentials. One approval covers exactly that
 set, the strictest policy among them applies, and the daemon delivers every
 value or none. The command can read all of them.

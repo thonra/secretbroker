@@ -75,6 +75,7 @@ python3 scripts/test-activity.py
 ./test-app-lifecycle.sh
 python3 scripts/test-edit-credential.py
 python3 scripts/test-multiple-credentials.py
+python3 scripts/test-approval-reuse.py
 ```
 
 Lint Swift before finishing:

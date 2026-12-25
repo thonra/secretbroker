@@ -158,7 +158,7 @@ request in Terminal, run:
 the approval policy for the verified caller. With the default policy, the app
 shows a **Loopback Proxy Request** with the credential, scope, caller, grant
 lifetime, and use limit. Choose **Approve…**, then authenticate with Touch ID
-or your Mac password. A session or time-window policy can reuse an earlier
+or your Mac password. A time-window policy can reuse an earlier
 approval for a matching request. Each grant still has its own lifetime and
 use limit.
 

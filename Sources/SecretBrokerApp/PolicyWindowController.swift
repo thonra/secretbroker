@@ -77,7 +77,7 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
   }
 
   private func buildWindow() {
-    let w: CGFloat = 620
+    let w: CGFloat = 740
     let h: CGFloat = 380
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: w, height: h),
@@ -103,8 +103,8 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     table.usesAlternatingRowBackgroundColors = true
     table.rowHeight = 26
     for (id, title, width) in [
-      ("scope", "Scope", CGFloat(145)), ("client", "Client", 135),
-      ("mode", "Asks", 220), ("window", "Period", 80),
+      ("scope", "Scope", CGFloat(160)), ("client", "Client", 160),
+      ("mode", "Asks", 235), ("window", "Period", 90),
     ] {
       let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
       col.title = title
