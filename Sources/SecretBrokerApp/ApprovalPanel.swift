@@ -250,10 +250,18 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
 
     let content = UI.verticalStack(body, spacing: Self.bodySpacing)
     content.edgeInsets = NSEdgeInsets(top: 18, left: 24, bottom: 20, right: 24)
+    Self.clipText(in: content)
     panel.contentView = content
     panel.setContentSize(NSSize(width: width + 48, height: content.fittingSize.height))
     panel.defaultButtonCell = nil
     panel.initialFirstResponder = denyButton
+  }
+
+  /// Marks stacked on one letter would otherwise be drawn over other parts,
+  /// such as a warning.
+  private static func clipText(in view: NSView) {
+    if view is NSTextField { view.clipsToBounds = true }
+    for subview in view.subviews { clipText(in: subview) }
   }
 
   func show(onDecision: @escaping (Grant?) -> Void) {

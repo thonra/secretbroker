@@ -335,6 +335,30 @@ final class ApprovalPanelTests: XCTestCase {
     }
   }
 
+  /// Marks stacked on one letter are drawn far above it, but not over a warning
+  /// or anything else above the command.
+  @MainActor
+  func testStackedMarksStayInsideTheirText() throws {
+    let marks = String(repeating: "\u{0301}\u{0302}\u{030B}", count: 60)
+    func pixels(_ command: String, _ uses: [CredentialUse]?) throws -> Data {
+      let views = try severalPanel(
+        uses, summary: "Command: \(command)\nWARNING: Fixture warning\nDirectory: /tmp")
+      let content = views[0]
+      let text = try XCTUnwrap(
+        views.first { ($0 as? NSTextField)?.stringValue.hasPrefix("Command: ") == true })
+      // Everything above the command, including the warning.
+      let top = text.convert(text.bounds, to: content).maxY
+      let area = NSRect(
+        x: 0, y: top, width: content.bounds.width, height: content.bounds.maxY - top)
+      let image = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: area))
+      content.cacheDisplay(in: area, to: image)
+      return try XCTUnwrap(image.tiffRepresentation)
+    }
+    for uses in [credentials(3), nil] {
+      XCTAssertEqual(try pixels("A", uses), try pixels("A\(marks)", uses))
+    }
+  }
+
   /// Whether the label can be read before any scrolling.
   @MainActor
   private func isVisible(_ label: NSTextField) -> Bool {
@@ -368,7 +392,7 @@ final class ApprovalPanelTests: XCTestCase {
   /// Every view of a laid-out panel. The window stays alive with the test.
   @MainActor
   private func severalPanel(
-    _ uses: [CredentialUse],
+    _ uses: [CredentialUse]?,
     summary: String = "Command: ./deploy.sh production\nWARNING: Fixture warning\nDirectory: /tmp"
       + "\nProgram: /tmp/deploy.sh"
   ) throws -> [NSView] {
