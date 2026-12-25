@@ -785,7 +785,13 @@ Git starts never receive the token. The task
 
 A push to another branch or repository, or after the allowed number is used,
 opens a window that says why it asks. That approval is for one push and does not
-change the task. All other uses of the credential ask as before.
+change the task. All other uses of the credential, including other Git commands,
+follow your usual approval rules.
+
+Different letters can look exactly the same, such as the Latin and the Cyrillic
+`a`. If a branch name has characters outside the English alphabet, the window says
+so. Check then that it is the branch you mean. Names with invisible characters or
+several marks on one letter are refused.
 
 Before you approve, consider two risks:
 
@@ -793,8 +799,8 @@ Before you approve, consider two risks:
   and SecretBroker does not inspect the content. Everyone with access to the
   repository can see it. In a public repository, that is anyone. Ending the task
   does not remove what was pushed.
-- **A push can start CI.** CI then runs code that the agent wrote, with the
-  secrets and permissions your repository gives it. Limit those on GitHub.
+- **A push can start CI.** CI then runs code that the agent wrote and may give it
+  the repository's secrets and permissions. Limit those on GitHub.
 
 The credential must be a stored Secret, such as a GitHub token, whose scopes
 include both `github.com` and `api.github.com`. Browser logins, on-demand
@@ -804,9 +810,11 @@ limited to the repository also limits what any mistake can affect.
 **Active Grants** shows the task with its time and pushes left and the latest
 push. **End Access** ends it without Touch ID. A task also ends when
 
-- its time is over. A push that is already being sent may finish;
+- its time is over. A push that is already being sent may finish. Until then, the
+  task shows **Finishing a push**, and you can still end it;
 - the agent finishes it, disconnects, or starts another task;
 - its credential is edited or deleted;
+- any approval policy is changed. Saving a policy without changes does not count;
 - you choose **Revoke All Grants**, or SecretBroker quits.
 
 A locked screen does not end a task or extend its time. After it ends, one line in

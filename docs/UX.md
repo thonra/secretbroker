@@ -205,7 +205,9 @@ command does not make it flicker.
   When the selected grant ends by itself, nothing is selected, so that a click
   cannot end another one.
 - A [task](guide.md#approve-a-task) is one item in Active Grants. Its details add
-  who started it, the unverified purpose, and the latest push. After it ends, the
+  who started it, the unverified purpose, and the latest push. When the time is over
+  but a push is still being sent, it shows **Finishing a push** and can still be
+  ended. After it ends, the
   menu keeps one line with the reason and the number of pushes until another task
   starts. There is no notification.
 - History shows events in plain language, loads older pages while scrolling, and
@@ -369,11 +371,16 @@ the approval succeeds.
 warnings without scrolling. The user can choose a shorter duration, or
 clear an operation, but cannot allow more than was asked. The longest offered
 duration is preselected, and **Approve…** is disabled while no operation is
-selected. The purpose is marked as not verified.
+selected. The label of the purpose says that it is not verified, and the text
+cannot close its own quotation marks.
 
 **Allow one push outside the task?** shows the repository, branch, and commit, and
 says why the task does not cover the push. It has no duration, because the approval is
 for one push.
+
+Both windows warn that CI may give the agent's code the repository's secrets. A
+branch name with characters outside the English alphabet adds a warning that some
+letters look alike.
 
 Both windows have the same buttons and keys as other approvals. Neither is replaced
 by a system authentication dialog when the app is missing or older; the

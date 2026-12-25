@@ -647,6 +647,7 @@ operations accept only a verified client with the MCP role:
 | Operation | Parameters | Result |
 |---|---|---|
 | `task_start` | `task` with `repository`, `branch`, optional `minutes` (30, 60, or 120) and `purpose`; optional `account` | `task`, `taskExpiresAt`, `taskLimits` |
+| `task_status` | None | The current task. Fails when there is none |
 | `task_push` | `push` with `commit`, `directory`, optional `repository` and `branch` | The same and `pushTicket` |
 | `task_push_result` | `pushID` | The same, with the outcome in `task.push` |
 | `task_end` | None | The ended task |
@@ -655,6 +656,14 @@ A task belongs to the process that the audit token identifies and exists only in
 daemon memory. Each process has at most one, and a new one replaces it. The
 credential must be a stored Secret whose scopes cover the repository on
 `github.com` and `api.github.com`.
+
+The MCP server sends `task_status` before it reads a local repository, so that a
+caller without a task cannot make it run Git there.
+
+Branch names are compared byte by byte. The comparison with the default branch
+ignores case and Unicode composition, so it refuses more. `INVALID_ARGS` is
+returned for names with invisible, unassigned, or private-use characters and for
+combining marks that follow another mark or no letter.
 
 The daemon first uses the credential after the approval, to ask GitHub for the
 repository's name and default branch. It asks again before each push and refuses
@@ -667,7 +676,8 @@ smart HTTP requests for a push, with Basic authentication and the one-time
 password. The ticket is valid for 15 minutes, for one commit and `ref`. The daemon
 reads the whole upload, at most 100 MB, before it contacts GitHub, and refuses
 anything but one update of `ref` to that commit. The password is not a
-credential for GitHub.
+credential for GitHub. While the push is being sent, further requests with the
+same password are refused and do not affect it.
 
 The caller fetches the outcome with `task_push_result` and must not infer it from
 Git's output or exit status, because Git can print `Everything up-to-date` after
@@ -678,15 +688,17 @@ a failed push. `task.push.result` is:
 | `OK` | GitHub confirmed that the branch has the commit |
 | `UP_TO_DATE` | The branch already had it |
 | `PUSH_REJECTED` | GitHub refused; `message` holds its reason |
-| `PUSH_UNKNOWN` | The push was sent, but no clear answer arrived |
-| `PUSH_NOT_SENT` | Nothing was sent to GitHub |
+| `PUSH_UNKNOWN` | The push may have been sent, but no clear answer arrived |
+| `PUSH_NOT_SENT` | It is certain that no push data was sent to GitHub |
 
 A push reduces the count when it is admitted, just before GitHub is contacted.
 Pushes approved separately do not reduce it. Only one push of a task runs at a
 time.
 
 `release` with the ID of the task ends it. `list_grants` lists a task with
-`kind: "task"` and the additional `task` object. The `grants_changed` event
+`kind: "task"` and the additional `task` object. After the time is over, a task
+whose push is still being sent stays listed with `finishing: true`. It permits
+nothing new, and everything that ends a task still interrupts the push. The `grants_changed` event
 has an optional `endedTask`, a sentence about the task that ended last.
 
 ## CLI
@@ -1534,7 +1546,7 @@ first event is written.
 
 In `detail`, `task` holds the fields of the approval request and `push` with
 `oldCommit`, `newCommit`, `result`, `message`, and `at`. `endReason` can also be
-`replaced`, `agent-exited`, `credential-changed`, or `revoked`.
+`replaced`, `agent-exited`, `credential-changed`, `policy-changed`, or `revoked`.
 
 ## Known limitations
 
