@@ -46,7 +46,7 @@ jobs:
       - name: Rehearse universal macOS packaging
         env:
           LC_ALL: en_US.UTF-8
-        run: ./release.sh --dry-run 0.1.1
+        run: ./release.sh --dry-run 0.1.3
       - name: Test signing inputs and rehearsal permissions
         run: python3 scripts/test-release-signing.py
       - name: Check English-only source and documentation
