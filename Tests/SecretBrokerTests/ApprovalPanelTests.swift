@@ -1,3 +1,4 @@
+import AppKit
 import SecretBrokerCore
 import XCTest
 
@@ -33,7 +34,8 @@ final class ApprovalPanelTests: XCTestCase {
   }
 
   func testOnlyWarningLinesAreEmphasized() throws {
-    let summary = "Command: git push 'WARNING: x'\nWARNING: Repository hooks: pre-push\nBranch: main"
+    let summary =
+      "Command: git push 'WARNING: x'\nWARNING: Repository hooks: pre-push\nBranch: main"
     let text = ApprovalPanel.emphasizingWarnings(in: summary)
     XCTAssertEqual(text.string, summary)
     func isBold(_ needle: String) throws -> Bool {
@@ -46,12 +48,199 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertFalse(try isBold("Branch"))
   }
 
+  func testSimilarLongNamesStayDistinguishable() async throws {
+    try await MainActor.run {
+      let prefix = String(repeating: "production-deployment-token-", count: 8)
+      for (first, second) in [
+        (prefix + "east", prefix + "west"),
+        ("a" + String(repeating: "x", count: 100) + "b", "a" + String(repeating: "x", count: 100)),
+        (
+          String(repeating: "x", count: 50) + "1" + String(repeating: "x", count: 50),
+          String(repeating: "x", count: 50) + "2" + String(repeating: "x", count: 50)
+        ),
+      ] {
+        let texts = try [first, second].map { name -> [String] in
+          let (window, labels) = try panel(named: name)
+          XCTAssertEqual(window.frame.width, 600, accuracy: 1)
+          XCTAssertLessThan(window.frame.height, 760)
+          let headline = try XCTUnwrap(labels.first { $0.stringValue.hasPrefix("Use ") })
+          XCTAssertTrue(headline.stringValue.contains("…"))
+          assertFits(headline)
+          let complete = try XCTUnwrap(labels.first { $0.stringValue == name })
+          assertFits(complete)
+          return labels.map(\.stringValue)
+        }
+        XCTAssertNotEqual(texts[0], texts[1])
+      }
+    }
+  }
+
+  func testUnbrokenNameWrapsInsteadOfBeingClipped() async throws {
+    try await MainActor.run {
+      let name = String(repeating: "W", count: 60)
+      let (window, labels) = try panel(named: name)
+      let headline = try XCTUnwrap(labels.first { $0.stringValue == "Use \(name)?" })
+      XCTAssertEqual(headline.lineBreakMode, .byCharWrapping)
+      assertFits(headline)
+      XCTAssertEqual(window.frame.width, 600, accuracy: 1)
+    }
+  }
+
+  func testInvisibleCharactersInNamesAreEscaped() async throws {
+    try await MainActor.run {
+      let name = "deploy\u{200B}\u{202E}token"
+      let (_, labels) = try panel(named: name)
+      XCTAssertTrue(
+        labels.contains { $0.stringValue == "Use deploy\\u{200B}\\u{202E}token?" })
+      let long = name + String(repeating: "\u{200B}", count: 70)
+      let (window, longLabels) = try panel(named: long)
+      XCTAssertTrue(longLabels.contains { $0.stringValue == sanitizedDisplay(long) })
+      XCTAssertFalse(longLabels.contains { $0.stringValue.contains("\u{200B}") })
+      XCTAssertLessThan(window.frame.height, 760)
+    }
+  }
+
+  func testExpandingACommandProviderIsNotPresentedAsAddingOne() throws {
+    func descriptor(_ kind: String, _ mode: String) throws
+      -> ApprovalController.ProvisioningApprovalDescriptor
+    {
+      try XCTUnwrap(
+        ApprovalController.provisioningDescriptor(for: request(["once"], kind: kind, mode: mode)))
+    }
+    let expand = try descriptor("provider-add", "provider-scope-add")
+    XCTAssertEqual(expand.title, "Expand Credential Scope?")
+    XCTAssertEqual(expand.approveTitle, "Add Scope")
+    XCTAssertTrue(expand.executesCode)
+    let add = try descriptor("provider-add", "provider-add")
+    XCTAssertEqual(add.title, "Add Command Provider?")
+    XCTAssertEqual(add.approveTitle, "Add Provider")
+    let plain = try descriptor("scope-add", "scope-add")
+    XCTAssertEqual(plain.title, expand.title)
+    XCTAssertFalse(plain.executesCode)
+  }
+
+  @MainActor
+  private func panel(named name: String) throws -> (NSWindow, [NSTextField]) {
+    _ = NSApplication.shared
+    let approval = ApprovalPanel(
+      request: request(["once"], credentialName: name), title: "Run a Command",
+      approveTitle: "Approve…", summary: "Command: true", executesCode: false)
+    let content = try XCTUnwrap(approval.panel.contentView)
+    content.layoutSubtreeIfNeeded()
+    func labels(_ view: NSView) -> [NSTextField] {
+      (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(labels)
+    }
+    // The label views stay alive with the window that is returned.
+    return (approval.panel, labels(content))
+  }
+
+  /// The label is large enough for all of its text at its laid-out width.
+  @MainActor
+  private func assertFits(_ label: NSTextField, line: UInt = #line) {
+    let needed = label.cell?.cellSize(
+      forBounds: NSRect(x: 0, y: 0, width: label.bounds.width, height: .greatestFiniteMagnitude))
+    XCTAssertLessThanOrEqual(needed?.height ?? .infinity, label.bounds.height + 1, line: line)
+    // The panel is 600 points wide with 24-point insets; labels add a small text inset.
+    XCTAssertLessThanOrEqual(label.bounds.width, 556, line: line)
+  }
+
+  func testWarningsAreCountedAndRepeatedOnlyWhenShortened() throws {
+    XCTAssertNil(ApprovalPanel.Warnings(summary: "Command: git push 'WARNING: x'\nBranch: main"))
+
+    let few = try XCTUnwrap(
+      ApprovalPanel.Warnings(summary: "Command: x\nWARNING: one\nWARNING: two\nBranch: main"))
+    XCTAssertEqual(few.shown, ["one", "two"])
+    XCTAssertEqual(few.title, "2 warnings")
+    XCTAssertEqual(few.remainingSummary, "Command: x\nBranch: main")
+
+    let summary =
+      "Command: x\n" + (1...23).map { "WARNING: \($0)\n" }.joined() + "WARNING: … and 7 more"
+    let many = try XCTUnwrap(ApprovalPanel.Warnings(summary: summary))
+    XCTAssertEqual(many.shown, ["1", "2", "3", "4"])
+    XCTAssertEqual(many.total, 30)
+    XCTAssertFalse(many.isComplete)
+    XCTAssertEqual(many.remainingSummary, summary)
+
+    let forged = ApprovalPanel.Warnings(summary: "WARNING: a\nWARNING: … and \(Int.max) more")
+    XCTAssertEqual(forged?.total, 2)
+
+    let long = try XCTUnwrap(
+      ApprovalPanel.Warnings(summary: "WARNING: " + String(repeating: "a", count: 400)))
+    XCTAssertEqual(long.shown.first?.count, ApprovalPanel.Warnings.maxShownLength)
+    XCTAssertFalse(long.isComplete)
+  }
+
+  @MainActor
+  func testWarningsStayOutsideTheScrollAreaOfALongRequest() throws {
+    var request = request(["once"])
+    request.summary =
+      "Command: git push " + String(repeating: "long-branch-name ", count: 60)
+      + "\nWARNING: Repository hooks: pre-push\nBranch: main"
+    let approval = ApprovalPanel(
+      request: request, title: "Run a Command", approveTitle: "Approve…",
+      summary: request.summary, executesCode: false)
+    let content = try XCTUnwrap(approval.panel.contentView)
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    XCTAssertTrue(views(content).contains { $0 is NSScrollView })
+    let warning = try XCTUnwrap(
+      views(content).first {
+        ($0 as? NSTextField)?.stringValue == "Repository hooks: pre-push"
+      })
+    XCTAssertNil(warning.enclosingScrollView)
+    content.layoutSubtreeIfNeeded()
+    XCTAssertTrue(content.bounds.contains(warning.convert(warning.bounds, to: content)))
+  }
+
+  @MainActor
+  func testLongNameAndSeveralWarningsFitTogether() throws {
+    _ = NSApplication.shared
+    let name = String(repeating: "production-deployment-token-", count: 8) + "east"
+    let warnings = (1...4).map { "Warning \($0) " + String(repeating: "wide text ", count: 20) }
+    var request = request(["once", "window", "session"], credentialName: name)
+    request.clientLabel = "Fixture agent"
+    request.deadline = Date()
+    request.summary =
+      "Command: git push " + String(repeating: "long-branch-name ", count: 60) + "\n"
+      + warnings.map { "WARNING: \($0)\n" }.joined() + "WARNING: … and 3 more"
+    let approval = ApprovalPanel(
+      request: request, title: "Run a Command", approveTitle: "Approve…",
+      summary: request.summary, executesCode: false)
+    let content = try XCTUnwrap(approval.panel.contentView)
+    content.layoutSubtreeIfNeeded()
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    let labels = views(content).compactMap { $0 as? NSTextField }
+
+    let headline = try XCTUnwrap(labels.first { $0.stringValue.hasPrefix("Use ") })
+    XCTAssertTrue(headline.stringValue.contains("…"))
+    let count = try XCTUnwrap(
+      labels.first { $0.stringValue == "7 warnings, more under Operation" })
+    let shown = labels.filter { $0.stringValue.hasPrefix("Warning ") }
+    XCTAssertEqual(shown.count, 4)
+    for label in [headline, count] + shown {
+      XCTAssertNil(label.enclosingScrollView)
+      assertFits(label)
+      XCTAssertTrue(content.bounds.contains(label.convert(label.bounds, to: content)))
+    }
+
+    // The complete name is the first detail, visible before any scrolling.
+    let complete = try XCTUnwrap(labels.first { $0.stringValue == name })
+    assertFits(complete)
+    let scroll = try XCTUnwrap(complete.enclosingScrollView)
+    let position = complete.convert(complete.bounds, to: scroll.documentView)
+    XCTAssertGreaterThanOrEqual(position.minY, scroll.documentVisibleRect.minY)
+    XCTAssertLessThanOrEqual(position.maxY, scroll.documentVisibleRect.maxY)
+    XCTAssertEqual(approval.panel.frame.width, 600, accuracy: 1)
+    // The same limit as for a long name alone. It leaves room for the menu bar and Dock at 900 points.
+    XCTAssertLessThan(approval.panel.frame.height, 760)
+  }
+
   private func request(
-    _ allowedGrants: [String], kind: String = "release", windowSeconds: Int = 30
+    _ allowedGrants: [String], kind: String = "release", mode: String = "exec",
+    windowSeconds: Int = 30, credentialName: String = "Fixture"
   ) -> ApprovalRequest {
     ApprovalRequest(
-      id: "fixture", scope: "fleet.example.test", clientLabel: nil, mode: "exec",
-      sensitive: true, credentialName: "Fixture", allowedGrants: allowedGrants,
+      id: "fixture", scope: "fleet.example.test", clientLabel: nil, mode: mode,
+      sensitive: true, credentialName: credentialName, allowedGrants: allowedGrants,
       defaultWindowSecs: windowSeconds, kind: kind)
   }
 }

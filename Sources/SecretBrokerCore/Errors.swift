@@ -50,3 +50,24 @@ public struct SBError: Error, Codable, Sendable {
     self.requestID = requestID
   }
 }
+
+/// Known reasons the daemon cannot start. The daemon names one in its log and
+/// the app turns it into an explanation and a next step.
+public enum StartupFailure: String, CaseIterable, Sendable {
+  /// The file was read but could not be decrypted.
+  case vault
+  case externalSecrets = "external-secrets"
+  /// The file could not be read or its permissions are unsafe. It may be intact.
+  case vaultUnreadable = "vault-unreadable"
+  case externalSecretsUnreadable = "external-secrets-unreadable"
+  /// Encrypted files exist but their key does not.
+  case keyMissing = "key-missing"
+  case policies
+  case auditLog = "audit-log"
+  case keychain
+  case lockFile = "lock-file"
+  case anotherInstance = "another-instance"
+
+  /// `SBError.detail` key for a cause that only the throwing code can tell.
+  public static let detailKey = "startup"
+}

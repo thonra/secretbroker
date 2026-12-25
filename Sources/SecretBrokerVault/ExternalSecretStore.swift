@@ -59,8 +59,8 @@ public final class ExternalSecretStore {
       self.loaders = []
       return
     }
+    let sealed = try Vault.readEncrypted(path, failure: .externalSecretsUnreadable)
     do {
-      let sealed = try Data(contentsOf: URL(fileURLWithPath: path))
       let box = try AES.GCM.SealedBox(combined: sealed)
       let plain = try AES.GCM.open(box, using: key)
       let envelope = try WireJSON.decoder.decode(VersionEnvelope.self, from: plain)
@@ -360,7 +360,12 @@ public final class ExternalSecretStore {
   private static func verifyOwnerOnly(_ path: String) throws {
     let attributes = try FileManager.default.attributesOfItem(atPath: path)
     guard (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600 else {
-      throw SBError(.vaultLocked, "external secret registry is not owner-only")
+      throw SBError(
+        .vaultLocked, "external secret registry is not owner-only",
+        detail: [
+          "path": path,
+          StartupFailure.detailKey: StartupFailure.externalSecretsUnreadable.rawValue,
+        ])
     }
   }
 }

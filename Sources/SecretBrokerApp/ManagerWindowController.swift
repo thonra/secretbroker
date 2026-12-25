@@ -8,6 +8,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   private static let sidebarWidth: CGFloat = 226
 
   private let client: ApproverClient
+  private let daemon: DaemonController
   private var window: NSWindow!
   private var table: NSTableView!
   private var statusLabel: NSTextField!
@@ -21,8 +22,9 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   private lazy var loaderWindow = ExternalLoaderManagerWindowController(
     client: client, onChange: { [weak self] in self?.reload() })
 
-  init(client: ApproverClient) {
+  init(client: ApproverClient, daemon: DaemonController) {
     self.client = client
+    self.daemon = daemon
     super.init()
     buildWindow()
   }
@@ -31,6 +33,10 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     reload()
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
+  }
+
+  func serviceChanged() {
+    if window.isVisible { reload() }
   }
 
   func showFeedback(_ title: String, detail: String) {
@@ -177,7 +183,8 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   private func reload() {
     statusLabel.toolTip = nil
     let previousID = selected?.id
-    let response = client.oneShot(RPCRequest(op: "list"))
+    // Without its own daemon the app would only reach one that belongs to another.
+    let response = daemon.state == .running ? client.oneShot(RPCRequest(op: "list")) : nil
     listLoaded = response?.ok == true && response?.credentials != nil
     rows = listLoaded ? (response?.credentials ?? []) : []
     table.reloadData()
@@ -193,8 +200,10 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         client.isConnected ? "Daemon connected" : "Approval connection unavailable"
       statusLabel.textColor = .secondaryLabelColor
     } else {
-      statusLabel.stringValue = "Could not load credentials from the daemon"
-      statusLabel.textColor = .systemRed
+      let isStarting = daemon.state == .starting
+      statusLabel.stringValue =
+        isStarting ? "Starting SecretBroker…" : "SecretBroker is not available"
+      statusLabel.textColor = isStarting ? .secondaryLabelColor : .systemRed
     }
     updateWorkspace()
   }
@@ -217,7 +226,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   }
 
   private func updateWorkspace() {
-    let isEmpty = listLoaded && rows.isEmpty
+    let isEmpty = rows.isEmpty
     sidebar.isHidden = isEmpty
     sidebarWidthConstraint.constant = isEmpty ? 0 : Self.sidebarWidth
     let view: NSView
@@ -226,12 +235,13 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         canReveal(credential)
         ? [detailAction("Reveal", #selector(reveal)), detailAction("Copy", #selector(copyVal))]
         : []
-      let sourceActions =
-        credential.externalSecret == true
-        ? [
-          detailAction("Refresh Secret…", #selector(refreshSecret)),
-          detailAction("Edit…", #selector(edit)),
-        ] : []
+      var sourceActions: [NSButton] = []
+      if credential.externalSecret == true {
+        sourceActions.append(detailAction("Refresh Secret…", #selector(refreshSecret)))
+      }
+      if credential.externalSecret == true || isStoredSecret(credential) {
+        sourceActions.append(detailAction("Edit…", #selector(edit)))
+      }
       let delete = detailAction("Delete Credential…", #selector(remove))
       delete.hasDestructiveAction = true
       delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
@@ -242,11 +252,17 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       view = CredentialDetailView(
         credential: credential, valueActions: valueActions, sourceActions: sourceActions,
         delete: delete)
+    } else if case .stopped(let problem) = daemon.state {
+      view = DaemonProblemView(problem: problem) { [weak self] in self?.daemon.retry() }
+    } else if daemon.state == .starting {
+      view = emptyWorkspace(
+        symbol: "hourglass", title: "Starting SecretBroker…",
+        message: "This can take a few seconds after you quit and reopen the app.")
     } else if !listLoaded {
       view = emptyWorkspace(
         symbol: "exclamationmark.circle", title: "Credentials couldn’t be loaded",
-        message: "Reload the list to try connecting to the daemon again.",
-        action: detailAction("Reload", #selector(reloadList)))
+        message: "The SecretBroker service did not answer. Try Again restarts it.",
+        action: detailAction("Try Again", #selector(retryService)))
     } else if isEmpty {
       let add = addButton()
       add.bezelColor = .controlAccentColor
@@ -321,6 +337,12 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
 
   @objc private func reloadList() { reload() }
 
+  @objc private func retryService() {
+    reload()
+    // Restarting revokes grants, so do it only if the service still fails to answer.
+    if !listLoaded { daemon.retry() }
+  }
+
   @objc private func showBrowserImportHelp() {
     let alert = NSAlert()
     alert.messageText = "Import a Browser Session"
@@ -390,7 +412,16 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     }
   }
 
+  private func isStoredSecret(_ credential: CredentialMeta) -> Bool {
+    credential.type == .token && credential.externalSecret != true
+      && credential.commandProvider != true
+  }
+
   @objc private func edit() {
+    if let credential = selected, isStoredSecret(credential) {
+      Task { await editSecretValue(credential) }
+      return
+    }
     guard let credential = selected, credential.externalSecret == true else {
       NSSound.beep()
       return
@@ -680,20 +711,56 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
 
   @MainActor
   private func addSecretValue() async {
-    guard let form = await AddForm.run(on: window) else { return }
-    guard !form.name.isEmpty, !form.value.isEmpty else {
-      notify("Name and value are required.")
-      return
+    var warnings: [String] = []
+    let saved = await AddForm.run(on: window) { draft in
+      var request = RPCRequest(op: "add")
+      request.name = draft.name
+      request.value = draft.value
+      if !draft.scopes.isEmpty { request.scopes = draft.scopes }
+      if !draft.envNames.isEmpty { request.envNames = draft.envNames }
+      request.header = draft.header.isEmpty ? nil : draft.header
+      let response = await self.send(request)
+      warnings = response?.warnings ?? []
+      return Self.saveProblem(response)
     }
-    var req = RPCRequest(op: "add")
-    req.name = form.name
-    req.value = form.value
-    if !form.scopes.isEmpty { req.scopes = form.scopes }
-    if !form.envNames.isEmpty { req.envNames = form.envNames }
-    req.header = form.header.isEmpty ? nil : form.header
-    let resp = client.oneShot(req)
     reload()
-    if resp?.ok != true { notify("Add failed: \(resp?.error?.message ?? "daemon unavailable")") }
+    if let saved, !warnings.isEmpty { showSaved(saved.name, warnings: warnings) }
+  }
+
+  @MainActor
+  private func editSecretValue(_ credential: CredentialMeta) async {
+    var warnings: [String] = []
+    let saved = await AddForm.run(on: window, editing: credential) { draft in
+      var request = RPCRequest(op: "update_credential")
+      request.credentialSetID = credential.id
+      request.name = draft.name
+      request.value = draft.value.isEmpty ? nil : draft.value
+      request.envNames = draft.envNames
+      request.header = draft.header
+      let response = await self.send(request)
+      warnings = response?.warnings ?? []
+      return Self.saveProblem(response)
+    }
+    reload()
+    if let saved { showSaved(saved.name, warnings: warnings) }
+  }
+
+  /// Repeats warnings such as a failed audit write, because reloading replaces a notice
+  /// that arrived in the status line while the form was open.
+  private func showSaved(_ name: String, warnings: [String]) {
+    let message = (["Saved “\(sanitizedDisplay(name))”"] + warnings).joined(separator: ". ")
+    statusLabel.stringValue = message
+    statusLabel.toolTip = warnings.isEmpty ? nil : message
+  }
+
+  private func send(_ request: RPCRequest) async -> RPCResponse? {
+    await Task.detached { [client] in client.oneShot(request) }.value
+  }
+
+  private static func saveProblem(_ response: RPCResponse?) -> String? {
+    guard response?.ok != true else { return nil }
+    let reason = response?.error?.message ?? "the daemon is unavailable. Try again in a moment."
+    return "Not saved: \(reason)"
   }
 
   @MainActor

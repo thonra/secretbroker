@@ -270,7 +270,7 @@ public struct RPCRequest: Codable, Sendable {
   public var snapshot: Bool?  // import: freeze cookies instead of live re-read
   public var name: String?
   public var type: String?  // legacy add field; non-cookie values normalize to token
-  public var value: String?  // add (dev path)
+  public var value: String?  // add / update_credential
   public var scopes: [String]?  // add / scope_add / scope_rm: multiple scopes
   public var envNames: [String]?  // add default / exec override: env var name(s) for the token
   public var header: String?  // add: proxy header name (e.g. X-API-Key)

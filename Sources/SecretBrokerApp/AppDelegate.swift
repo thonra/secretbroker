@@ -6,6 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let daemon = DaemonController()
   private let client = ApproverClient()
   private let feedbackPopover = NSPopover()
+  private var clientStarted = false
+  private var problemShown = false
   private var panicInProgress = false
   private var lastPanicResult: (status: String, detail: String)?
   private var lastApprovalNotice: String?
@@ -25,16 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private lazy var providerSessions = ProviderSessionController(client: client)
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    var daemonStarted = false
-    do {
-      try daemon.start()
-      daemonStarted = true
-    } catch {
-      let reason = (error as? SBError)?.message ?? error.localizedDescription
-      let message = "Could not start SecretBroker. \(reason)"
-      NSLog("%@", message)
-      DispatchQueue.main.async { UI.info(message) }
-    }
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     updateStatusIcon()
 
@@ -53,7 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     client.onConnectionChange = { [weak self] connected in
       if !connected { self?.approvals.disconnect() }
       // The daemon sends its current notices after every connection.
-      if connected { self?.auditNotices = [] }
+      if connected {
+        self?.auditNotices = []
+        self?.daemon.confirmConnection()
+        self?.manager?.serviceChanged()
+      }
     }
     client.onAuditNotices = { [weak self] notices in
       guard let self else { return }
@@ -70,10 +66,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     client.onProviderLaunch = { [weak self] request in
       self?.providerSessions.launch(request)
     }
-    if daemonStarted {
-      client.start()
+    daemon.onChange = { [weak self] in self?.daemonChanged() }
+    daemon.start()
+  }
+
+  private func daemonChanged() {
+    var showsProblem = false
+    switch daemon.state {
+    case .starting: break
+    case .running:
+      problemShown = false
+      startClient()
       agentConnection.introduceIfNeeded()
+    case .stopped(let problem):
+      NSLog("%@", "Could not start SecretBroker. \(problem.title). \(problem.reason)")
+      // The service may still answer, for example after a keychain prompt.
+      if problem.kind == .notResponding { startClient() }
+      showsProblem = !problemShown
+      problemShown = true
     }
+    if showsProblem { openManager() } else { manager?.serviceChanged() }
+  }
+
+  private func startClient() {
+    guard !clientStarted else { return }
+    clientStarted = true
+    client.start()
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -83,14 +101,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
     let connected = client.isConnected
-    let header = menu.addItem(
-      withTitle: connected ? "Daemon connected" : "Daemon unavailable",
-      action: nil, keyEquivalent: "")
+    let status: String
+    switch daemon.state {
+    case .stopped(let problem): status = problem.title
+    case .running where connected: status = "Daemon connected"
+    case .starting, .running: status = "Starting SecretBroker…"
+    }
+    let header = menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
     header.isEnabled = false
     let dot = NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
       .applying(.init(paletteColors: [connected ? .systemGreen : .systemRed]))
     header.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
       .withSymbolConfiguration(dot)
+    if case .stopped = daemon.state {
+      add(menu, "Show Problem…", #selector(openManager), symbol: "exclamationmark.triangle")
+      add(menu, "Try Again", #selector(retryDaemon), symbol: "arrow.clockwise")
+    }
     if !auditNotices.isEmpty {
       add(
         menu, "\(Self.auditTitle)…", #selector(showAuditNotices),
@@ -152,9 +178,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func openManager() {
-    let manager = manager ?? ManagerWindowController(client: client)
+    let manager = manager ?? ManagerWindowController(client: client, daemon: daemon)
     self.manager = manager
     manager.show()
+  }
+
+  @objc private func retryDaemon() {
+    // Asked for by the user, so report the outcome again even if it is the same.
+    problemShown = false
+    daemon.retry()
   }
 
   @objc private func openAgentConnection() { agentConnection.show() }

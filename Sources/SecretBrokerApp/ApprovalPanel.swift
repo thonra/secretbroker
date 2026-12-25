@@ -43,7 +43,15 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     }
   }
 
-  private let panel: NSPanel
+  /// Keeps both ends of a long name, where similar names usually differ. The
+  /// panel then lists the complete name with the request details.
+  static func shortened(_ name: String) -> String {
+    let scalars = name.unicodeScalars
+    guard scalars.count > 60 else { return name }
+    return String(scalars.prefix(32)) + "…" + String(scalars.suffix(24))
+  }
+
+  let panel: NSPanel
   private let denyButton = NSButton(title: "Deny", target: nil, action: nil)
   private let grants: [Grant]
   private var durationPicker: NSPopUpButton?
@@ -68,11 +76,15 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     let scope = sanitizedDisplay(request.scope)
     let isRelease = request.kind == "release"
     let isProxy = isRelease && request.mode == "proxy"
+    let name = sanitizedDisplay(request.credentialName)
     let header: NSStackView
     if isRelease, !request.credentialName.isEmpty {
       let kind = UI.label(title, size: 12, weight: .medium, color: .secondaryLabelColor)
-      let headline = UI.label(
-        "Use \(sanitizedDisplay(request.credentialName))?", size: 26, weight: .semibold)
+      let headline = UI.label("Use \(Self.shortened(name))?", size: 26, weight: .semibold)
+      // Word wrapping would clip a long unbroken part at the panel's edge.
+      if name.split(whereSeparator: \.isWhitespace).contains(where: { $0.count > 20 }) {
+        headline.lineBreakMode = .byCharWrapping
+      }
       headline.preferredMaxLayoutWidth = width
       header = UI.verticalStack([kind, headline], spacing: 5)
     } else {
@@ -103,6 +115,9 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       width: width, weight: .semibold)
     let grant = isProxy ? proxyGrant(request, destination: destination, width: width) : destination
     var fields: [NSView] = [caller, grant]
+    if isRelease, Self.shortened(name) != name {
+      fields.insert(field("Credential", value: name, width: width), at: 0)
+    }
     if let label = request.clientLabel, !label.isEmpty {
       fields.append(
         field(
@@ -115,7 +130,10 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     let details = UI.verticalStack(fields, spacing: 10)
     details.setCustomSpacing(13, after: caller)
 
-    if let summary, !summary.isEmpty {
+    // Warnings stay outside the scroll area, so a long command cannot hide them.
+    let warnings = Warnings(summary: summary ?? "")
+    let pinned = warnings.map { warningList($0, width: width) }
+    if let summary = warnings?.remainingSummary ?? summary, !summary.isEmpty {
       // Preserve the daemon's summary, including argument and recipe line breaks.
       if isProxy, !summary.contains("\n") {
         let operation = UI.label(summary, color: .secondaryLabelColor)
@@ -131,9 +149,11 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
         field("Material lifetime", value: Grant.window.title(windowSeconds: seconds), width: width))
     }
     details.frame.size = details.fittingSize
-    let detailsHeight = min(details.fittingSize.height, 310)
+    let detailsLimit = max(340 - (pinned?.fittingSize.height ?? 0), 180)
+    let detailsHeight = min(details.fittingSize.height, detailsLimit)
 
     var body = [header as NSView]
+    if let pinned { body.append(pinned) }
     if detailsHeight < details.fittingSize.height {
       let scroll = KeyboardScrollView()
       scroll.drawsBackground = false
@@ -264,6 +284,61 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     row.alignment = .firstBaseline
     row.spacing = 12
     return row
+  }
+
+  /// The warning lines of a summary, reduced to what fits above the details.
+  struct Warnings {
+    static let maxShown = 4
+    static let maxShownLength = 160
+
+    let shown: [String]
+    let total: Int
+    /// The summary for the details area. It repeats the warnings only when
+    /// `shown` leaves something out.
+    let remainingSummary: String
+    let isComplete: Bool
+
+    init?(summary: String) {
+      let lines = summary.components(separatedBy: "\n")
+      let warnings = lines.filter { $0.hasPrefix(approvalWarningPrefix) }
+        .map { String($0.dropFirst(approvalWarningPrefix.count)) }
+      guard let last = warnings.last else { return nil }
+      // A client that shortens its list ends it with "… and 3 more".
+      let words = last.split(separator: " ")
+      let omitted =
+        words.count == 4 && words[0] == "…" && words[3] == "more" && words[2].count < 7
+        ? Int(words[2]) : nil
+      total = omitted.map { warnings.count - 1 + max($0, 0) } ?? warnings.count
+      shown = warnings.prefix(Self.maxShown).map {
+        $0.count > Self.maxShownLength ? $0.prefix(Self.maxShownLength - 1) + "…" : $0
+      }
+      isComplete = shown == warnings
+      remainingSummary =
+        isComplete
+        ? lines.filter { !$0.hasPrefix(approvalWarningPrefix) }.joined(separator: "\n") : summary
+    }
+
+    var title: String {
+      let count = total == 1 ? "1 warning" : "\(total) warnings"
+      return isComplete ? count : "\(count), more under Operation"
+    }
+  }
+
+  private func warningList(_ warnings: Warnings, width: CGFloat) -> NSView {
+    let title = NSStackView(views: [
+      UI.symbol("exclamationmark.triangle.fill", size: 14, color: .systemOrange),
+      UI.label(warnings.title, weight: .semibold),
+    ])
+    title.orientation = .horizontal
+    title.spacing = 8
+    let rows = warnings.shown.map { warning in
+      let row = UI.label(warning, size: 12, weight: .medium)
+      row.isSelectable = true
+      row.preferredMaxLayoutWidth = width - 24
+      row.widthAnchor.constraint(equalToConstant: width - 24).isActive = true
+      return row
+    }
+    return surface(UI.verticalStack([title] + rows, spacing: 6), width: width)
   }
 
   static func emphasizingWarnings(in summary: String) -> NSAttributedString {

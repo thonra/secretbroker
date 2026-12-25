@@ -62,6 +62,7 @@ Run the integration tests relevant to the change:
 ./test-mcp.sh
 ./test-proxy.sh
 ./test-git.sh
+./test-git-programs.sh
 ./test-command-target.sh
 ./test-hardening.sh
 ./test-audit.sh
@@ -71,6 +72,7 @@ Run the integration tests relevant to the change:
 ./test-command-provider.sh
 ./test-external-secret.sh
 ./test-app-lifecycle.sh
+python3 scripts/test-edit-credential.py
 ```
 
 Lint Swift before finishing:

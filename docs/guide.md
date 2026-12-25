@@ -248,7 +248,8 @@ panel, **Once** authorizes the current request. A `session` policy also offers
 **This Session** until the daemon exits, and a `window` policy offers its
 configured duration starting when you approve. Set the policy under
 [Configure policies](#configure-policies). Credentials added through the
-supported flows are sensitive, so `auto` falls back to `each-time`.
+supported flows are sensitive, so `auto` falls back to `each-time`. Changing
+`auto` to `session` or `window` therefore needs approval.
 Command Providers and on-demand External Secret loads require one-time approval.
 
 Reuse applies to matching requests from the same signed client build for the
@@ -658,12 +659,32 @@ Remotes must use HTTPS on the default port.
 The command accepts `clone`, `fetch`, `pull`, `push`, `ls-remote`,
 `remote update|show|prune|set-head`, `submodule update`, and
 `lfs fetch|pull|push`. Run local commands such as `git status` without
-SecretBroker. Options that load settings or run other programs, such as `-c` and
-`--exec-path`, are refused.
+SecretBroker. Common options are accepted when written in full. Others are
+refused, including `-c`, `--exec-path`, `--edit`, commit signing, and interactive
+rebase. If `pull.rebase` selects an interactive rebase, add `--rebase` or
+`--no-rebase`. Editors do not open, so merges use the default message.
 
-Repository hooks and configured filters still run, and they can read the token.
-The panel lists them on lines that start with **WARNING**. Check those lines
-before approving, and choose **Deny** if you do not recognize an entry.
+Git and every program it starts can read the token. That includes repository
+hooks, configured filters, and Git LFS. The panel shows warnings above the
+request details for the hooks and settings it recognizes, and for submodules,
+whose own hooks and settings it does not check. It cannot detect every program
+that Git might start, so approve Git commands only in repositories you trust.
+Choose **Deny** if you do not recognize an entry.
+
+Git and its hooks receive a fixed set of environment variables: the program path,
+home and temporary directories, terminal, language, time zone, proxy,
+certificate, and commit identity settings. Other variables are not passed on, so
+a hook that needs one, such as `SSH_AUTH_SOCK` or `JAVA_HOME`, must set it itself. The
+[interface contract](interface-contract.md#git) lists the names.
+
+Before a clone, the panel cannot show settings that apply only to the new
+directory, such as those from `includeIf "gitdir:..."`. If a global hooks or
+template directory is set, the panel warns about the setting but does not check
+the hooks inside it.
+
+For Git LFS, including pushes that upload through the `pre-push` hook, the panel
+also shows the path of the `git-lfs` program. LFS transfers
+must use HTTPS; LFS over SSH is not available.
 
 ### Select an account
 
@@ -676,7 +697,19 @@ secretbroker exec --scope api.github.com --account github -- gh api user
 
 ## Manage credentials
 
-Use the menu-bar app to add, reveal, copy, delete, and refresh credentials. Revealing or copying requires Touch ID or the account password. SecretBroker clears a copied value after 30 seconds if the clipboard still contains it.
+Use the menu-bar app to add, edit, reveal, copy, delete, and refresh credentials. Revealing or copying requires Touch ID or the account password. SecretBroker clears a copied value after 30 seconds if the clipboard still contains it.
+
+To rotate a stored Secret, select it, choose **Edit…**, and enter the new value.
+Leave **New value** blank to keep the current one. When you add or edit a Secret
+in the app, line breaks at the end of the value are removed, and a value with a
+line break elsewhere is not saved. The same form changes the
+name, environment variables, and proxy header. The app never shows the current
+value there. Scopes stay as they are; change them with `secretbroker scope`.
+
+After you change the value, environment variables, or proxy header, SecretBroker
+asks for approval again and ends the credential's active grants, including proxy
+access and state files. A command that already received the old value keeps it,
+so revoke the old value at the service that issued it.
 
 CLI management commands:
 
@@ -700,8 +733,8 @@ a policy from the CLI asks for approval in the menu-bar app. The command fails
 if the app is not running. Changes you make in the app's own windows do not ask
 twice. Removing a scope, tightening a policy, and revoking grants never ask.
 
-Each credential needs its own name. SecretBroker rejects a new credential whose
-name matches an existing one, even if only the case differs.
+Each credential needs its own name. SecretBroker rejects a new or renamed
+credential whose name matches an existing one, even if only the case differs.
 
 ## Configure policies
 
@@ -716,6 +749,10 @@ secretbroker policy set api.github.com \
 secretbroker policy list
 secretbroker policy rm api.github.com --client com.secretbroker.mcp
 ```
+
+The app describes the modes by how often they ask: **Every time** (`each-time`),
+**Once per session** (`session`), **Once per period** (`window`), and **Without
+asking** (`auto`).
 
 Policy client keys are daemon-verified code identifiers
 (`com.secretbroker.cli`, `com.secretbroker.mcp`, or `com.secretbroker.app`), not
@@ -807,14 +844,46 @@ installations.
 | Symptom | Action |
 |---|---|
 | `DAEMON_UNAVAILABLE` | Open SecretBroker; the installed daemon exists only while the app is running |
-| App shows “Daemon unavailable” | Reopen the app and inspect `daemon.log`; reinstall if the owned daemon binary is missing or rejected |
+| App says that something can’t be opened, read, or verified | Follow [When the service does not start](#when-the-service-does-not-start) |
 | Approval app is rejected | Sign all components with one Developer ID identity and set `SECRETBROKER_APPROVER_ID` to its Team ID |
 | `CREDENTIAL_EXPIRED` for live cookies | Sign in again in the selected browser profile |
 | Multiple credentials match | Add `--account <credential-name>` |
 | Provider opens Terminal | Complete the displayed CLI flow; the original CLI/MCP call continues automatically |
 | Credential command output is rejected | Write one non-empty UTF-8 line to stdout and send status text to stderr |
-| Vault cannot be decrypted | Restore the matching Keychain or development key; do not overwrite the vault |
+| Vault cannot be decrypted | Copy the vault file to another folder first, then restore the matching Keychain or development key, or a backup of the vault |
 | Swift manifest or module-map errors | Install matching Xcode/Command Line Tools or use `./build.sh` temporarily |
+
+### When the service does not start
+
+Credential Manager opens and explains the problem. The menu shows the same
+title with **Show Problem…** and **Try Again**. **Try Again** always starts the
+service once more, even after the automatic restarts have ended.
+
+| Problem | What to do |
+|---|---|
+| The credential vault can’t be read, or the External Secret settings can’t be read | The file may be intact, so do not replace it. In Finder, choose **File > Get Info** and allow only your account to read and write |
+| The key for your credentials is missing | Keep the credential files. Copy the current login keychain to another folder, then restore the one that holds the `com.secretbroker.vault` item |
+| The credential vault can’t be opened | First copy `vault.enc` and the login keychain to another folder, because the vault may be intact. If the keychain was reset or replaced, restore the old one. Otherwise restore `vault.enc` from a backup |
+| The External Secret settings can’t be opened | Return to the newer SecretBroker version that saved them. Otherwise copy `external-secrets.enc` to another folder, then restore it from a backup |
+| The approval policies can’t be read | Move `policies.json` to another folder. Put a backup in its place, or leave it out to be asked for every approval |
+| The damaged audit log can’t be set aside | Make `audit.log` and its folder writable |
+| The vault key can’t be read | Unlock the login keychain |
+| A file or folder named daemon.lock is in the way | Move `daemon.lock` out of the support folder |
+| Another SecretBroker is already running | Quit the other copy, or find `secretbrokerd` in Activity Monitor |
+| Part of SecretBroker is missing, or its signature can’t be verified | Replace the app with a new copy from GitHub Releases |
+
+A backup lacks every credential saved after it was made. Keep the copy of the
+current file until you have checked the result.
+
+SecretBroker never deletes or recreates a vault it cannot open. It creates a key
+only when neither `vault.enc` nor `external-secrets.enc` exists. If you have no
+backup, you can move `vault.enc` and `external-secrets.enc` to another folder and
+start with an empty vault. Keep the moved files; you must add your credentials
+again.
+
+**Open Log** shows `daemon.log`. **Copy Diagnostics** copies the app and macOS
+versions, the problem, and the log's location. It leaves out log contents,
+credential names, and your account name in home folder paths.
 
 ## Uninstall
 

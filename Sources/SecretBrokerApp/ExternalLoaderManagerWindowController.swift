@@ -81,6 +81,7 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
     content.addSubview(buttons)
     status = NSTextField(labelWithString: "")
     status.alignment = .right
+    status.lineBreakMode = .byTruncatingTail
     status.textColor = .secondaryLabelColor
     status.frame = NSRect(x: 350, y: 15, width: 255, height: 18)
     status.autoresizingMask = [.minXMargin]
@@ -98,8 +99,17 @@ final class ExternalLoaderManagerWindowController: NSObject, NSTableViewDataSour
     let response = client.oneShot(RPCRequest(op: "list_external_loaders"))
     rows = response?.externalLoaders ?? []
     table.reloadData()
-    status.stringValue = response?.ok == true ? "\(rows.count) Loader(s)" : "Daemon unavailable"
+    status.stringValue = Self.statusText(for: response)
+    status.toolTip = status.stringValue
     updateButtons()
+  }
+
+  static func statusText(for response: RPCResponse?) -> String {
+    guard let response else { return "SecretBroker is not available" }
+    guard response.ok else {
+      return "Could not load Loaders: \(response.error?.message ?? "unknown error")"
+    }
+    return "\(response.externalLoaders?.count ?? 0) Loader(s)"
   }
 
   private func updateButtons() {
