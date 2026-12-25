@@ -23,10 +23,14 @@ This file records user-visible changes to SecretBroker.
   [several credentials for one command](docs/guide.md#several-credentials-for-one-command).
 - **Approve a task instead of each push.** An agent can ask once to push to one
   branch of one GitHub repository, up to 10 times within 30 minutes, 1 hour, or 2
-  hours. SecretBroker pushes itself, so the agent and Git never get the token. Tasks
-  cannot push to the default branch. Everything outside the task follows your usual
+  hours. The task can also open one pull request into a branch that the window names,
+  edit its title and description, and read the branch's GitHub Actions results and
+  logs. You can clear each of these operations.
+  SecretBroker contacts GitHub itself, so the agent and Git never get the token. Tasks
+  cannot push to the default branch, merge, comment, or run CI again. Everything outside the task follows your usual
   approval rules, and a changed policy ends the task.
-  **Active Grants** shows and ends the task, and **History** lists each push.
+  **Active Grants** shows and ends the task, and **History** lists each push and
+  each change of the pull request.
   What an agent pushes can become public and can start CI, which may give the
   agent's code the repository's secrets. Tasks work only through
   MCP; restart your agents after the update. See

@@ -59,7 +59,10 @@ SecretBroker does not defend against:
 - the content an agent pushes during an approved task. It can include any file the
   agent can read, can become public, and can start CI, which runs code the agent
   wrote and may give it the repository's secrets. SecretBroker does not inspect
-  the content, and ending the task does not undo a push;
+  the content, and ending the task does not undo a push. The same applies to the
+  title and description of the task's pull request;
+- text in CI logs and in titles on GitHub that misleads an agent. SecretBroker marks
+  it as untrusted but does not judge it;
 - upstream services that return sensitive data to the caller, including
   credentials echoed in the response;
 - continued access to credentials, files, or responses already copied before
@@ -102,7 +105,8 @@ set, the strictest policy among them applies, and the daemon delivers every
 value or none. The command can read all of them.
 
 A task lets one MCP server push to one branch of one GitHub repository several
-times after one approval:
+times after one approval. If the user allows it, the task can also open one pull
+request and read the branch's CI results:
 
 - The daemon sends each push itself. The token is never given to the agent, the
   MCP server, Git, or a process that Git starts. Git gets a random password that
@@ -137,6 +141,22 @@ times after one approval:
   that, and only during a task, Git reads the commit ID and the location of the
   objects in the user's repository. It cannot open connections or fetch missing
   objects there, which would start programs that the repository names.
+
+- The pull request and view operations send only a few fixed kinds of requests to
+  `api.github.com`, with values that are checked or escaped. There is no way to send
+  another request, a GraphQL query, or another field.
+- The task edits only the pull request that it opened itself. SecretBroker keeps the
+  number, and the agent cannot choose it. If the answer to the creation is lost, a
+  pull request is recognized only if it is new and has the same branches and text.
+- Only runs and logs of the approved branch in the approved repository are shown. For
+  a job number from the agent, the daemon first asks GitHub where the job belongs.
+  Branches of forks do not count, even with the same name.
+- A log is downloaded without the token, only over HTTPS and only from GitHub's log
+  storage, without following a further redirect. Size, also after decompression, and
+  time are limited. Stored secrets are masked before the log is shortened, and it is
+  returned with a note that it is untrusted.
+- Every change of the pull request needs an audit record first. The number of views is
+  recorded, but not each view. If the log cannot be written, both are refused.
 
 A same-user process that takes over the agent or its MCP connection can use the
 task within its limits. A task does not depend on GitHub's branch protection, but

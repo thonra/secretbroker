@@ -174,7 +174,7 @@ Client handshake:
 Server handshake:
 
 ```json
-{"op":"hello_ok","contract":"0.1","server":"secretbrokerd/0.1","vaultState":"unlocked","capabilities":["multiple-credentials-v1","task-approval-v1"]}
+{"op":"hello_ok","contract":"0.1","server":"secretbrokerd/0.1","vaultState":"unlocked","capabilities":["multiple-credentials-v1","task-approval-v1","task-pull-request-v1"]}
 ```
 
 The client then sends one `RPCRequest` JSON line and receives one `RPCResponse` JSON line.
@@ -376,7 +376,8 @@ Import requests use `kind: "import"` and allow only one-time approval.
 
 A [task](#task) uses two kinds of approval. Both have
 `allowedGrants: ["once"]`, need an App that advertised `task-approval-v1`, and have no
-headless fallback. Without such an App, the operation fails with
+headless fallback. A task with any operation besides `push` also needs an App that
+advertised `task-pull-request-v1`. Without such an App, the operation fails with
 `POLICY_FORBIDDEN`. Policies do not apply to them.
 
 `kind: "task-start"` adds:
@@ -387,7 +388,12 @@ headless fallback. Without such an App, the operation fails with
     "id": "tk_...",
     "repository": "github.com/acme/web",
     "branch": "fix-login",
-    "operations": [{"id": "push", "maxUses": 10}],
+    "base": "main",
+    "operations": [
+      {"id": "push", "maxUses": 10},
+      {"id": "pull-request", "maxUses": 20},
+      {"id": "view", "maxUses": 200}
+    ],
     "launcher": {"name": "Claude", "signer": "Anthropic PBC"},
     "directory": "/Users/me/code/web",
     "connectedAt": "2026-12-01T00:00:00Z",
@@ -399,7 +405,8 @@ headless fallback. Without such an App, the operation fails with
 ```
 
 `taskDurations` lists the selectable seconds, with the longest last.
-`taskReplaces` names the running task that this one ends. `launcher` is the
+`taskReplaces` names the running task that this one ends. `base` is the target
+branch and is present only with `pull-request`. `launcher` is the
 program that started the MCP server. `signer` is present only when its signature
 is valid. `purpose` is the caller's own text.
 
@@ -641,21 +648,30 @@ but neither operation starts a Loader.
 
 ## Task
 
-A task allows one MCP server to push to one branch of one GitHub repository. The
-operations accept only a verified client with the MCP role:
+A task allows one MCP server to push to one branch of one GitHub repository, to open
+one pull request from it, and to view its pull requests and CI. The operations accept only a verified client with the MCP role:
 
 | Operation | Parameters | Result |
 |---|---|---|
-| `task_start` | `task` with `repository`, `branch`, optional `minutes` (30, 60, or 120) and `purpose`; optional `account` | `task`, `taskExpiresAt`, `taskLimits` |
+| `task_start` | `task` with `repository`, `branch`, optional `minutes` (30, 60, or 120), `purpose`, `operations`, and `base`; optional `account` | `task`, `taskExpiresAt`, `taskLimits`, `taskDeclined` |
 | `task_status` | None | The current task. Fails when there is none |
 | `task_push` | `push` with `commit`, `directory`, optional `repository` and `branch` | The same and `pushTicket` |
 | `task_push_result` | `pushID` | The same, with the outcome in `task.push` |
+| `task_pull_request` | `pullRequest` with `title`, `description`, or both | The same as `task_status`, with the outcome in `task.pullRequest` and advice in `taskReport.notes` |
+| `task_checks` | Optional `jobID` | The same as `task_status` and `taskReport` |
 | `task_end` | None | The ended task |
 
 A task belongs to the process that the audit token identifies and exists only in
 daemon memory. Each process has at most one, and a new one replaces it. The
 credential must be a stored Secret whose scopes cover the repository on
 `github.com` and `api.github.com`.
+
+`operations` lists `push`, `pull-request`, and `view`, each at most once, and is
+`["push"]` when absent. `base` is required with `pull-request` and refused without it.
+`taskDeclined` lists the requested operations that the user did not allow. An
+operation that is not part of the task fails with `POLICY_FORBIDDEN`, without a prompt
+and without a request to GitHub. A client sends operations other than `push` only to a
+daemon that advertises `task-pull-request-v1`.
 
 The MCP server sends `task_status` before it reads a local repository, so that a
 caller without a task cannot make it run Git there.
@@ -667,7 +683,7 @@ combining marks that follow another mark or no letter.
 
 The daemon first uses the credential after the approval, to ask GitHub for the
 repository's name and default branch. It asks again before each push and refuses
-the default branch. After a refusal by the user, `task_start` fails for that process
+the default branch. It also checks that `base` exists. After a refusal by the user, `task_start` fails for that process
 for 10 minutes with `APPROVAL_DENIED`.
 
 `pushTicket` contains `id`, `url`, `password`, and `ref`. The URL has the form
@@ -695,10 +711,44 @@ A push reduces the count when it is admitted, just before GitHub is contacted.
 Pushes approved separately do not reduce it. Only one push of a task runs at a
 time.
 
+`task_pull_request` opens the pull request, or edits the one that the task opened. A
+`title` has one line of at most 256 characters, and a `description` at most 65,536.
+A missing value is not changed. Text that contains the credential is refused. If the
+branch has an open pull request into `base` that the task did not open, nothing is
+sent, and `taskReport.pulls` names it. `task.pullRequest` holds `change` (`open` or
+`edit`), `number`, `title` ready for display, `titleHash` and `descriptionHash`
+(`sha256:` and the hash of the UTF-8 text), `message`, `at`, and `result`:
+
+| Value | Meaning |
+|---|---|
+| `OK` | GitHub confirmed the change, or the result was found there afterwards |
+| `PR_REJECTED` | GitHub refused; `message` holds its reason |
+| `PR_UNKNOWN` | The change may have been made, but no clear answer arrived |
+| `PR_NOT_SENT` | It is certain that nothing was sent |
+
+Each request to change something reduces the count. After `PR_UNKNOWN` for a new pull
+request, the next call first looks for it on GitHub. One change runs at a time.
+
+`task_checks` returns `taskReport` with `commit`, `pulls`, `runs`, `notes`, and `ci`:
+
+| `ci` | Meaning |
+|---|---|
+| `passed` | Every GitHub Actions run of the commit succeeded or was skipped |
+| `failed` | At least one failed |
+| `not_passed` | All ended, but at least one neither succeeded nor failed, such as a cancelled run |
+| `in_progress` | At least one has not ended, and none failed |
+| `none` | There is no run for the commit |
+| `unknown` | Not all runs could be read |
+
+With `jobID`, it returns `log` with `job`, `name`, `text`, and `shortened` instead. The
+job must belong to the branch and be completed. The log is at most 32 MB after
+decompression, and the last 48,000 bytes that end shortly after the last error are
+returned. Each call reduces the count of views.
+
 `release` with the ID of the task ends it. `list_grants` lists a task with
 `kind: "task"` and the additional `task` object. After the time is over, a task
-whose push is still being sent stays listed with `finishing: true`. It permits
-nothing new, and everything that ends a task still interrupts the push. The `grants_changed` event
+whose change is still being sent stays listed with `finishing: true`. It permits
+nothing new, and everything that ends a task still interrupts the change. The `grants_changed` event
 has an optional `endedTask`, a sentence about the task that ended last.
 
 ## CLI
@@ -1258,6 +1308,8 @@ The import requires one-time user approval. On success the result includes
 {
   "repository": "acme/web",
   "branch": "fix-login",
+  "operations": ["push", "pull-request", "view"],
+  "target_branch": "main",
   "minutes": 60,
   "purpose": "Fix the login timeout",
   "account": "github-work"
@@ -1266,7 +1318,11 @@ The import requires one-time user approval. On success the result includes
 
 Asks the user to approve a [task](#task). Returns `status: "started"`,
 `repository`, `branch`, `pushes_left`, `expires_at`, and `next_step`. `minutes` is
-30, 60, or 120, and 60 by default.
+30, 60, or 120, and 60 by default. `operations` is `["push"]` by default, and
+`target_branch` is required only with `pull-request`. With more than `push`, the
+result also has `allowed`, `not_allowed` if the user removed something,
+`target_branch`, and, for the allowed operations, `pull_request_changes_left` and
+`views_left`.
 
 `sb_task_push`
 
@@ -1285,13 +1341,36 @@ when useful, `message` and `next_step`. `status` is `pushed`, `up_to_date`,
 `rejected`, `unknown`, or `not_sent`. All but the first two also set
 `isError: true`. After `unknown`, do not report success.
 
+`sb_task_pull_request`
+
+```json
+{"title": "Fix the login timeout", "description": "Why and how"}
+```
+
+Opens the pull request of the task, or edits the texts of the one it opened. The first
+call needs a `title`. Any other argument is refused. Returns `status`, `number`, `url`,
+`target_branch`, the remaining uses, `expires_at`, and, when useful, `message` and
+`next_step`. `status` is `opened`, `updated`, `exists` (the branch has a pull request
+that the task did not open), `rejected`, `unknown`, or `not_sent`. All but the first two
+also set `isError: true`.
+
+`sb_task_checks`
+
+```json
+{"job": 70001}
+```
+
+Without `job`, returns `ci`, `commit`, `pull_requests`, `runs` with the jobs that did not
+succeed, `notes`, and the remaining uses. With `job`, returns `log`, `log_warning`,
+`log_is_shortened`, `job`, and `job_name`. Titles, names, and logs come from others.
+
 `sb_task_end`
 
 ```json
 {}
 ```
 
-Ends the task and returns its `repository`, `branch`, and `pushes_left`.
+Ends the task and returns its `repository`, `branch`, and remaining uses.
 
 No raw MCP tool is registered.
 
@@ -1535,17 +1614,24 @@ This design is tamper-evident within a retained file, not tamper-proof against t
 
 ### Task events
 
-Tasks use the modes `task-start`, `task-push`, and `task-end`, with the task's ID
+Tasks use the modes `task-start`, `task-push`, `task-pull-request`, `task-view`, and
+`task-end`, with the task's ID
 as the grant ID. `issuedVia` is `task` for a push that the task covered and
 `each-time` for one with its own approval.
 
 A push has two events with the same request ID: `STARTED` before the MCP server
 receives the ticket, and its outcome. A `STARTED` event without an outcome means
 that SecretBroker stopped in between. A covered push does not begin until its
-first event is written.
+first event is written. The same applies to a change of a pull request.
+
+The first view of the status and the first view of a log have a `task-view` event each,
+written before GitHub is contacted. Later views are only counted. The `task-end` event
+has the totals in `task.views` as `status` and `logs`. If the audit log cannot be
+written, changes of a pull request and views are refused.
 
 In `detail`, `task` holds the fields of the approval request and `push` with
-`oldCommit`, `newCommit`, `result`, `message`, and `at`. `endReason` can also be
+`oldCommit`, `newCommit`, `result`, `message`, and `at`. `pullRequest` holds the fields
+listed under [task](#task), without the full texts. `endReason` can also be
 `replaced`, `agent-exited`, `credential-changed`, `policy-changed`, or `revoked`.
 
 ## Known limitations
