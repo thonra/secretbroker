@@ -873,6 +873,12 @@ public func runCoreChecks() -> [String] {
     let seen = String(decoding: output.stdout, as: UTF8.self).split(separator: "\n")
     return seen.contains("2") && !seen.contains("\(inheritable)")
   }
+  check("a command may end without reading its input") {
+    let result = try? ProcessGroupExecution.run(
+      executable: "/usr/bin/true", arguments: [], environment: [:], captureLimit: 16,
+      input: Data(repeating: 0x41, count: 1_048_576), cancellation: CommandCancellation())
+    return result?.exitCode == 0
+  }
   check("several credentials follow the strictest policy") {
     func strictest(_ entries: [(PolicyMode, Int?)]) -> Policy {
       PolicyRules.strictest(
