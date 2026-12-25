@@ -191,6 +191,49 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertTrue(content.bounds.contains(warning.convert(warning.bounds, to: content)))
   }
 
+  @MainActor
+  func testLongNameAndSeveralWarningsFitTogether() throws {
+    _ = NSApplication.shared
+    let name = String(repeating: "production-deployment-token-", count: 8) + "east"
+    let warnings = (1...4).map { "Warning \($0) " + String(repeating: "wide text ", count: 20) }
+    var request = request(["once", "window", "session"], credentialName: name)
+    request.clientLabel = "Fixture agent"
+    request.deadline = Date()
+    request.summary =
+      "Command: git push " + String(repeating: "long-branch-name ", count: 60) + "\n"
+      + warnings.map { "WARNING: \($0)\n" }.joined() + "WARNING: … and 3 more"
+    let approval = ApprovalPanel(
+      request: request, title: "Run a Command", approveTitle: "Approve…",
+      summary: request.summary, executesCode: false)
+    let content = try XCTUnwrap(approval.panel.contentView)
+    content.layoutSubtreeIfNeeded()
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    let labels = views(content).compactMap { $0 as? NSTextField }
+
+    let headline = try XCTUnwrap(labels.first { $0.stringValue.hasPrefix("Use ") })
+    XCTAssertTrue(headline.stringValue.contains("…"))
+    let count = try XCTUnwrap(
+      labels.first { $0.stringValue == "7 warnings, more under Operation" })
+    let shown = labels.filter { $0.stringValue.hasPrefix("Warning ") }
+    XCTAssertEqual(shown.count, 4)
+    for label in [headline, count] + shown {
+      XCTAssertNil(label.enclosingScrollView)
+      assertFits(label)
+      XCTAssertTrue(content.bounds.contains(label.convert(label.bounds, to: content)))
+    }
+
+    // The complete name is the first detail, visible before any scrolling.
+    let complete = try XCTUnwrap(labels.first { $0.stringValue == name })
+    assertFits(complete)
+    let scroll = try XCTUnwrap(complete.enclosingScrollView)
+    let position = complete.convert(complete.bounds, to: scroll.documentView)
+    XCTAssertGreaterThanOrEqual(position.minY, scroll.documentVisibleRect.minY)
+    XCTAssertLessThanOrEqual(position.maxY, scroll.documentVisibleRect.maxY)
+    XCTAssertEqual(approval.panel.frame.width, 600, accuracy: 1)
+    // The same limit as for a long name alone. It leaves room for the menu bar and Dock at 900 points.
+    XCTAssertLessThan(approval.panel.frame.height, 760)
+  }
+
   private func request(
     _ allowedGrants: [String], kind: String = "release", mode: String = "exec",
     windowSeconds: Int = 30, credentialName: String = "Fixture"
