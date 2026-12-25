@@ -51,6 +51,8 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     return String(scalars.prefix(32)) + "…" + String(scalars.suffix(24))
   }
 
+  private static let bodySpacing: CGFloat = 16
+
   let panel: NSPanel
   private let denyButton = NSButton(title: "Deny", target: nil, action: nil)
   private let grants: [Grant]
@@ -139,7 +141,17 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     // Warnings stay outside the scroll area, so a long command cannot hide them.
     let warnings = Warnings(summary: summary ?? "")
     let pinned = warnings.map { warningList($0, width: width) }
-    if let summary = warnings?.remainingSummary ?? summary, !summary.isEmpty {
+    let operation = warnings?.remainingSummary ?? summary
+    let brief =
+      several == nil
+      ? nil
+      : operation.map {
+        BriefOperation.fitting(
+          $0, beside: pinned.map { $0.fittingSize.height + Self.bodySpacing } ?? 0,
+          textWidth: width - 24)
+      }
+    let pinnedOperation = brief.map { briefOperation($0, width: width) }
+    if let summary = operation, !summary.isEmpty, brief?.isComplete != true {
       // Preserve the daemon's summary, including argument and recipe line breaks.
       if isProxy, !summary.contains("\n") {
         let operation = UI.label(summary, color: .secondaryLabelColor)
@@ -155,13 +167,13 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
         field("Material lifetime", value: Grant.window.title(windowSeconds: seconds), width: width))
     }
     details.frame.size = details.fittingSize
-    // The list of credentials needs more room, and its headline is one line.
-    let detailsLimit = max(
-      (several == nil ? 340 : 420) - (pinned?.fittingSize.height ?? 0), 180)
+    let detailsLimit =
+      brief?.detailsLimit ?? max(340 - (pinned?.fittingSize.height ?? 0), 180)
     let detailsHeight = min(details.fittingSize.height, detailsLimit)
 
     var body = [header as NSView]
     if let pinned { body.append(pinned) }
+    if let pinnedOperation { body.append(pinnedOperation) }
     if detailsHeight < details.fittingSize.height {
       let scroll = KeyboardScrollView()
       scroll.drawsBackground = false
@@ -176,7 +188,11 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       scroll.contentView.scroll(to: NSPoint(x: 0, y: details.bounds.height - detailsHeight))
       scroll.reflectScrolledClipView(scroll.contentView)
       body += [
-        scroll, UI.label("Scroll to review all request details.", color: .secondaryLabelColor),
+        scroll,
+        UI.label(
+          several.map {
+            "Scroll to review all \($0.count) credentials and the request details."
+          } ?? "Scroll to review all request details.", color: .secondaryLabelColor),
       ]
     } else {
       body.append(details)
@@ -232,7 +248,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     footer.widthAnchor.constraint(equalToConstant: width).isActive = true
     body.append(footer)
 
-    let content = UI.verticalStack(body, spacing: 16)
+    let content = UI.verticalStack(body, spacing: Self.bodySpacing)
     content.edgeInsets = NSEdgeInsets(top: 18, left: 24, bottom: 20, right: 24)
     panel.contentView = content
     panel.setContentSize(NSSize(width: width + 48, height: content.fittingSize.height))
@@ -295,6 +311,104 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     return row
   }
 
+  /// The command and its directory, which stay above a list of credentials.
+  struct BriefOperation {
+    /// Height for the warnings, this text, and the details below them. The
+    /// panel then leaves room for the menu bar and Dock at 900 points.
+    private static let room: CGFloat = 436
+    /// Shows about four credentials.
+    private static let comfortableDetails: CGFloat = 190
+    static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+
+    let text: String
+    /// False when the details must repeat the complete operation.
+    let isComplete: Bool
+    let isShortened: Bool
+    let detailsLimit: CGFloat
+
+    /// The most text that leaves enough room for the credentials.
+    static func fitting(
+      _ operation: String, beside warningsHeight: CGFloat, textWidth: CGFloat
+    ) -> BriefOperation {
+      let lines = operation.components(separatedBy: "\n")
+      // The warnings are above. They are still here when some were left out there.
+      let other = lines.filter { !$0.hasPrefix(approvalWarningPrefix) }
+      func brief(_ text: String, shortened: Bool) -> BriefOperation {
+        let isComplete = text == operation
+        let note = isComplete ? 0 : height(of: "x", width: textWidth) + 6
+        let used = height(of: text, width: textWidth) + 24 + note + bodySpacing
+        return BriefOperation(
+          text: text, isComplete: isComplete, isShortened: shortened,
+          detailsLimit: max(room - warningsHeight - used, 110))
+      }
+      let whole = brief(other.joined(separator: "\n"), shortened: false)
+      if whole.detailsLimit >= comfortableDetails { return whole }
+
+      let shown = [other.first, other.dropFirst().first { $0.hasPrefix("Directory: ") }]
+        .compactMap { $0 }
+      func shortened(commandLines: Int) -> BriefOperation {
+        let texts = shown.enumerated().map { index, line in
+          shorten(line, lines: index == 0 ? commandLines : 2, width: textWidth)
+        }
+        return brief(texts.joined(separator: "\n"), shortened: texts != shown)
+      }
+      for commandLines in [4, 3] {
+        let result = shortened(commandLines: commandLines)
+        if result.detailsLimit >= comfortableDetails { return result }
+      }
+      return shortened(commandLines: 2)
+    }
+
+    /// Keeps both ends of a line and says how much is missing between them.
+    private static func shorten(_ line: String, lines: Int, width: CGFloat) -> String {
+      let limit = height(
+        of: Array(repeating: "x", count: lines).joined(separator: "\n"), width: width)
+      guard height(of: line, width: width) > limit else { return line }
+      let characters = Array(line)
+      func keeping(_ count: Int) -> String {
+        let end = count / 3
+        return String(characters.prefix(count - end))
+          + "…[\(characters.count - count) characters not shown]…" + String(characters.suffix(end))
+      }
+      var (fits, tooLong) = (0, characters.count)
+      while tooLong - fits > 1 {
+        let middle = (fits + tooLong) / 2
+        if height(of: keeping(middle), width: width) <= limit {
+          fits = middle
+        } else {
+          tooLong = middle
+        }
+      }
+      return keeping(fits)
+    }
+
+    private static func height(of text: String, width: CGFloat) -> CGFloat {
+      let label = ApprovalPanel.operationLabel(text, width: width)
+      return label.fittingSize.height
+    }
+  }
+
+  private func briefOperation(_ brief: BriefOperation, width: CGFloat) -> NSView {
+    var rows: [NSView] = [Self.operationLabel(brief.text, width: width - 24)]
+    if !brief.isComplete {
+      rows.append(
+        UI.label(
+          (brief.isShortened ? "Shortened. " : "")
+            + "Scroll to Operation for the complete text.", size: 12, weight: .semibold))
+    }
+    return surface(UI.verticalStack(rows, spacing: 6), width: width)
+  }
+
+  private static func operationLabel(_ text: String, width: CGFloat) -> NSTextField {
+    let label = UI.label(text, size: 12)
+    label.font = BriefOperation.font
+    label.lineBreakMode = .byCharWrapping
+    label.isSelectable = true
+    label.preferredMaxLayoutWidth = width
+    label.widthAnchor.constraint(equalToConstant: width).isActive = true
+    return label
+  }
+
   /// Every credential with its full name, its scope, and how the command gets it.
   private func credentialList(_ uses: [CredentialUse], width: CGFloat) -> NSView {
     let textWidth = width - 24 - 26
@@ -302,11 +416,19 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       let number = UI.label("\(index + 1)", weight: .semibold, color: .secondaryLabelColor)
       number.widthAnchor.constraint(equalToConstant: 16).isActive = true
       let name = UI.label(sanitizedDisplay(use.name), weight: .semibold)
-      let scope = UI.label(sanitizedDisplay(use.scope), size: 12)
-      scope.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-      let delivery = UI.label(
-        ActivityText.delivery(use), size: 12, color: .secondaryLabelColor)
-      for label in [name, scope, delivery] {
+      let scope = sanitizedDisplay(use.scope)
+      let delivery = ActivityText.delivery(use)
+      let details = UI.label(
+        scope + ", " + delivery.prefix(1).lowercased() + delivery.dropFirst(), size: 12,
+        color: .secondaryLabelColor)
+      let text = NSMutableAttributedString(attributedString: details.attributedStringValue)
+      text.addAttributes(
+        [
+          .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+          .foregroundColor: NSColor.labelColor,
+        ], range: NSRange(location: 0, length: scope.utf16.count))
+      details.attributedStringValue = text
+      for label in [name, details] {
         // Word wrapping would clip a long unbroken part at the panel's edge.
         let words = label.stringValue.split(whereSeparator: \.isWhitespace)
         label.lineBreakMode =
@@ -315,7 +437,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
         label.preferredMaxLayoutWidth = textWidth
         label.widthAnchor.constraint(equalToConstant: textWidth).isActive = true
       }
-      let row = NSStackView(views: [number, UI.verticalStack([name, scope, delivery], spacing: 2)])
+      let row = NSStackView(views: [number, UI.verticalStack([name, details], spacing: 2)])
       row.orientation = .horizontal
       row.alignment = .top
       row.spacing = 10
@@ -324,7 +446,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       row.setAccessibilityLabel("Credential \(index + 1) of \(uses.count)")
       return row
     }
-    return surface(UI.verticalStack(rows, spacing: 11), width: width)
+    return surface(UI.verticalStack(rows, spacing: 9), width: width)
   }
 
   /// The warning lines of a summary, reduced to what fits above the details.
