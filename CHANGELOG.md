@@ -67,6 +67,7 @@ This file records user-visible changes to SecretBroker.
 - `secretbroker exec` refuses a second `--scope` instead of ignoring it.
 - Credential commands and Loaders that run at the same time no longer wait for
   each other to finish.
+- The service keeps running when a client closes its proxy connection early.
 
 ## 0.1.3
 
