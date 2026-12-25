@@ -337,7 +337,8 @@ the App requests them:
 | `rm` | the credential exists | `credential-remove` |
 
 From strictest to loosest, policies order as `each-time`, `window` by duration,
-`session`, and `auto`. The daemon compares the effective policy before and
+and `session`. `auto` ranks with `each-time`, because stored credentials are
+sensitive and downgrade it. The daemon compares the effective policy before and
 after the change, so removing a strict rule that exposes a looser broader rule
 also prompts. The prompt lists the affected hosts and clients.
 
@@ -751,10 +752,13 @@ changed.
 `<git arguments>` must be one of `clone`, `fetch`, `pull`, `push`, `ls-remote`,
 `remote update|show|prune|set-head`, `submodule update`, or
 `lfs fetch|pull|push`. Before the command only `-C`, `--git-dir`, `--work-tree`,
-and `--no-pager` are accepted. Options that name a program or load settings,
-including `-c`, `--config-env`, `--exec-path`, `--upload-pack`,
-`--receive-pack`, `--exec`, and `clone --config` or `--template`, return
-`INVALID_ARGS` before any prompt.
+and `--no-pager` are accepted. Each command accepts a fixed list of options,
+written in full. Any other option, an abbreviated name, and an argument that
+starts with `-` after `--` return `INVALID_ARGS` before any prompt. The list
+leaves out options that name a program or load settings, `--edit`, signing and
+signature checks, interactive rebase, and `--stdin`. A `pull` that the
+configuration turns into an interactive rebase is refused unless the arguments
+include `--rebase` or `--no-rebase`.
 
 A temporary `GIT_ASKPASS` helper answers Git's password prompts. It compares the
 URL in each prompt with the approved scope, including its path, and answers only
@@ -766,14 +770,20 @@ gets no answer. The wrapper also:
   clears configured credential helpers, and disables terminal prompting;
 - removes inherited `GIT_*` variables except author and committer identity and
   `GIT_LFS_SKIP_SMUDGE`, along with `DEVELOPER_DIR` and `SSLKEYLOGFILE`;
+- sets `GIT_EDITOR` and `GIT_SEQUENCE_EDITOR` to do nothing and
+  `GIT_SSH_COMMAND` to a program that always fails;
+- removes relative directories from `PATH`;
 - runs Git without trace2 output, including targets from Git configuration;
 - refuses inherited variables that select another repository, such as `GIT_DIR`;
 - refuses `http.sslVerify=false` when it applies to the approved host.
 
-Repository hooks, filters, merge drivers, and other configured programs still
-run and can read the Secret from the environment. The prompt lists them on
-lines that start with `WARNING:`. Settings inside submodules are not inspected.
-There is no MCP Git wrapper.
+Git and every program it starts can read the Secret from the environment, and
+the prompt says so. Lines that start with `WARNING:` name the hooks this command
+can run and the settings recognized as starting a program or changing how the
+server is reached. They also report submodules, whose settings and hooks are not
+inspected. This list is not exhaustive. When Git LFS can run, the prompt shows
+the resolved `git-lfs` path and binds its content; an `lfs` command fails if the
+program is missing. There is no MCP Git wrapper.
 
 `commandContext` is an optional `exec` field:
 

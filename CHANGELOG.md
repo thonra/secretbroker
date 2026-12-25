@@ -82,10 +82,17 @@ This file records user-visible changes to SecretBroker.
   every time.
 - `secretbroker git` approvals show and bind the complete arguments, remotes,
   branch, and repository settings. Passwords are supplied only to servers in the
-  approved scope. Options that run other programs are refused, and hooks or
-  filters that will run are called out in the approval panel. The command now
-  accepts remote operations only, over HTTPS, and requires a matching CLI and
-  daemon version.
+  approved scope. The command now accepts remote operations only, over HTTPS,
+  with a fixed list of options, and requires a matching CLI and daemon version.
+  Settings that used `git -c` or `clone -c` must be made with `git config` first.
+- Git and the programs it starts can still read the Secret. The approval panel
+  says so and warns about submodules and about hooks and settings it recognizes.
+  It also shows and binds the `git-lfs` program. Editors, interactive rebase,
+  signing options, and SSH are not available in `secretbroker git`.
+- Approval warnings stay visible above the request details, with their number,
+  when a long command needs scrolling.
+- Changing a policy from `auto` to `session` or `window` needs approval, because
+  `auto` asks every time for stored credentials.
 - The audit log now records credential additions, scope and policy changes, and
   releases, including changes that were denied.
 - Oversized protocol frames are rejected.

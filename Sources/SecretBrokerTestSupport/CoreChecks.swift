@@ -64,7 +64,17 @@ public func runCoreChecks() -> [String] {
       ["clone", "-b", "cu", "https://github.com/o/r.git"], ["push", "-u", "origin", "main"],
       ["-C", "repo", "fetch", "--prune"], ["pull", "-s", "ours", "origin"],
       ["ls-remote", "origin"], ["remote", "update"], ["submodule", "update", "--init"],
-      ["lfs", "pull"], ["clone", "--", "https://github.com/o/r.git", "-c"],
+      ["lfs", "pull"], ["lfs", "fetch", "-I", "a,b", "--all"], ["lfs", "push", "--all", "origin"],
+      ["clone", "--depth", "1", "-b", "main", "--", "https://github.com/o/r.git", "dir"],
+      ["clone", "--mirror", "u"], ["clone", "--filter=blob:none", "--no-checkout", "u"],
+      ["clone", "--reference-if-able", "--", "u"], ["fetch", "origin", "+refs/pull/1/head:pr"],
+      ["fetch", "-ptj4", "--all"],
+      ["push", "--force-with-lease=main:abc", "-uf", "origin", "main"],
+      ["push", "origin", "--delete", "topic"], ["push", "--no-verify", "--tags"],
+      ["pull", "--rebase"], ["pull", "--rebase=merges", "--autostash"], ["pull", "-qr"],
+      ["pull", "--no-rebase", "--no-edit", "--no-gpg-sign", "-Xtheirs"], ["pull", "-X", "--"],
+      ["pull", "-X", "-S"], ["submodule", "update", "--init", "--recursive", "-j", "4", "--", "a"],
+      ["remote", "set-head", "origin", "-a"],
     ] { _ = try GitInvocation(arguments) }
     return true
   }
@@ -74,8 +84,27 @@ public func runCoreChecks() -> [String] {
     ["clone", "--template=/tmp", "u"], ["clone", "-u", "sh", "u"], ["fetch", "--upload-p", "sh"],
     ["push", "--exec=sh"], ["pull", "-sevil"], ["pull", "--strategy", "evil"], ["remote", "add"],
     ["submodule", "foreach", "ls"], ["lfs", "env"],
+    ["clone", "--reference-if-able", "--", "-c", "a.b=c", "u"], ["clone", "--", "u", "-c"],
+    ["pull", "-X", "--", "--strategy=evil"], ["pull", "--edit"], ["pull", "-S"],
+    ["pull", "-qSkey"],
+    ["pull", "--gpg-sign"], ["pull", "--verify-signatures"], ["push", "--signed=if-asked"],
+    ["pull", "--rebase=interactive"], ["pull", "--rebase=i"], ["pull", "-ri"],
+    ["pull", "-qrinteractive"],
+    ["pull", "--reb=interactive"], ["pull", "--", "--upload-pack=sh"], ["fetch", "--stdin"],
+    ["remote", "update", "--", "--upload-pack=sh"], ["push", "--force=x"], ["push", "--unknown"],
+    ["lfs", "fetch", "--unknown"], ["lfs"],
   ] {
     checkThrows("git refuses \(arguments)") { _ = try GitInvocation(arguments) }
+  }
+  check("git runs without inherited editors, SSH commands, or relative program directories") {
+    let environment = try GitInvocation.environment(
+      from: [
+        "PATH": "bin:/usr/bin::./x:/bin", "EDITOR": "vi", "GIT_EDITOR": "vi", "GIT_SSH": "p",
+        "GIT_SSH_COMMAND": "p",
+      ], scope: Scope("github.com"))
+    return environment["PATH"] == "/usr/bin:/bin" && environment["GIT_EDITOR"] == ":"
+      && environment["GIT_SEQUENCE_EDITOR"] == ":" && environment["GIT_SSH"] == nil
+      && environment["GIT_SSH_COMMAND"] == "/usr/bin/false"
   }
   check("git password prompts are answered only inside the scope") {
     let scope = try Scope("github.com/org")
@@ -103,7 +132,7 @@ public func runCoreChecks() -> [String] {
   check("git configuration review reports settings that run programs") {
     let scope = try Scope("github.com")
     func warns(_ key: String, _ value: String?) throws -> Bool {
-      try GitInvocation.warning(key: key, value: value, scope: scope) != nil
+      try GitInvocation(["pull"]).warning(key: key, value: value, scope: scope) != nil
     }
     return try warns("core.hooksPath", "/h") && warns("filter.x.smudge", "sh")
       && warns("submodule.a.b.update", "!sh") && warns("http.https://github.com/.proxy", "p")
@@ -112,11 +141,53 @@ public func runCoreChecks() -> [String] {
       && !warns("submodule.a.update", "rebase") && !warns("core.editor", "vi")
       && !warns("http.https://example.org/.sslVerify", "false") && !warns("http.sslVerify", nil)
   }
+  check("git reports only the settings and hooks that the command uses") {
+    let scope = try Scope("github.com")
+    let (pull, push, fetch) = (
+      try GitInvocation(["pull"]), try GitInvocation(["push"]), try GitInvocation(["fetch"])
+    )
+    func warns(
+      _ command: GitInvocation, _ key: String, _ value: String, lfs: Bool = false
+    ) throws -> Bool {
+      try command.warning(key: key, value: value, scope: scope, usesLFS: lfs, branch: "main") != nil
+    }
+    let bypass = try GitInvocation(["push", "--no-verify"])
+    return try warns(pull, "commit.gpgsign", "true") && !warns(pull, "commit.gpgsign", "false")
+      && !warns(fetch, "commit.gpgsign", "true") && warns(push, "push.gpgsign", "if-asked")
+      && !warns(fetch, "gpg.program", "p") && !warns(fetch, "core.hookspath", "/h")
+      && warns(fetch, "core.sshcommand", "p", lfs: true) && !warns(fetch, "core.sshcommand", "p")
+      && warns(fetch, "alias.lfs", "!p") && !warns(fetch, "alias.co", "checkout")
+      && warns(pull, "branch.main.mergeoptions", "-s custom")
+      && warns(pull, "branch.main.mergeoptions", "'-S'")
+      && !warns(pull, "branch.main.mergeoptions", "--no-ff")
+      && !warns(pull, "branch.other.mergeoptions", "-s custom")
+      && !pull.usesLFS(configuredKeys: []) && pull.usesLFS(configuredKeys: ["filter.lfs.process"])
+      && !fetch.usesLFS(configuredKeys: ["filter.lfs.process"])
+      && !fetch.hooks.contains("pre-push") && push.hooks.contains("pre-push")
+      && !bypass.hooks.contains("pre-push") && !pull.hooks.contains("pre-commit")
+      && GitInvocation(["ls-remote"]).hooks.isEmpty
+  }
+  check("git refuses a configured interactive rebase unless the arguments choose another") {
+    func refuses(_ arguments: [String], _ settings: [(key: String, value: String?)]) -> Bool {
+      do {
+        try GitInvocation(arguments).checkRebase(configuration: settings, branch: "main")
+        return false
+      } catch { return true }
+    }
+    let pull: (key: String, value: String?) = ("pull.rebase", "interactive")
+    let branch: (key: String, value: String?) = ("branch.main.rebase", "i")
+    return refuses(["pull"], [pull]) && refuses(["pull"], [branch, ("pull.rebase", "true")])
+      && !refuses(["pull"], [pull, ("branch.main.rebase", "true")])
+      && !refuses(["pull"], [("branch.other.rebase", "i")]) && !refuses(["fetch"], [pull])
+      && !refuses(["pull", "--rebase"], [pull]) && !refuses(["pull", "-qr"], [pull])
+      && !refuses(["pull", "--no-rebase"], [pull])
+  }
   for key in [
     "http.sslVerify", "http.https://github.com/.sslverify", "http.https://*.com.sslVerify",
   ] {
     checkThrows("git refuses \(key)=false") {
-      _ = try GitInvocation.warning(key: key, value: "false", scope: Scope("github.com"))
+      _ = try GitInvocation(["fetch"]).warning(
+        key: key, value: "false", scope: Scope("github.com"))
     }
   }
   check("git URLs are displayed without embedded credentials") {

@@ -46,15 +46,29 @@ struct GitCommand {
       throw SBError(.internal, "could not read the Git configuration")
     }
     bind(config)
-    var hasSubmodules = false
-    for entry in config.split(separator: 0) {
+    let settings = config.split(separator: 0).map { entry in
       let parts = String(decoding: entry, as: UTF8.self).split(
-        separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-      let key = String(parts[0])
-      if key.hasPrefix("submodule."), key.hasSuffix(".url") { hasSubmodules = true }
-      if key.lowercased() == "init.templatedir", invocation.subcommand != "clone" { continue }
-      let value = parts.count == 2 ? String(parts[1]) : nil
-      if let warning = try GitInvocation.warning(key: key, value: value, scope: scope) {
+        separator: "\n", maxSplits: 1, omittingEmptySubsequences: false
+      ).map(String.init)
+      return (key: parts[0], value: parts.count == 2 ? parts[1] : nil)
+    }
+    let branch = text(query(["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? Data())
+    try invocation.checkRebase(configuration: settings, branch: branch)
+
+    let usesLFS = invocation.usesLFS(configuredKeys: settings.map(\.key))
+    if usesLFS, let program = try gitLFS() {
+      for file in program.files {
+        for value in [file.path, file.resolvedPath, file.digest] { bind(Data(value.utf8)) }
+      }
+      details += program.files.prefix(1).map { file in
+        "Git LFS: \(file.path)"
+          + (file.path == file.resolvedPath ? "" : " (resolves to \(file.resolvedPath))")
+      }
+    }
+    for (key, value) in settings {
+      if let warning = try invocation.warning(
+        key: key, value: value, scope: scope, usesLFS: usesLFS, branch: branch)
+      {
         warnings.append(warning)
       }
     }
@@ -74,9 +88,8 @@ struct GitCommand {
       else {
         throw SBError(.internal, "could not inspect the repository; Git 2.31 or later is required")
       }
-      let branch = query(["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? Data()
-      bind(branch)
-      if !branch.isEmpty { details.append("Branch: \(text(branch))") }
+      bind(Data(branch.utf8))
+      if !branch.isEmpty { details.append("Branch: \(branch)") }
       bind(remotes)
       details += text(remotes).split(separator: "\n").map { line in
         let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
@@ -88,18 +101,63 @@ struct GitCommand {
         bind(Data(hook.name.utf8))
         bind(hook.contents)
       }
-      if !hooks.isEmpty {
-        warnings.append(
+      // One line each, ahead of the settings, so that neither can be crowded out.
+      var repository: [String] = []
+      let relevant = hooks.map(\.name).filter(invocation.hooks.contains)
+      if !relevant.isEmpty {
+        repository.append(
           "Repository hooks can run programs that read the credential: "
-            + hooks.map(\.name).joined(separator: ", "))
+            + relevant.joined(separator: ", "))
       }
-      if hasSubmodules {
-        warnings.append("Git may also run in submodules; their settings and hooks were not checked")
+      if hasSubmodules(settings.map(\.key)) {
+        repository.append(
+          "Git may also run in submodules; their settings and hooks were not checked")
       }
+      warnings = repository + warnings
     }
+    // Show one of each kind first in case the App has to shorten the list.
+    let firstOfEachKind = warnings.reduce(into: [String]()) { found, warning in
+      let kind = warning.prefix { $0 != ":" }
+      if !found.contains(where: { $0.prefix { $0 != ":" } == kind }) { found.append(warning) }
+    }
+    warnings = firstOfEachKind + warnings.filter { !firstOfEachKind.contains($0) }
     return CommandContext(
       details: Self.limited(details), warnings: Self.limited(warnings),
       digest: digest.finalize().map { String(format: "%02x", $0) }.joined())
+  }
+
+  /// Finds `git-lfs` the way Git does: in Git's own directory, then in `PATH`.
+  private func gitLFS() throws -> CommandTarget? {
+    let search = [text(query(["--exec-path"]) ?? Data()), environment["PATH"] ?? "/usr/bin:/bin"]
+    let program = try? CommandTarget.resolve(
+      command: ["git-lfs"], environment: ["PATH": search.joined(separator: ":")])
+    // Without the program, Git would run an alias of the same name.
+    if program == nil, invocation.subcommand == "lfs" {
+      throw SBError(.invalidArgs, "git-lfs was not found in PATH")
+    }
+    return program
+  }
+
+  /// Submodules can exist without an entry in the repository's configuration.
+  private func hasSubmodules(_ configuredKeys: [String]) -> Bool {
+    if configuredKeys.contains(where: { $0.hasPrefix("submodule.") && $0.hasSuffix(".url") }) {
+      return true
+    }
+    let files = FileManager.default
+    if let modules = query(["rev-parse", "--path-format=absolute", "--git-path", "modules"]),
+      let entries = try? files.contentsOfDirectory(atPath: text(modules)), !entries.isEmpty
+    {
+      return true
+    }
+    guard let root = query(["rev-parse", "--show-toplevel"]) else { return false }
+    if files.fileExists(atPath: "\(text(root))/.gitmodules") { return true }
+    guard
+      let index = query(
+        ["-c", "core.fsmonitor=false", "ls-files", "--stage", "--", ":/"],
+        captureLimit: 64 * 1_024 * 1_024)
+    else { return true }
+    let submodule = Data("160000 ".utf8)
+    return index.starts(with: submodule) || index.range(of: Data("\n".utf8) + submodule) != nil
   }
 
   private func executableHooks(in directory: String) throws -> [(name: String, contents: Data)] {
@@ -124,13 +182,13 @@ struct GitCommand {
     return lines.count > limit ? shown + ["… and \(lines.count - limit) more"] : shown
   }
 
-  private func query(_ command: [String]) -> Data? {
+  private func query(_ command: [String], captureLimit: Int = 4 * 1_024 * 1_024) -> Data? {
     guard let launch = try? target.launch(arguments: invocation.globalArguments + command) else {
       return nil
     }
     let result = try? ProcessGroupExecution.run(
       executable: launch.executable, arguments: launch.arguments,
-      environment: environment, captureLimit: 4 * 1_024 * 1_024,
+      environment: environment, captureLimit: captureLimit,
       cancellation: CommandCancellation(), shouldCancel: { false })
     guard let result, result.exitCode == 0, !result.stdoutTruncated else { return nil }
     return result.stdout

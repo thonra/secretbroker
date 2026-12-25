@@ -3,21 +3,15 @@ import Foundation
 /// Validates the arguments accepted by `secretbroker git`.
 ///
 /// Git receives the credential, so only commands that contact a remote are
-/// accepted, and options that name another program to run are refused.
+/// accepted, and only with the options listed in `GitOptions`.
 public struct GitInvocation: Sendable, Equatable {
   /// Options before the subcommand, such as `-C <directory>`.
   public let globalArguments: [String]
   public let subcommand: String
-
-  private static let nestedCommands: [String: Set<String>] = [
-    "remote": ["update", "show", "prune", "set-head"],
-    "submodule": ["update"],
-    "lfs": ["fetch", "pull", "push"],
-  ]
-  private static let commands: Set<String> = ["clone", "fetch", "pull", "push", "ls-remote"]
-  private static let mergeStrategies: Set<String> = [
-    "ort", "recursive", "resolve", "octopus", "ours", "subtree",
-  ]
+  /// The command with its second word, such as `remote update`.
+  let command: String
+  /// Names of the options after the command, without the leading dashes.
+  let options: Set<String>
 
   public init(_ arguments: [String]) throws {
     var index = 0
@@ -38,72 +32,22 @@ public struct GitInvocation: Sendable, Equatable {
     guard index < arguments.count else {
       throw Self.refusal("a Git command is required")
     }
-    let subcommand = arguments[index]
-    let remaining = Array(arguments[(index + 1)...])
-    if let nested = Self.nestedCommands[subcommand] {
-      guard let first = remaining.first, nested.contains(first) else {
-        let choices = nested.sorted().map { "\(subcommand) \($0)" }.joined(separator: ", ")
-        throw Self.refusal("only these '\(subcommand)' commands are accepted: \(choices)")
-      }
-    } else if !Self.commands.contains(subcommand) {
-      let choices = (Array(Self.commands) + Self.nestedCommands.keys).sorted()
-      throw Self.refusal(
-        "'\(subcommand)' is not accepted; use one of: \(choices.joined(separator: ", "))")
+    subcommand = arguments[index]
+    globalArguments = Array(arguments[..<index])
+    var remaining = arguments[(index + 1)...]
+    var command = subcommand
+    if GitOptions.commands[command] == nil, let second = remaining.popFirst() {
+      command += " \(second)"
     }
-    try Self.checkOptions(remaining, subcommand: subcommand)
-    self.globalArguments = Array(arguments[..<index])
-    self.subcommand = subcommand
+    guard let accepted = GitOptions.commands[command] else {
+      let choices = GitOptions.commands.keys.sorted().joined(separator: ", ")
+      throw Self.refusal("'\(command)' is not accepted; use one of: \(choices)")
+    }
+    self.command = command
+    options = try accepted.check(Array(remaining))
   }
 
-  private static func checkOptions(_ arguments: [String], subcommand: String) throws {
-    var refusedNames = ["upload-pack", "receive-pack", "exec"]
-    var refusedLetters = ""
-    // Short options that take the rest of their cluster as a value.
-    var valueLetters = "oj"
-    if subcommand == "clone" {
-      refusedNames = ["upload-pack", "config", "template"]
-      refusedLetters = "uc"
-      valueLetters = "obj"
-    } else if subcommand == "pull" {
-      valueLetters = "ojsSX"
-    }
-    for (index, argument) in arguments.enumerated() {
-      if argument == "--" { return }
-      let next = index + 1 < arguments.count ? arguments[index + 1] : nil
-      if argument.hasPrefix("--") {
-        let parts = argument.dropFirst(2).split(
-          separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-        let name = String(parts[0])
-        // Git accepts any unambiguous abbreviation of a long option.
-        if refusedNames.contains(where: { $0.hasPrefix(name) }) {
-          throw refusal("option '--\(name)' can run another program")
-        }
-        if subcommand == "pull", name.count >= 3, "strategy".hasPrefix(name) {
-          try checkStrategy(parts.count == 2 ? String(parts[1]) : next)
-        }
-      } else if argument.hasPrefix("-"), argument.count > 1 {
-        let letters = Array(argument.dropFirst())
-        for (position, letter) in letters.enumerated() {
-          if refusedLetters.contains(letter) {
-            throw refusal("option '-\(letter)' can run another program")
-          }
-          if subcommand == "pull", letter == "s" {
-            let value = String(letters[(position + 1)...])
-            try checkStrategy(value.isEmpty ? next : value)
-          }
-          if valueLetters.contains(letter) { break }
-        }
-      }
-    }
-  }
-
-  private static func checkStrategy(_ value: String?) throws {
-    guard let value, mergeStrategies.contains(value) else {
-      throw refusal("custom merge strategies can run another program")
-    }
-  }
-
-  private static func refusal(_ reason: String) -> SBError {
+  static func refusal(_ reason: String) -> SBError {
     SBError(.invalidArgs, "secretbroker git: \(reason)")
   }
 
@@ -135,10 +79,20 @@ public struct GitInvocation: Sendable, Equatable {
       // DEVELOPER_DIR selects the Git behind Apple's /usr/bin/git launcher.
       return !["DEVELOPER_DIR", "SSLKEYLOGFILE"].contains(name) && !name.hasPrefix("DYLD_")
     }
+    // Git and its helpers start programs from several directories, so a relative
+    // entry could select a different program than the one that was reviewed.
+    environment["PATH"] = environment["PATH"].map { path in
+      path.split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":")
+    }
     // These take precedence over trace2 targets in the user's Git configuration.
     for name in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] { environment[name] = "0" }
     environment["GIT_TERMINAL_PROMPT"] = "0"
     environment["GIT_MERGE_AUTOEDIT"] = "no"
+    // These take precedence over EDITOR, core.editor, sequence.editor, and
+    // core.sshCommand. Git treats ":" as an editor that changes nothing.
+    environment["GIT_EDITOR"] = ":"
+    environment["GIT_SEQUENCE_EDITOR"] = ":"
+    environment["GIT_SSH_COMMAND"] = "/usr/bin/false"
     environment["GIT_ALLOW_PROTOCOL"] = scope.isLoopback ? "https:http" : "https"
     return environment
   }
@@ -175,26 +129,91 @@ public struct GitInvocation: Sendable, Equatable {
 
   // MARK: - configuration review
 
+  /// Whether Git LFS can run, either as the command or as a configured filter.
+  public func usesLFS(configuredKeys: [String]) -> Bool {
+    subcommand == "lfs"
+      || ["clone", "pull", "submodule"].contains(subcommand)
+        && configuredKeys.contains {
+          ["filter.lfs.smudge", "filter.lfs.process"].contains($0.lowercased())
+        }
+  }
+
+  /// Refuses a pull that the configuration turns into an interactive rebase.
+  public func checkRebase(configuration: [(key: String, value: String?)], branch: String) throws {
+    guard subcommand == "pull", options.isDisjoint(with: ["rebase", "no-rebase"]) else { return }
+    let branchKey = "branch.\(branch).rebase"
+    guard
+      let setting = configuration.last(where: { $0.key == branchKey })
+        ?? configuration.last(where: { $0.key.lowercased() == "pull.rebase" }),
+      ["interactive", "i"].contains(setting.value ?? "")
+    else { return }
+    throw Self.refusal(
+      "\(setting.key) selects an interactive rebase; add --rebase or --no-rebase")
+  }
+
+  /// Hooks that this command can run in the repository itself. Hooks inside
+  /// submodules are not included.
+  public var hooks: Set<String> {
+    switch command {
+    case "fetch", "remote update": return ["pre-auto-gc", "reference-transaction"]
+    case "remote prune", "remote set-head": return ["reference-transaction"]
+    case "push":
+      return options.contains("no-verify") && !options.contains("verify")
+        ? ["reference-transaction"] : ["pre-push", "reference-transaction"]
+    case "pull":
+      // Includes merging and both rebase backends.
+      return [
+        "applypatch-msg", "commit-msg", "post-applypatch", "post-checkout", "post-commit",
+        "post-index-change", "post-merge", "post-rewrite", "pre-applypatch", "pre-auto-gc",
+        "pre-merge-commit", "pre-rebase", "prepare-commit-msg", "reference-transaction",
+      ]
+    case "lfs pull": return ["post-index-change"]
+    default: return []
+    }
+  }
+
   /// Returns a warning when a setting can run another program or change who the
-  /// credential is sent to. Settings this command overrides are not reported.
-  public static func warning(key: String, value: String?, scope: Scope) throws -> String? {
+  /// credential is sent to. Settings this command cannot use are not reported.
+  public func warning(
+    key: String, value: String?, scope: Scope, usesLFS: Bool = false, branch: String? = nil
+  ) throws -> String? {
     let parts = key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
     guard parts.count >= 2 else { return nil }
     let section = parts[0].lowercased()
     let name = parts[parts.count - 1].lowercased()
     let middle = parts[1..<(parts.count - 1)].joined(separator: ".")
-    let shown = value.map { "\(key) = \(redactedURL($0))" } ?? key
+    let shown = value.map { "\(key) = \(Self.redactedURL($0))" } ?? key
     let runsProgram = "Git setting can run a program that reads the credential: \(shown)"
 
     switch (section, name) {
-    case ("core", "hookspath"), ("core", "alternaterefscommand"), ("init", "templatedir"),
-      ("gpg", "program"), ("gpg", "defaultkeycommand"), ("hook", "command"), ("merge", "driver"),
-      ("pull", "twohead"), ("pull", "octopus"),
+    case ("core", "hookspath"):
+      // Hooks that exist now are listed separately. A command that updates files can add more.
+      return ["clone", "pull", "submodule"].contains(subcommand) ? runsProgram : nil
+    case ("init", "templatedir"):
+      return ["clone", "submodule"].contains(subcommand) ? runsProgram : nil
+    case ("gpg", "program"), ("gpg", "defaultkeycommand"):
+      return subcommand == "pull" ? runsProgram : nil
+    case ("commit", "gpgsign"), ("merge", "verifysignatures"):
+      return subcommand == "pull" && !Self.isFalse(value) ? runsProgram : nil
+    case ("push", "gpgsign"):
+      return subcommand == "push" && !Self.isFalse(value) ? runsProgram : nil
+    case ("core", "sshcommand"):
+      return usesLFS ? runsProgram : nil
+    case ("branch", "mergeoptions"):
+      guard subcommand == "pull", let branch, middle == branch, let value else { return nil }
+      let options = value.split(whereSeparator: \.isWhitespace).map(String.init)
+      let isKnown =
+        !value.contains { "'\"\\".contains($0) } && (try? GitOptions.pull.check(options)) != nil
+      return isKnown ? nil : runsProgram
+    case ("core", "alternaterefscommand"), ("hook", "command"), ("merge", "driver"),
+      ("pull", "twohead"), ("pull", "octopus"), ("gc", "recentobjectshook"),
+      ("alias", "lfs"),
+      ("alias", "command") where middle == "lfs",
       ("lfs", "path") where middle.lowercased().hasPrefix("customtransfer."),
       ("lfs", "standalonetransferagent"):
       return runsProgram
     case ("core", "fsmonitor"):
-      return isTrue(value) || isFalse(value) ? nil : runsProgram
+      return Self.isTrue(value) || Self.isFalse(value) ? nil : runsProgram
     case ("filter", "clean"), ("filter", "smudge"), ("filter", "process"),
       ("lfs", "clean") where middle.lowercased().hasPrefix("extension."),
       ("lfs", "smudge") where middle.lowercased().hasPrefix("extension."):
@@ -203,10 +222,10 @@ public struct GitInvocation: Sendable, Equatable {
     case ("submodule", "update"):
       return value?.hasPrefix("!") == true ? runsProgram : nil
     case ("http", "sslverify"):
-      guard !scope.isLoopback, !isTrue(value), settingApplies(middle, to: scope) else {
+      guard !scope.isLoopback, !Self.isTrue(value), Self.settingApplies(middle, to: scope) else {
         return nil
       }
-      throw refusal("\(key) turns off server certificate checks for \(scope.host)")
+      throw Self.refusal("\(key) turns off server certificate checks for \(scope.host)")
     case ("http", "proxy"), ("http", "sslcainfo"), ("http", "sslcapath"),
       ("http", "curloptresolve"), ("remote", "proxy"):
       return "Git setting changes how the server is reached or verified: \(shown)"

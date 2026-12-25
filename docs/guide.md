@@ -248,7 +248,8 @@ panel, **Once** authorizes the current request. A `session` policy also offers
 **This Session** until the daemon exits, and a `window` policy offers its
 configured duration starting when you approve. Set the policy under
 [Configure policies](#configure-policies). Credentials added through the
-supported flows are sensitive, so `auto` falls back to `each-time`.
+supported flows are sensitive, so `auto` falls back to `each-time`. Changing
+`auto` to `session` or `window` therefore needs approval.
 Command Providers and on-demand External Secret loads require one-time approval.
 
 Reuse applies to matching requests from the same signed client build for the
@@ -658,12 +659,20 @@ Remotes must use HTTPS on the default port.
 The command accepts `clone`, `fetch`, `pull`, `push`, `ls-remote`,
 `remote update|show|prune|set-head`, `submodule update`, and
 `lfs fetch|pull|push`. Run local commands such as `git status` without
-SecretBroker. Options that load settings or run other programs, such as `-c` and
-`--exec-path`, are refused.
+SecretBroker. Common options are accepted when written in full. Others are
+refused, including `-c`, `--exec-path`, `--edit`, commit signing, and interactive
+rebase. If `pull.rebase` selects an interactive rebase, add `--rebase` or
+`--no-rebase`. Editors do not open, so merges use the default message.
 
-Repository hooks and configured filters still run, and they can read the token.
-The panel lists them on lines that start with **WARNING**. Check those lines
-before approving, and choose **Deny** if you do not recognize an entry.
+Git and every program it starts can read the token. That includes repository
+hooks, configured filters, and Git LFS. The panel shows warnings above the
+request details for the hooks and settings it recognizes, and for submodules,
+whose own hooks and settings it does not check. It cannot detect every program
+that Git might start, so approve Git commands only in repositories you trust.
+Choose **Deny** if you do not recognize an entry.
+
+For Git LFS, the panel also shows the path of the `git-lfs` program. LFS transfers
+must use HTTPS; LFS over SSH is not available.
 
 ### Select an account
 
