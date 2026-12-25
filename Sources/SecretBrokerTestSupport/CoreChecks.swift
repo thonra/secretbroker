@@ -486,6 +486,34 @@ public func runCoreChecks() -> [String] {
     try Data("not-a-valid-vault".utf8).write(to: URL(fileURLWithPath: vpath))
     _ = try Vault(path: vpath)
   }
+  check("vault keeps memory and disk in step when a write fails") {
+    let directory = home + "/read-only"
+    let files = FileManager.default
+    try files.createDirectory(atPath: directory, withIntermediateDirectories: true)
+    let path = directory + "/vault.enc"
+    let v = try Vault(path: path)
+    func secret(_ id: String) -> CredentialSet {
+      CredentialSet(
+        id: id, name: id, type: .token, scopes: ["example.test"], source: "manual",
+        sensitive: true, createdAt: Date(), tokenValue: "synthetic-original")
+    }
+    try v.add(secret("kept"))
+    try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory)
+    defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory) }
+    func fails(_ change: () throws -> Void) -> Bool {
+      do {
+        try change()
+        return false
+      } catch { return true }
+    }
+    let rejected =
+      fails { try v.add(secret("unsaved")) }
+      && fails { _ = try v.update(id: "kept") { $0.tokenValue = "synthetic-unsaved" } }
+      && fails { _ = try v.remove(id: "kept") }
+    v.touchUsed(id: "kept")
+    return rejected && v.all.map(\.id) == ["kept"]
+      && v.all[0].tokenValue == "synthetic-original" && v.all[0].lastUsedAt == nil
+  }
   check("external registry does not publish a failed write") {
     let store = try ExternalSecretStore(path: home + "/missing/external-secrets.enc")
     let now = Date()

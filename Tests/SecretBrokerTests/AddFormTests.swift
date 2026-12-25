@@ -1,4 +1,5 @@
 import AppKit
+import SecretBrokerCore
 import XCTest
 
 @testable import SecretBrokerApp
@@ -56,6 +57,79 @@ final class AddFormTests: XCTestCase {
   }
 
   @MainActor
+  func testMissingFieldsKeepTheSheetOpenWithTheDraft() async throws {
+    let draft = try await useSheet { sheet in
+      let fields = inputs(in: sheet)
+      fields["Value"]?.stringValue = "synthetic value"
+      try XCTUnwrap(button("Add", in: sheet)).performClick(nil)
+      XCTAssertNotNil(sheet.sheetParent)
+      XCTAssertEqual(message(in: sheet), "Enter a name.")
+      XCTAssertEqual(fields["Value"]?.stringValue, "synthetic value")
+
+      fields["Name"]?.stringValue = "fixture"
+      fields["Value"]?.stringValue = ""
+      try XCTUnwrap(button("Add", in: sheet)).performClick(nil)
+      XCTAssertNotNil(sheet.sheetParent)
+      XCTAssertEqual(message(in: sheet), "Enter a value.")
+
+      fields["Value"]?.stringValue = "synthetic value"
+      try XCTUnwrap(button("Add", in: sheet)).performClick(nil)
+    }
+    XCTAssertEqual(draft?.name, "fixture")
+  }
+
+  @MainActor
+  func testFailedSaveKeepsTheDraftForAnotherAttempt() async throws {
+    var attempts: [String] = []
+    let save: @MainActor (AddForm.Draft) async -> String? = { draft in
+      attempts.append(draft.value)
+      return attempts.count == 1 ? "The disk is full." : nil
+    }
+    let draft = try await useSheet(save: save) { sheet in
+      let fields = inputs(in: sheet)
+      fields["Name"]?.stringValue = "fixture"
+      fields["Value"]?.stringValue = "synthetic value"
+      let add = try XCTUnwrap(button("Add", in: sheet))
+      add.performClick(nil)
+      XCTAssertFalse(add.isEnabled)
+      try await settle { add.isEnabled }
+      XCTAssertNotNil(sheet.sheetParent)
+      XCTAssertEqual(message(in: sheet), "The disk is full.")
+      XCTAssertEqual(fields["Value"]?.stringValue, "synthetic value")
+      add.performClick(nil)
+    }
+    XCTAssertNotNil(draft)
+    XCTAssertEqual(attempts, ["synthetic value", "synthetic value"])
+  }
+
+  @MainActor
+  func testEditingShowsSettingsButNeverTheStoredValue() async throws {
+    let stored = CredentialMeta(
+      from: CredentialSet(
+        id: "fixture", name: "before", type: .token, scopes: ["api.example.test"],
+        source: "manual", sensitive: true, createdAt: Date(), tokenValue: "fictional-2026",
+        injectEnv: ["DEMO_TOKEN"]))
+    let draft = try await useSheet(editing: stored) { sheet in
+      let fields = inputs(in: sheet)
+      XCTAssertEqual(
+        Set(fields.keys), ["Name", "New value", "Environment variables", "Proxy header"])
+      XCTAssertEqual(fields["Name"]?.stringValue, "before")
+      XCTAssertEqual(fields["Environment variables"]?.stringValue, "DEMO_TOKEN")
+      XCTAssertEqual(fields["New value"]?.stringValue, "")
+      XCTAssertTrue(fields["New value"] is NSSecureTextField)
+      for view in descendants(sheet.contentView) {
+        guard let text = view as? NSTextField else { continue }
+        XCTAssertFalse((text.stringValue + (text.placeholderString ?? "")).contains("2026"))
+      }
+      fields["Name"]?.stringValue = "after"
+      try XCTUnwrap(button("Save", in: sheet)).performClick(nil)
+    }
+    XCTAssertEqual(draft?.name, "after")
+    XCTAssertEqual(draft?.value, "")
+    XCTAssertEqual(draft?.envNames, ["DEMO_TOKEN"])
+  }
+
+  @MainActor
   func testFocusingAFieldInAFormWindowScrollsItFullyIntoView() async {
     _ = NSApplication.shared
     let size = NSSize(width: 380, height: 140)
@@ -76,7 +150,11 @@ final class AddFormTests: XCTestCase {
   }
 
   @MainActor
-  private func useSheet(_ interact: (NSWindow) throws -> Void) async throws -> AddForm.Draft? {
+  private func useSheet(
+    editing: CredentialMeta? = nil,
+    save: @escaping @MainActor (AddForm.Draft) async -> String? = { _ in nil },
+    _ interact: (NSWindow) async throws -> Void
+  ) async throws -> AddForm.Draft? {
     _ = NSApplication.shared
     let parent = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
@@ -85,7 +163,7 @@ final class AddFormTests: XCTestCase {
     parent.orderFront(nil)
     defer { parent.orderOut(nil) }
 
-    let task = Task { await AddForm.run(on: parent) }
+    let task = Task { await AddForm.run(on: parent, editing: editing, save: save) }
     for _ in 0..<100 where parent.attachedSheet == nil {
       try await Task.sleep(for: .milliseconds(10))
     }
@@ -94,12 +172,25 @@ final class AddFormTests: XCTestCase {
       if sheet.sheetParent != nil { parent.endSheet(sheet, returnCode: .cancel) }
     }
     sheet.contentView?.layoutSubtreeIfNeeded()
-    try interact(sheet)
+    try await interact(sheet)
+    try await settle { sheet.sheetParent == nil }
     if sheet.sheetParent != nil {
       XCTFail("Form action did not close the sheet")
       parent.endSheet(sheet, returnCode: .cancel)
     }
     return await task.value
+  }
+
+  @MainActor
+  private func settle(_ condition: () -> Bool) async throws {
+    for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+  }
+
+  @MainActor
+  private func message(in window: NSWindow) -> String? {
+    descendants(window.contentView).compactMap { $0 as? NSTextField }.first {
+      $0.accessibilityIdentifier() == "form-problem" && !$0.isHiddenOrHasHiddenAncestor
+    }?.stringValue
   }
 
   @MainActor

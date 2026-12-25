@@ -693,6 +693,30 @@ role. Command Provider values cannot be revealed or copied because the vault
 never stores them. An External Secret can be revealed or copied only while a
 Ready or Stale value already exists in daemon memory; reveal never starts a Loader.
 
+### Edit a stored Secret
+
+`update_credential` changes a Secret entered with `add`. The daemon accepts it
+only from the signed App, and the CLI does not offer it. Browser sessions,
+Command Providers, and External Secrets are rejected with `INVALID_ARGS`.
+
+| Field | Effect |
+|---|---|
+| `credentialSetID` | Required. |
+| `name` | New name. |
+| `value` | New value. It must not be empty. |
+| `envNames` | Replaces the list. An empty array restores the default. |
+| `header` | Replaces the proxy header. An empty string restores the default. |
+
+An omitted field keeps its current value. The response contains the updated
+masked listing entry and never the old or new value. The daemon writes the vault
+before it applies the change, so a failed write changes nothing.
+
+Every change clears reusable approvals and cancels a pending request for the
+credential. Changing `value`, `envNames`, or `header` also revokes its active
+grants. The audit log records `credential-rename` when only the name changed and
+`credential-update` otherwise, without the value. A request that matches the
+stored settings succeeds without an audit event.
+
 ### Discovery and management
 
 ```text
@@ -705,6 +729,7 @@ panic
 import
 request-scope
 add
+update_credential (App only)
 get_external (App only)
 add_external (App only)
 update_external (App only)
