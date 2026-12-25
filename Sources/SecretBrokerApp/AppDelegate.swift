@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       activity.notices = auditNotices
     }
   }
+  /// Policies that an update made ask every time, until the user has seen them.
+  private var policyNotice: String?
   private var grantCount = 0
   /// Follows `grantCount`, but leaves out grants that last under a second.
   private var iconGrantCount = 0 {
@@ -60,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self?.daemon.confirmConnection()
         self?.manager?.serviceChanged()
         self?.activity.connected()
+        self?.checkPolicies()
       }
       self?.updateGrants(GrantsChanged(count: 0, nextExpiry: nil))
     }
@@ -137,6 +140,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu, "\(Self.auditTitle)…", #selector(showAuditNotices),
         symbol: "exclamationmark.triangle.fill")
     }
+    if policyNotice != nil, !Self.policyChangeSeen {
+      add(
+        menu, "\(Self.policyTitle)…", #selector(openPolicies), symbol: "slider.horizontal.3")
+    }
     menu.addItem(.separator())
     add(menu, "Open Credential Manager", #selector(openManager), key: "o", symbol: "macwindow")
     add(menu, "Connect Agents", #selector(openAgentConnection), symbol: "link")
@@ -204,6 +211,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let manager = manager ?? ManagerWindowController(client: client, daemon: daemon)
     self.manager = manager
     manager.show()
+  }
+
+  private static let policyTitle = "Some Policies Now Ask Every Time"
+
+  private static var policyChangeSeen: Bool {
+    FileManager.default.fileExists(atPath: PolicyWindowController.changeSeenMarker)
+  }
+
+  /// Tells the user once about modes that this version no longer offers. The
+  /// menu keeps the hint until the Policies window has shown the details.
+  private func checkPolicies() {
+    guard policyNotice == nil, !Self.policyChangeSeen else { return }
+    DispatchQueue.global().async { [client] in
+      let policies = client.oneShot(RPCRequest(op: "policy_list"))?.policies ?? []
+      guard let notice = Policy.changeNotice(policies) else { return }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.policyNotice == nil else { return }
+        self.policyNotice = notice
+        self.showFeedback(Self.policyTitle, detail: notice)
+      }
+    }
+  }
+
+  @objc private func openPolicies() {
+    openManager()
+    manager?.openPolicies()
   }
 
   private func updateGrants(_ change: GrantsChanged) {

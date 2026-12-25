@@ -23,10 +23,10 @@ fail() { echo "!! $*"; tail -20 "$LOG" "$TMP/last" 2>/dev/null; exit 1; }
 
 "$BIN/secretbrokerd" >"$TMP/daemon.log" 2>&1 & D=$!
 for _ in $(seq 1 100); do "$BIN/secretbroker" status >/dev/null 2>&1 && break; pause 0.1; done
-python3 scripts/mock-approver.py approve session 2>"$LOG" & M=$!
+python3 scripts/mock-approver.py approve window 2>"$LOG" & M=$!
 for _ in $(seq 1 100); do grep -q connected "$LOG" && break; pause 0.1; done
 printf 'fake-token\n' | "$BIN/secretbroker" add --name tok --scope example.com >/dev/null 2>&1
-"$BIN/secretbroker" policy set example.com --mode session >/dev/null
+"$BIN/secretbroker" policy set example.com --mode window --window 1h >/dev/null
 
 script() { printf '#!/bin/sh\necho "%s $*"\n' "$2" >"$1"; chmod +x "$1"; }
 prompts() { grep -c 'request kind=release' "$LOG" || true; }
@@ -50,7 +50,10 @@ expect() {
 }
 
 for CLIENT in cli mcp; do
-  "$BIN/secretbroker" policy set example.com --mode session >/dev/null  # clears cached approvals
+  # Each MCP call here starts a new server, and a server reuses only its own
+  # approvals. scripts/test-approval-reuse.py checks one that keeps running.
+  AGAIN=0; [ "$CLIENT" = cli ] || AGAIN=1
+  "$BIN/secretbroker" policy set example.com --mode window --window 1h >/dev/null  # clears cached approvals
   script "$TMP/a/deploy.sh" a; script "$TMP/b/deploy.sh" b
   script "$TMP/bin1/mytool" one; script "$TMP/bin2/mytool" two
 
@@ -58,15 +61,15 @@ for CLIENT in cli mcp; do
   expect 1 ./deploy.sh ran; grep -q 'a ran' "$TMP/last" || fail "$CLIENT: output"
   shows "Directory: $TMP/a"
   shows "Program: $TMP/a/deploy.sh"
-  expect 0 ./deploy.sh ran
+  expect $AGAIN ./deploy.sh ran
   cd "$TMP/b"; expect 1 ./deploy.sh ran
-  cd "$TMP/a"; expect 0 ./deploy.sh ran
+  cd "$TMP/a"; expect $AGAIN ./deploy.sh ran
   echo "# changed" >>deploy.sh; expect 1 ./deploy.sh ran
   echo "PASS: $CLIENT: another directory or changed content needs a new approval"
 
   PATH="$TMP/bin1:$PATH" expect 1 mytool
   shows "Program: $TMP/bin1/mytool"
-  PATH="$TMP/bin1:$PATH" expect 0 mytool
+  PATH="$TMP/bin1:$PATH" expect $AGAIN mytool
   PATH="$TMP/bin2:$PATH" expect 1 mytool
   expect 1 /bin/sh deploy.sh
   shows "Script: $TMP/a/deploy.sh"

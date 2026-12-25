@@ -73,7 +73,7 @@ audited add n/a OK demo
 widening() {
     local want=$1
     expect "$want" "$SB" scope add "$ID" two.example
-    expect "$want" "$SB" policy set '*' --mode session
+    expect "$want" "$SB" policy set '*' --mode window --window 1h
     expect "$want" "$SB" import --scope .login.example --name login
     expect "$want" "$SB" rm "$ID"
 }
@@ -92,7 +92,7 @@ echo "PASS: nothing changed and every attempt was audited"
 echo "### TEST 2: an App without management approvals fails closed ###"
 SECRETBROKER_TEST_LEGACY_APPROVER=1 approver approve
 expect 14 "$SB" scope add "$ID" two.example
-expect 14 "$SB" policy set '*' --mode session
+expect 14 "$SB" policy set '*' --mode window --window 1h
 expect 14 "$SB" rm "$ID"
 [ "$(vault_state)" = "$BEFORE" ] && [ "$(prompts)" = 0 ]
 stop_approver
@@ -108,7 +108,7 @@ for item in "scope-add demo" "policy-set each-time" "import login.example" "rm d
     audited "$1" denied APPROVAL_DENIED "$2"
 done
 grep -q 'be used for: two.example' "$LOG"
-grep -q 'Any other host, any other client: each-time to session' "$LOG"
+grep -q 'Any other host, any other client: each-time to window 3600s' "$LOG"
 grep -q 'Permanently delete credential “demo” (one.example)' "$LOG"
 echo "PASS: four prompts, four audited denials, no change"
 
@@ -136,8 +136,8 @@ echo "### TEST 5: approved changes apply and are audited ###"
 approver approve
 expect 0 "$SB" scope add "$ID" two.example
 audited scope-add approved OK two.example
-expect 0 "$SB" policy set '*' --mode session
-audited policy-set approved OK 'each-time to session'
+expect 0 "$SB" policy set '*' --mode window --window 1h
+audited policy-set approved OK 'each-time to window 3600s'
 expect 0 "$SB" import --scope .login.example --name login
 audited import approved OK login.example
 "$SB" list | grep -q 'one.example,two.example'
@@ -151,7 +151,7 @@ audited release n/a OK one.example
 expect 0 "$SB" scope rm "$ID" two.example
 audited scope-rm n/a OK two.example
 expect 0 "$SB" policy set one.example --mode each-time
-audited policy-set n/a OK 'session to each-time'
+audited policy-set n/a OK 'window 3600s to each-time'
 expect 0 "$SB" panic
 audited panic n/a OK '*'
 [ "$(prompts)" = "$COUNT" ]
@@ -160,22 +160,20 @@ echo "PASS: no prompt for narrowing changes"
 echo "### TEST 7: removing a strict rule that exposes a looser one prompts ###"
 expect 0 "$SB" policy rm one.example
 [ "$(prompts)" = "$((COUNT + 1))" ]
-audited policy-rm approved OK 'each-time to session'
+audited policy-rm approved OK 'each-time to window 3600s'
 expect 0 "$SB" policy rm '*'
 [ "$(prompts)" = "$((COUNT + 1))" ]
-audited policy-rm n/a OK 'session to each-time'
+audited policy-rm n/a OK 'window 3600s to each-time'
 expect 0 "$SB" policy set one.example --mode window --window 1m
 expect 0 "$SB" policy set one.example --mode window --window 2m
 [ "$(prompts)" = "$((COUNT + 3))" ]
 expect 0 "$SB" policy set one.example --mode window --window 30s
 [ "$(prompts)" = "$((COUNT + 3))" ]
-expect 0 "$SB" policy set one.example --mode auto
+expect 0 "$SB" policy set one.example --mode each-time
 [ "$(prompts)" = "$((COUNT + 3))" ]
-expect 0 "$SB" policy set one.example --mode session
-expect 0 "$SB" policy set one.example --mode auto
 expect 0 "$SB" policy set one.example --mode window --window 9h
-[ "$(prompts)" = "$((COUNT + 5))" ]
-audited policy-set approved OK 'auto to window 32400s'
+[ "$(prompts)" = "$((COUNT + 4))" ]
+audited policy-set approved OK 'each-time to window 32400s'
 echo "PASS: only changes that ask less often prompted"
 
 echo "### TEST 8: a new credential cannot take an existing name ###"
@@ -196,7 +194,7 @@ echo "### TEST 9: a change made in the App does not prompt twice ###"
 cp "$SB" "$TMP/SecretBrokerDev"
 approver deny
 COUNT=$(prompts)
-expect 0 "$TMP/SecretBrokerDev" policy set one.example --mode session
+expect 0 "$TMP/SecretBrokerDev" policy set one.example --mode window --window 1h
 expect 0 "$TMP/SecretBrokerDev" rm "$ID"
 [ "$(prompts)" = "$COUNT" ]
 "$SB" audit --json | python3 -c '
@@ -207,18 +205,20 @@ assert "demo" in last["scope"] and last["client"]["role"] == "app", last'
 "$SB" audit --verify | grep -q 'audit chain OK'
 echo "PASS: App changes audited as made in the App"
 
-echo "### TEST 10: an auto policy saved by an earlier version asks before reuse ###"
+echo "### TEST 10: policies saved by an earlier version ask before reuse ###"
 stop_approver
-kill "$DPID"; wait "$DPID" 2>/dev/null || true
-printf '%s\n' '[{"defaultTTL":300,"clientLabel":"*","scope":"old.example","mode":"auto","defaultMaxUses":1}]' \
-    >"$SECRETBROKER_HOME/policies.json"
-"$BIN/secretbrokerd" >"$TMP/daemon.log" 2>&1 & DPID=$!
-for _ in $(seq 1 40); do "$SB" status >/dev/null 2>&1 && break; pause 0.2; done
-"$SB" policy list | grep -q 'old.example.*auto'
-expect 14 "$SB" policy set old.example --mode session
-expect 14 "$SB" policy set old.example --mode window --window 9h
-"$SB" policy list | grep -q 'old.example.*auto'
-expect 0 "$SB" policy set old.example --mode each-time
+for mode in auto session; do
+    kill "$DPID"; wait "$DPID" 2>/dev/null || true
+    printf '[{"defaultTTL":300,"clientLabel":"*","scope":"old.example","mode":"%s","defaultMaxUses":1}]\n' \
+        "$mode" >"$SECRETBROKER_HOME/policies.json"
+    "$BIN/secretbrokerd" >"$TMP/daemon.log" 2>&1 & DPID=$!
+    for _ in $(seq 1 40); do "$SB" status >/dev/null 2>&1 && break; pause 0.2; done
+    "$SB" policy list | grep -q "old.example.*= each-time (was $mode)"
+    expect 14 "$SB" policy set old.example --mode window --window 1s
+    "$SB" policy list | grep -q "old.example.*= each-time (was $mode)"
+    expect 0 "$SB" policy set old.example --mode each-time
+    "$SB" policy list | grep -q 'old.example.*= each-time$'
+done
 echo "PASS: the saved policy is compared by its effect"
 
 echo

@@ -582,24 +582,22 @@ public func runCoreChecks() -> [String] {
     return seen.contains("2") && !seen.contains("\(inheritable)")
   }
   check("several credentials follow the strictest policy") {
-    func strictest(_ entries: [(PolicyMode, Int?, Bool)]) -> Policy {
+    func strictest(_ entries: [(PolicyMode, Int?)]) -> Policy {
       PolicyRules.strictest(
         entries.enumerated().map { index, entry in
-          let policy = Policy(
+          Policy(
             scope: "\(index)", clientLabel: "*", mode: entry.0, window: entry.1,
             defaultTTL: 100 - index, defaultMaxUses: 5 - index)
-          return (policy, entry.2)
         }, scope: "joined")
     }
-    let mixed = strictest([(.session, nil, true), (.window, 600, true), (.window, 60, true)])
+    let mixed = strictest([(.window, 900), (.window, 600), (.window, 60)])
     return mixed.mode == .window && mixed.window == 60 && mixed.defaultTTL == 98
       && mixed.defaultMaxUses == 3
-      && strictest([(.session, nil, true), (.session, nil, true)]).mode == .session
-      && strictest([(.session, nil, true), (.eachTime, nil, true)]).mode == .eachTime
-      && strictest([(.session, nil, true), (.auto, nil, true)]).mode == .eachTime
-      && strictest([(.session, nil, true), (.auto, nil, false)]).mode == .session
-      && strictest([(.auto, nil, false), (.auto, nil, false)]).mode == .auto
-      && strictest([(.session, nil, true), (.window, 0, true)]).mode == .eachTime
+      && strictest([(.window, 60), (.eachTime, nil)]).mode == .eachTime
+      && strictest([(.window, 60), (.window, 0)]).mode == .eachTime
+      && strictest([(.window, 60), (.session, nil)]).mode == .eachTime
+      && strictest([(.window, 60), (.auto, nil)]).mode == .eachTime
+      && strictest([(.session, nil), (.auto, nil)]).mode == .eachTime
       && strictest([]).mode == .eachTime
   }
   check("policy changes that ask less often are reported for every affected lookup") {
@@ -612,7 +610,7 @@ public func runCoreChecks() -> [String] {
       PolicyRules.loosened(from: old, to: new).map { "\($0.scope)|\($0.clientLabel)" }
     }
     let strict = policy("a", "*", .eachTime)
-    let global = policy("*", "*", .session)
+    let global = policy("*", "*", .window, 60)
     return loosened([], [global]) == ["*|*"]
       && loosened([global], []).isEmpty
       && loosened([global], [global, strict]).isEmpty
@@ -620,15 +618,68 @@ public func runCoreChecks() -> [String] {
       // The host rule outranks a stricter client rule.
       && loosened(
         [global, policy("*", "c", .eachTime)],
-        [global, policy("*", "c", .eachTime), policy("a", "*", .session)]) == ["a|c"]
+        [global, policy("*", "c", .eachTime), policy("a", "*", .window, 60)]) == ["a|c"]
       && loosened([policy("a", "*", .window, 60)], [policy("a", "*", .window, 61)]) == ["a|*"]
       && loosened([policy("a", "*", .window, 60)], [policy("a", "*", .window, 59)]).isEmpty
-      // `auto` asks every time, so leaving it for reuse is looser.
-      && loosened([policy("a", "*", .auto)], [policy("a", "*", .session)]) == ["a|*"]
-      && loosened([policy("a", "*", .auto)], [policy("a", "*", .window, 60)]) == ["a|*"]
-      && loosened([policy("a", "*", .session)], [policy("a", "*", .auto)]).isEmpty
-      && loosened([policy("a", "*", .eachTime)], [policy("a", "*", .auto)]).isEmpty
-      && loosened([policy("a", "*", .auto)], [policy("a", "*", .eachTime)]).isEmpty
+      // Saved modes that are no longer available ask every time.
+      && [.session, .auto].allSatisfy { mode in
+        loosened([policy("a", "*", mode).current], [policy("a", "*", .window, 1)]) == ["a|*"]
+          && loosened([policy("a", "*", mode).current], [strict]).isEmpty
+      }
+  }
+  check("only the current policy modes can be set") {
+    PolicyMode.offered == [.eachTime, .window]
+      && PolicyMode.offered.allSatisfy { (try? PolicyMode(setting: $0.rawValue)) == $0 }
+      && ["session", "auto", "", "always"].allSatisfy { (try? PolicyMode(setting: $0)) == nil }
+  }
+  check("policies of earlier versions ask every time and keep everything else") {
+    let saved = #"""
+      [{"scope":"a","clientLabel":"c","mode":"session","window":60,"defaultTTL":7,"defaultMaxUses":9},
+       {"scope":"b","clientLabel":"*","mode":"window","window":60,"defaultTTL":7,"defaultMaxUses":9}]
+      """#
+    guard let policies = try? WireJSON.decoder.decode([Policy].self, from: Data(saved.utf8)),
+      let read = policies.first?.current
+    else { return false }
+    var expected = policies[0]
+    expected.mode = .eachTime
+    expected.replacedMode = .session
+    return read == expected && read.current == read && policies[1].current == policies[1]
+      && read.window == 60 && read.defaultTTL == 7 && read.defaultMaxUses == 9
+  }
+  check("an approval is reused by the same running program only") {
+    func identity(
+      _ role: ClientRole, session: String?, pid: Int = 7, label: String = "agent",
+      code: String = "c"
+    ) -> String? {
+      PolicyRules.reuseIdentity(
+        ClientIdentity(
+          declaredLabel: label, uid: 1, pid: pid, exePath: "/x", codeSignature: code,
+          trusted: true, codeIdentifier: "com.secretbroker.\(role.rawValue)", sessionID: session,
+          role: role))
+    }
+    let server = identity(.mcp, session: "first")
+    return server != nil && server == identity(.mcp, session: "first", label: "other")
+      // The same process number, but another program.
+      && server != identity(.mcp, session: "second")
+      && server != identity(.mcp, session: "first", code: "d")
+      && identity(.mcp, session: nil) == nil && identity(.other, session: nil) == nil
+      && identity(.other, session: "first") != identity(.other, session: "second")
+      // Each command-line call is a new process.
+      && identity(.cli, session: "first") == identity(.cli, session: "second", pid: 8)
+      && identity(.cli, session: "first") != identity(.cli, session: "first", code: "d")
+      && identity(.cli, session: "first") != server
+  }
+  check("records of session and automatic approvals keep their wording") {
+    let reused = activityEvent(issuedVia: "session", detail: #"{"reusedApproval":true}"#)
+    let change = activityEvent(mode: "policy-set", scope: "a.test [*]: session to auto")
+    return ActivityText.approval(activityEvent(issuedVia: "session"))
+      == "Approved until SecretBroker quits."
+      && ActivityText.approval(reused) == "Reused an earlier approval without asking."
+      && ActivityText.approval(activityEvent(issuedVia: "auto"))
+        == "Allowed by a policy without asking."
+      && ActivityText.subject(change)
+        == "a.test, any client: from “once per session” to “without asking”"
+      && reused.kept == .use && activityEvent(issuedVia: "session", detail: "{}").kept == .approval
   }
   check("registered command steps retain their daemon hash binding") {
     let step = CommandStep(

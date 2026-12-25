@@ -138,7 +138,7 @@ def run(directory):
                 op="add", name="before", value="original-value", scopes=[scope],
                 envNames=["OLD_TOKEN"],
             ))["credentials"][0]["id"]
-            prompted("once", op="policy_set", scope=scope, policyMode="session")
+            prompted("once", op="policy_set", scope=scope, policyMode="window", window="1h")
             # Reusable approvals require the client to bind the program and directory.
             program = "/usr/bin/true"
             digest = hashlib.sha256(Path(program).read_bytes()).hexdigest()
@@ -160,8 +160,8 @@ def run(directory):
             assert stored()["name"] == "before"
             print("PASS: only the App can edit a stored Secret")
 
-            assert injects(prompted("session", **execute), "OLD_TOKEN", "original-value")
-            assert succeeds(rpc(**execute))["grant"]["issuedVia"] == "session"
+            assert injects(prompted("window", **execute), "OLD_TOKEN", "original-value")
+            assert succeeds(rpc(**execute))["grant"]["issuedVia"] == "window"
             prompted("once", **grant)
 
             succeeds(edit(name="after"))
@@ -169,13 +169,13 @@ def run(directory):
             assert rpc(op="status")["status"]["activeGrants"] > 0
             active = succeeds(rpc(op="list_grants"))["activeGrants"]["grants"]
             assert active and {item["credentialName"] for item in active} == {"after"}, active
-            prompted("session", **execute)
+            prompted("window", **execute)
             print("PASS: a rename keeps grants and asks again under the new name")
 
             proxy = prompted("once", **grant)
             state = prompted("once", op="state", scope=scope)
             assert Path(state["stateFile"]["path"]).exists()
-            assert succeeds(rpc(**execute))["grant"]["issuedVia"] == "session"
+            assert succeeds(rpc(**execute))["grant"]["issuedVia"] == "window"
             waiting = Channel(path)
             waiting.send(**(grant | {"maxUses": 6}))
             pending = approver.read()
@@ -197,23 +197,23 @@ def run(directory):
                 assert error.code == 404 and b"unknown grant" in error.read()
             else:
                 raise AssertionError("a revoked proxy grant still worked")
-            assert injects(prompted("session", **execute), "OLD_TOKEN", "replacement-value")
+            assert injects(prompted("window", **execute), "OLD_TOKEN", "replacement-value")
             print("PASS: a new value ends cached approvals, pending prompts and active grants")
 
             for change in ({"envNames": ["NEW_TOKEN"]}, {"header": "X-API-Key"}):
                 prompted("once", **grant)
                 succeeds(edit(**change))
                 assert rpc(op="status")["status"]["activeGrants"] == 0
-                assert injects(prompted("session", **execute), "NEW_TOKEN", "replacement-value")
+                assert injects(prompted("window", **execute), "NEW_TOKEN", "replacement-value")
             meta = stored()
             assert meta["injectEnv"] == ["NEW_TOKEN"] and meta["injectHeader"] == "X-API-Key"
             succeeds(edit(envNames=[], header=""))
             meta = stored()
             assert "injectEnv" not in meta and "injectHeader" not in meta
 
-            prompted("session", **execute)
+            prompted("window", **execute)
             succeeds(edit(name="after", envNames=[], header=""))
-            assert succeeds(rpc(**execute))["grant"]["issuedVia"] == "session"
+            assert succeeds(rpc(**execute))["grant"]["issuedVia"] == "window"
             print("PASS: delivery changes revoke; saving without a change does not")
 
             for change in (
@@ -232,7 +232,7 @@ def run(directory):
                 assert "already exists" in response["error"]["message"], response
                 assert stored() == before
             response = succeeds(rpc(**execute))
-            assert response["grant"]["issuedVia"] == "session"
+            assert response["grant"]["issuedVia"] == "window"
             assert injects(response, "SECRETBROKER_TOKEN", "replacement-value")
             print("PASS: a rename cannot take a name that another credential uses")
 

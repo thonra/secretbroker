@@ -16,7 +16,9 @@ final class PolicyStore {
     }
     do {
       let data = try Data(contentsOf: URL(fileURLWithPath: path))
-      self.policies = try WireJSON.decoder.decode([Policy].self, from: data)
+      // The file keeps its contents until the next change, so that an earlier
+      // version still finds what the user chose there.
+      self.policies = try WireJSON.decoder.decode([Policy].self, from: data).map(\.current)
     } catch {
       throw SBError(
         .internal,

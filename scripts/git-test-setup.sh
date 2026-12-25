@@ -40,10 +40,10 @@ for _ in $(seq 1 100); do
   pause 0.1
 done
 INSIDE="127.0.0.1:$(cat "$TMP/in.port")"; OUTSIDE="127.0.0.1:$(cat "$TMP/out.port")"
-python3 "$SCRIPTS/mock-approver.py" approve session 2>"$APPROVER_LOG" & M=$!
+python3 "$SCRIPTS/mock-approver.py" approve window 2>"$APPROVER_LOG" & M=$!
 for _ in $(seq 1 50); do grep -q connected "$APPROVER_LOG" && break; pause 0.1; done
 printf 'fake-git-token\n' | "$BIN/secretbroker" add --name git --scope "$INSIDE" 2>/dev/null >/dev/null
-"$BIN/secretbroker" policy set "$INSIDE" --mode session >/dev/null
+"$BIN/secretbroker" policy set "$INSIDE" --mode window --window 1h >/dev/null
 
 prompts() { grep -c 'request kind=release' "$APPROVER_LOG" || true; }
 sbgit() { "$BIN/secretbroker" git --scope "$INSIDE" -- "$@" >"$TMP/last" 2>&1; }

@@ -329,11 +329,11 @@ class ActivityTest(unittest.TestCase):
     def test_remembered_approval_is_listed_and_can_be_ended(self):
         self.start()
         self.add()
-        self.ok(op="policy_set", scope=SCOPE, policyMode="session")
+        self.ok(op="policy_set", scope=SCOPE, policyMode="window", window="1h")
         grant = self.ok(op="grant", scope=SCOPE)["grant"]["grantID"]
         remembered = [item for item in self.grants() if item["kind"] == "remembered-approval"]
         self.assertEqual(len(remembered), 1)
-        self.assertNotIn("expiresAt", remembered[0])
+        self.assertIn("expiresAt", remembered[0])
         # The CLI releases its grant after every command; that must keep the approval.
         self.ok(op="release", grantID=grant)
         self.assertEqual([item["id"] for item in self.grants()], [remembered[0]["id"]])
@@ -345,7 +345,7 @@ class ActivityTest(unittest.TestCase):
     def test_ending_a_grant_in_the_app_also_forgets_its_approval(self):
         self.start()
         self.add()
-        self.ok(op="policy_set", scope=SCOPE, policyMode="session")
+        self.ok(op="policy_set", scope=SCOPE, policyMode="window", window="1h")
         grant = self.ok(op="grant", scope=SCOPE)["grant"]["grantID"]
         # Debug builds derive the App role from the executable name.
         app = self.root / "SecretBrokerDev"
@@ -376,7 +376,7 @@ class ActivityTest(unittest.TestCase):
     def test_ending_everything_empties_the_list(self):
         self.start()
         self.add()
-        self.ok(op="policy_set", scope=SCOPE, policyMode="session")
+        self.ok(op="policy_set", scope=SCOPE, policyMode="window", window="1h")
         for _ in range(2):
             self.ok(op="grant", scope=SCOPE)
         self.ok(op="panic")
@@ -432,7 +432,7 @@ class ActivityTest(unittest.TestCase):
         self.start(SECRETBROKER_AUDIT_MAX_BYTES=str(self.LIMIT))
         self.add()
         self.ok(op="policy_set", scope="other.example", policyMode="each-time")
-        self.ok(op="policy_set", scope=SCOPE, policyMode="session")
+        self.ok(op="policy_set", scope=SCOPE, policyMode="window", window="1h")
         self.flood(300, op="grant", scope=SCOPE)
         events, coverage = self.history()
         modes = [event["mode"] for event in events]

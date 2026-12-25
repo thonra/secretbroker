@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Headless stand-in for SecretBroker.app's approver channel.
-Usage: mock-approver.py <approve|deny|ignore> [once|window|session]
+Usage: mock-approver.py <approve|deny|ignore> [once|window]
 (reads $SECRETBROKER_SOCK; runs $SECRETBROKER_TEST_APPROVER_HOOK, if it exists,
 before each decision so a test can change files while a prompt is open)"""
 import json, os, socket, subprocess, sys

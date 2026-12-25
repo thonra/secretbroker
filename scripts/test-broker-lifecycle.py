@@ -159,21 +159,12 @@ def run(directory):
             assert datetime.datetime.fromisoformat(
                 prompt["deadline"].replace("Z", "+00:00")
             ).timestamp() > time.time()
-            decision(prompt, "session")
+            decision(prompt, "window")
             granted = succeeds(request.read())["grant"]
             assert granted["maxUses"] == 3 and granted["issuedVia"] == "each-time"
             request.close()
 
-            succeeds(approve(op="policy_set", scope=scope, policyMode="session"))
-            request = start(**grant)
-            prompt = approver.read()
-            assert prompt["allowedGrants"] == ["once", "session"]
-            decision(prompt, "session")
-            succeeds(request.read())
-            request.close()
-            assert succeeds(rpc(**grant))["grant"]["issuedVia"] == "session"
-            succeeds(approve(**(grant | {"maxUses": 4})))
-            succeeds(rpc(op="policy_set", scope=scope, policyMode="window", window="2m"))
+            succeeds(approve(op="policy_set", scope=scope, policyMode="window", window="2m"))
             request = start(**grant)
             request.socket.shutdown(socket.SHUT_WR)
             prompt = approver.read()
@@ -183,6 +174,7 @@ def run(directory):
             assert succeeds(request.read())["grant"]["issuedVia"] == "window"
             request.close()
             assert succeeds(rpc(**grant))["grant"]["issuedVia"] == "window"
+            succeeds(approve(**(grant | {"maxUses": 4})))
             print("PASS: approval displays effective scope, TTL, uses and policy-bound reuse")
 
             request = start(**(grant | {"maxUses": 9}))
@@ -250,7 +242,7 @@ def run(directory):
             assert approver.read(timeout=2) == {
                 "op": "approval_cancelled", "id": pending_prompt["id"], "reason": "cancelled"
             }
-            decision(pending_prompt, "session")
+            decision(pending_prompt, "window")
             fails_with(pending.read(), "APPROVAL_DENIED")
             pending.close()
             assert rpc(op="status")["status"]["activeGrants"] == 0
@@ -319,7 +311,7 @@ def run(directory):
             }
             fails_with(timed.read(), "APPROVAL_TIMEOUT")
             timed.close()
-            decision(expiring, "session")
+            decision(expiring, "window")
             succeeds(approve(**grant))
             print("PASS: MCP cancellation and timeout retire the matching App prompt")
 

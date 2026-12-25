@@ -9,7 +9,10 @@ extension NSToolbarItem.Identifier {
 
 extension Policy {
   /// How often a matching request asks, without the CLI's mode names.
-  var frequencyTitle: String { Self.frequencyTitle(for: mode) }
+  var frequencyTitle: String {
+    Self.frequencyTitle(for: mode)
+      + (replacedMode.map { " (was “\(Self.frequencyTitle(for: $0))”)" } ?? "")
+  }
 
   /// The reuse period, which only time-limited policies have.
   var periodTitle: String {
@@ -20,20 +23,34 @@ extension Policy {
   static func frequencyTitle(for mode: PolicyMode) -> String {
     switch mode {
     case .eachTime: return "Every time"
-    case .session: return "Once per session"
     case .window: return "Once per period"
+    // No longer offered. These name what an earlier version saved.
+    case .session: return "Once per session"
     case .auto: return "Without asking"
     }
   }
+
+  /// Explains policies that ask more often than when they were saved.
+  static func changeNotice(_ policies: [Policy]) -> String? {
+    let count = policies.filter { $0.replacedMode != nil }.count
+    guard count > 0 else { return nil }
+    return (count == 1 ? "1 policy now asks every time." : "\(count) policies now ask every time.")
+      + " “Once per session” and “Without asking” are no longer available. To reuse an approval "
+      + "for a limited time, add the policy again with “Once per period”."
+  }
 }
 
-/// Approval-policy manager: which (scope × client) auto-approves, prompts each
-/// time, or holds a session/window. Mirrors `secretbroker policy set/rm/list`.
+/// Approval-policy manager: which (scope × client) asks every time, or reuses an
+/// approval for a period. Mirrors `secretbroker policy set/rm/list`.
 final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   NSWindowDelegate, NSToolbarDelegate
 {
+  /// Exists once the user has seen which policies a new version changed.
+  static var changeSeenMarker: String { "\(Contract.supportDir)/policy-change-seen" }
+
   private let client: ApproverClient
-  private var window: NSWindow!
+  private(set) var window: NSWindow!
+  private let notice = UI.label("", size: 12)
   private var table: NSTableView!
   private var toolbarItems: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
   private var hasPresented = false
@@ -53,6 +70,10 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     reload()
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
+    if !notice.isHidden {
+      FileManager.default.createFile(
+        atPath: Self.changeSeenMarker, contents: nil, attributes: [.posixPermissions: 0o600])
+    }
   }
 
   private func buildWindow() {
@@ -74,10 +95,7 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     window.toolbarStyle = .unified
 
     let content = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
-    content.autoresizingMask = [.width, .height]
-
-    let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: w, height: h - 28))
-    scroll.autoresizingMask = [.width, .height]
+    let scroll = NSScrollView(frame: content.bounds)
     scroll.hasVerticalScroller = true
     scroll.borderType = .noBorder
     table = NSTableView(frame: scroll.bounds)
@@ -85,8 +103,8 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     table.usesAlternatingRowBackgroundColors = true
     table.rowHeight = 26
     for (id, title, width) in [
-      ("scope", "Scope", CGFloat(160)), ("client", "Client", 140),
-      ("mode", "Asks", 110), ("window", "Period", 130),
+      ("scope", "Scope", CGFloat(145)), ("client", "Client", 135),
+      ("mode", "Asks", 220), ("window", "Period", 80),
     ] {
       let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
       col.title = title
@@ -96,17 +114,29 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     table.dataSource = self
     table.delegate = self
     scroll.documentView = table
-    content.addSubview(scroll)
 
-    let hint = NSTextField(
-      labelWithString: "Policies control approval prompts by scope and client. "
-        + "Use * for any client; specific rules take precedence."
-    )
-    hint.frame = NSRect(x: 14, y: 6, width: w - 28, height: 16)
-    hint.autoresizingMask = [.width, .maxYMargin]
-    hint.font = .systemFont(ofSize: 11)
-    hint.textColor = .secondaryLabelColor
-    content.addSubview(hint)
+    let hint = UI.label(
+      "Policies control approval prompts by scope and client. "
+        + "Use * for any client; specific rules take precedence.",
+      size: 11, color: .secondaryLabelColor)
+    let footer = UI.verticalStack([notice, hint], spacing: 6)
+    for view in [scroll, footer] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      content.addSubview(view)
+    }
+    for label in [notice, hint] {
+      label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      label.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
+    }
+    NSLayoutConstraint.activate([
+      scroll.topAnchor.constraint(equalTo: content.topAnchor),
+      scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -8),
+      footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+      footer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+      footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
+    ])
 
     window.contentView = content
   }
@@ -141,7 +171,14 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
   }
 
   private func reload() {
-    rows = client.oneShot(RPCRequest(op: "policy_list"))?.policies ?? []
+    display(client.oneShot(RPCRequest(op: "policy_list"))?.policies ?? [])
+  }
+
+  func display(_ policies: [Policy]) {
+    rows = policies
+    let change = Policy.changeNotice(policies)
+    notice.stringValue = change ?? ""
+    notice.isHidden = change == nil
     table.reloadData()
     toolbarItems[.pDelete]?.isEnabled = selected != nil
   }
@@ -242,7 +279,7 @@ enum PolicyForm {
     client.stringValue = "*"
     client.placeholderString = "* = any client"
     let mode = NSPopUpButton()
-    let modes: [PolicyMode] = [.eachTime, .session, .window, .auto]
+    let modes = PolicyMode.offered
     mode.addItems(withTitles: modes.map(Policy.frequencyTitle(for:)))
     let window = NSTextField()
     window.placeholderString = "For example, 5m (Once per period only)"
@@ -268,8 +305,8 @@ enum PolicyForm {
     let alert = NSAlert()
     alert.messageText = "Add or Update Policy"
     alert.informativeText =
-      "Without asking skips prompts, but sensitive credentials still ask every time. "
-      + "Client labels are self-reported and do not authenticate callers."
+      "Once per period reuses an approval for identical requests. Each running MCP server asks "
+      + "for itself. Client labels are self-reported and do not authenticate callers."
     alert.icon = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
     alert.accessoryView = grid
     alert.addButton(withTitle: "Save")

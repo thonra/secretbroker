@@ -401,7 +401,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     }
   }
 
-  @objc private func openPolicies() { policyWindow.show(from: window) }
+  @objc func openPolicies() { policyWindow.show(from: window) }
   @objc private func openLoaders() { loaderWindow.show(from: window) }
 
   @objc private func primaryAction() {

@@ -9,8 +9,8 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertEqual(ApprovalPanel.Grant.available(for: request(["once"])), [.once])
     XCTAssertEqual(
       ApprovalPanel.Grant.available(for: request(["once", "window"])), [.once, .window])
-    XCTAssertEqual(
-      ApprovalPanel.Grant.available(for: request(["once", "session"])), [.once, .session])
+    // Older daemons can still list "session", which is no longer offered.
+    XCTAssertEqual(ApprovalPanel.Grant.available(for: request(["once", "session"])), [.once])
     XCTAssertEqual(
       ApprovalPanel.Grant.available(for: request(["session", "window", "once"])), [.once])
     XCTAssertEqual(
@@ -196,7 +196,7 @@ final class ApprovalPanelTests: XCTestCase {
     _ = NSApplication.shared
     let name = String(repeating: "production-deployment-token-", count: 8) + "east"
     let warnings = (1...4).map { "Warning \($0) " + String(repeating: "wide text ", count: 20) }
-    var request = request(["once", "window", "session"], credentialName: name)
+    var request = request(["once", "window"], credentialName: name)
     request.clientLabel = "Fixture agent"
     request.deadline = Date()
     request.summary =
@@ -397,7 +397,7 @@ final class ApprovalPanelTests: XCTestCase {
       + "\nProgram: /tmp/deploy.sh"
   ) throws -> [NSView] {
     _ = NSApplication.shared
-    var request = request(["once", "session"])
+    var request = request(["once", "window"])
     request.credentials = uses
     request.summary = summary
     request.clientIdentity = "com.example.fixture"

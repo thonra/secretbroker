@@ -84,8 +84,7 @@ final class Approval {
     let operation: String
     let issuedVia: String
     let startedAt: Date
-    /// Nil for a session approval.
-    let expiresAt: Date?
+    let expiresAt: Date
     var credentials: [CredentialUse]?
   }
 
@@ -109,7 +108,7 @@ final class Approval {
   }
 
   func decide(
-    _ context: BrokerState.Request, scopeDisplay: String, label: String, identityKey: String,
+    _ context: BrokerState.Request, scopeDisplay: String, label: String,
     identityDisplay: String, mode: PolicyMode, requestMode: String, sensitive: Bool,
     credentialName: String, credentialFingerprint: String, requestFingerprint: String,
     policyWindowSecs: Int, requestSummary: String, reason: String,
@@ -119,60 +118,52 @@ final class Approval {
     validate: () throws -> Void
   ) throws -> Decision {
     try context.check()
-    let effective: PolicyMode =
-      (sensitive && mode == .auto) || (mode == .window && policyWindowSecs <= 0)
-      ? .eachTime : mode
-    let key = WindowKey(
-      scope: scopeDisplay, identity: identityKey, mode: requestMode,
-      credentialFingerprint: credentialFingerprint, requestFingerprint: requestFingerprint)
-    if effective == .auto { return .approved("auto") }
-    if let decision = cachedDecision(key: key, mode: effective) { return decision }
+    // Nil when this request must ask, whatever was approved before.
+    var key: WindowKey?
+    if mode == .window, policyWindowSecs > 0, let identity = PolicyRules.reuseIdentity(client) {
+      key = WindowKey(
+        scope: scopeDisplay, identity: identity, mode: requestMode,
+        credentialFingerprint: credentialFingerprint, requestFingerprint: requestFingerprint)
+    }
+    if let decision = cachedDecision(key: key) { return decision }
 
-    var allowed = ["once"]
-    if effective == .session { allowed.append("session") }
-    if effective == .window { allowed.append("window") }
+    let allowed = key == nil ? ["once"] : ["once", "window"]
     let request = ApprovalRequest(
       id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label, mode: requestMode,
       sensitive: sensitive, credentialName: credentialName, allowedGrants: allowed,
-      defaultWindowSecs: effective == .window ? policyWindowSecs : 0,
+      defaultWindowSecs: key == nil ? 0 : policyWindowSecs,
       summary: requestSummary, clientIdentity: identityDisplay,
       grantTTLSeconds: grantTTLSeconds, grantMaxUses: proxyMaxUses, credentials: credentials)
     var cached: Decision?
     let response = try prompt(
       context, request: request, reason: reason, app: app,
-      headlessGrantScope: effective.rawValue,
+      headlessGrantScope: key == nil ? "once" : "window",
       validate: {
         try validate()
-        if cached == nil { cached = self.cachedDecision(key: key, mode: effective) }
+        if cached == nil { cached = self.cachedDecision(key: key) }
       },
       skipPrompt: { cached != nil })
     if cached != nil {
-      guard let current = cachedDecision(key: key, mode: effective) else {
+      guard let current = cachedDecision(key: key) else {
         throw SBError(.approvalDenied, "cached approval was cleared")
       }
       return current
     }
     guard let response else { return .timeout }
     guard response.approved else { return .denied }
-    let option = allowed.contains(response.grantScope) ? response.grantScope : "once"
-    let now = Date()
-    let expiresAt: Date?
-    switch option {
-    case "session": expiresAt = nil
-    case "window":
-      let seconds = min(response.windowSecs ?? policyWindowSecs, policyWindowSecs)
-      guard seconds > 0 else { return .approved("each-time") }
-      expiresAt = now.addingTimeInterval(TimeInterval(seconds))
-    default:
+    let seconds = min(response.windowSecs ?? policyWindowSecs, policyWindowSecs)
+    guard let key, response.grantScope == "window", seconds > 0 else {
       return .approved("each-time")
     }
+    let now = Date()
     let remembered = Remembered(
       id: "ap_" + shortID(), scope: scopeDisplay, mode: requestMode, client: client,
       credentialName: credentialName, credentialID: credentialID, operation: operation,
-      issuedVia: option, startedAt: now, expiresAt: expiresAt,
+      issuedVia: "window", startedAt: now,
+      expiresAt: now.addingTimeInterval(TimeInterval(seconds)),
       credentials: credentials?.recorded)
     windows[key] = remembered
-    return Decision(issuedVia: option, outcome: "approved", approvalID: remembered.id)
+    return Decision(issuedVia: remembered.issuedVia, outcome: "approved", approvalID: remembered.id)
   }
 
   func decideProvisioning(
@@ -217,16 +208,14 @@ final class Approval {
   }
 
   func removeExpired(now: Date) -> [Remembered] {
-    let expired = windows.filter { $0.value.expiresAt.map { $0 <= now } == true }
+    let expired = windows.filter { $0.value.expiresAt <= now }
     for key in expired.keys { windows[key] = nil }
     return Array(expired.values)
   }
 
-  private func cachedDecision(key: WindowKey, mode: PolicyMode) -> Decision? {
+  private func cachedDecision(key: WindowKey?) -> Decision? {
     // The sweep removes and records expired entries.
-    guard let entry = windows[key], entry.issuedVia == mode.rawValue,
-      entry.expiresAt.map({ $0 > Date() }) ?? true
-    else { return nil }
+    guard let key, let entry = windows[key], entry.expiresAt > Date() else { return nil }
     return Decision(
       issuedVia: entry.issuedVia, outcome: "approved", approvalID: entry.id, reused: true)
   }

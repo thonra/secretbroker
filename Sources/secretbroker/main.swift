@@ -131,7 +131,17 @@ func printResponse(_ resp: RPCResponse, json: Bool) -> Int32 {
   }
   if let pol = resp.policies {
     if pol.isEmpty { print("(no policies)") }
-    for p in pol { print("\(p.scope) [\(p.clientLabel)] = \(p.mode.rawValue)") }
+    for p in pol {
+      let replaced = p.replacedMode.map { " (was \($0.rawValue))" } ?? ""
+      print("\(p.scope) [\(p.clientLabel)] = \(p.mode.rawValue)\(replaced)")
+    }
+    let replaced = pol.filter { $0.replacedMode != nil }.count
+    if replaced > 0 {
+      print(
+        "NOTE: \(replaced) \(replaced == 1 ? "policy now asks" : "policies now ask") every time, "
+          + "because the previous mode is no longer available. Set the policy again with "
+          + PolicyMode.replacementAdvice)
+    }
   }
   if let id = resp.identity {
     print("uid=\(id.uid) pid=\(id.pid) label=\(id.declaredLabel ?? "-") sig=\(id.codeSignature)")
@@ -380,7 +390,8 @@ func printUsage() {
       scope  add|rm <credential_id> <domain> [domain...]   add/remove scopes on a credential
       list                      list credential sets (masked)
       rm <cred_id>              delete a credential
-      policy set <scope> [--client <l>] --mode each-time|session|window|auto [--window <d>]
+      policy set <scope> [--client <l>] --mode each-time|window [--window <d>]
+                  window: reuse an approval for that time, for example --window 5m
       policy rm <scope> [--client <l>]
       policy list
       audit  [--since <d>] [--verify]     (--verify recomputes the tamper-evident hash chain)
@@ -569,6 +580,14 @@ case "policy":
     let window = popValue("--window", &argv)
     guard let scope = argv.first(where: { !$0.hasPrefix("-") }) else {
       die("usage: secretbroker policy set <scope> --mode <m>")
+    }
+    if let mode {
+      do {
+        _ = try PolicyMode(setting: mode)
+      } catch let error as SBError {
+        printKBError(error, json: json)
+        exit(error.code.exitCode)
+      }
     }
     var req = RPCRequest(op: "policy_set")
     req.scope = scope

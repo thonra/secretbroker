@@ -34,7 +34,29 @@ public enum GrantMode: String, Codable, Sendable {
 
 public enum PolicyMode: String, Codable, Sendable {
   case eachTime = "each-time"
-  case session, window, auto
+  case window
+  /// Offered by earlier versions. They remain only so that saved policies stay
+  /// readable, and `Policy.current` turns them into `eachTime`.
+  case session, auto
+
+  /// The modes that a policy can be set to.
+  public static let offered: [PolicyMode] = [.eachTime, .window]
+
+  public init(setting value: String) throws {
+    guard let mode = PolicyMode(rawValue: value) else {
+      throw SBError(.invalidArgs, "invalid policy mode '\(sanitizedDisplay(value))'")
+    }
+    guard Self.offered.contains(mode) else {
+      throw SBError(
+        .invalidArgs,
+        "policy mode '\(value)' is no longer available. Use \(Self.replacementAdvice)")
+    }
+    self = mode
+  }
+
+  public static let replacementAdvice =
+    "--mode each-time to ask every time, or --mode window --window 5m to reuse an approval "
+    + "for a limited time."
 }
 
 /// One executable invocation in a command-backed credential recipe. Commands
@@ -759,6 +781,9 @@ public struct Policy: Codable, Sendable, Equatable {
   public var window: Int?  // seconds, only for .window
   public var defaultTTL: Int  // seconds
   public var defaultMaxUses: Int
+  /// The mode an earlier version saved, when this version asks every time
+  /// instead. It only informs the user, and setting the policy again removes it.
+  public var replacedMode: PolicyMode?
 
   public init(
     scope: String, clientLabel: String, mode: PolicyMode,

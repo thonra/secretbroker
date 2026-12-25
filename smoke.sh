@@ -36,7 +36,7 @@ echo "=== add token (value via stdin) ==="
 printf 'super-secret-token-abc123\n' | "$BIN/secretbroker" add --name testtok --scope example.com
 echo "=== list ==="; "$BIN/secretbroker" list
 echo "=== scopes ==="; "$BIN/secretbroker" scopes
-echo "=== policy set example.com auto ==="; "$BIN/secretbroker" policy set example.com --mode auto
+echo "=== policy set example.com each-time ==="; "$BIN/secretbroker" policy set example.com --mode each-time
 echo "=== exec: inject token into child env (secret should print from child only) ==="
 "$BIN/secretbroker" exec --scope example.com --as smoke-test -- printenv SECRETBROKER_TOKEN
 "$BIN/secretbroker" exec --scope example.com --as smoke-test -- \
