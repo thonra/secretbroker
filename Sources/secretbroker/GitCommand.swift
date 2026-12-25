@@ -140,6 +140,8 @@ struct GitCommand {
 
   /// Submodules can exist without an entry in the repository's configuration.
   private func hasSubmodules(_ configuredKeys: [String]) -> Bool {
+    // This command is a shell script that also starts tools from PATH.
+    if invocation.subcommand == "submodule" { return true }
     if configuredKeys.contains(where: { $0.hasPrefix("submodule.") && $0.hasSuffix(".url") }) {
       return true
     }

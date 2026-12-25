@@ -91,6 +91,10 @@ if command -v git-lfs >/dev/null; then
   [ ! -s "$LEAK" ] || missed "LFS with core.sshCommand: the program ran"
 fi
 
+mkdir "$TMP/tools"; cp "$PROBE" "$TMP/tools/sed"
+PATH="$TMP/tools:$PATH" expect "announced:WARNING: Git may also run in submodules" \
+  "submodule command without submodules" submodule update
+
 git init -q --bare "$TMP/repos/part.git"
 git clone -q "$TMP/repos/part.git" "$TMP/part" 2>/dev/null
 git -C "$TMP/part" commit -q --allow-empty -m one; git -C "$TMP/part" push -q origin main
