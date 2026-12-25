@@ -163,11 +163,13 @@ final class AuditLog {
     }
   }
 
+  /// Returns whether the event was recorded.
+  @discardableResult
   func append(
     client: ClientIdentity, scope: String, mode: String, decision: String,
     issuedVia: String?, grantID: String?, credentialSetID: String?,
     rawExposure: Bool, result: String, requestID: String, details: AuditDetails? = nil
-  ) {
+  ) -> Bool {
     queue.sync {
       let before = currentNotices
       defer { if currentNotices != before { onNotices?(currentNotices) } }
@@ -191,7 +193,9 @@ final class AuditLog {
       if lostEvents > 0 || !write(event) {
         lostEvents += 1
         everLost = true
+        return false
       }
+      return true
     }
   }
 
