@@ -52,10 +52,26 @@ struct GitCommand {
       ).map(String.init)
       return (key: parts[0], value: parts.count == 2 ? parts[1] : nil)
     }
-    let branch = text(query(["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? Data())
+    // The short form gains a prefix when a tag has the same name.
+    let head = text(query(["symbolic-ref", "--quiet", "HEAD"]) ?? Data())
+    let branch = head.hasPrefix("refs/heads/") ? String(head.dropFirst(11)) : head
     try invocation.checkRebase(configuration: settings, branch: branch)
 
-    let usesLFS = invocation.usesLFS(configuredKeys: settings.map(\.key))
+    // Clone and URL-only commands work outside a repository.
+    let isInRepository =
+      invocation.subcommand != "clone" && query(["rev-parse", "--git-dir"]) != nil
+    var hooks: [(name: String, contents: Data)] = []
+    if isInRepository {
+      guard
+        let directory = query(["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
+      else { throw Self.inspectionFailure }
+      hooks = try executableHooks(in: text(directory))
+    }
+    let relevantHooks = hooks.filter { invocation.hooks.contains($0.name) }
+
+    let usesLFS = invocation.usesLFS(
+      configuredKeys: settings.map(\.key),
+      hooks: Dictionary(uniqueKeysWithValues: relevantHooks.map { ($0.name, $0.contents) }))
     if usesLFS, let program = try gitLFS() {
       for file in program.files {
         for value in [file.path, file.resolvedPath, file.digest] { bind(Data(value.utf8)) }
@@ -78,16 +94,10 @@ struct GitCommand {
       details.append("\(name): \(value)")
     }
 
-    // Clone and URL-only commands work outside a repository.
-    if invocation.subcommand != "clone",
-      query(["rev-parse", "--git-dir"]) != nil
-    {
-      guard
-        let hooksOutput = query(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]),
-        let remotes = query(["remote", "-v"])
-      else {
-        throw SBError(.internal, "could not inspect the repository; Git 2.31 or later is required")
-      }
+    // One line each, ahead of the settings, so that neither can be crowded out.
+    var repository: [String] = []
+    if isInRepository {
+      guard let remotes = query(["remote", "-v"]) else { throw Self.inspectionFailure }
       bind(Data(branch.utf8))
       if !branch.isEmpty { details.append("Branch: \(branch)") }
       bind(remotes)
@@ -96,25 +106,20 @@ struct GitCommand {
         guard parts.count == 2 else { return "Remote: \(line)" }
         return "Remote: \(parts[0]) \(GitInvocation.redactedURL(parts[1]))"
       }
-      let hooks = try executableHooks(in: text(hooksOutput))
       for hook in hooks {
         bind(Data(hook.name.utf8))
         bind(hook.contents)
       }
-      // One line each, ahead of the settings, so that neither can be crowded out.
-      var repository: [String] = []
-      let relevant = hooks.map(\.name).filter(invocation.hooks.contains)
-      if !relevant.isEmpty {
+      if !relevantHooks.isEmpty {
         repository.append(
           "Repository hooks can run programs that read the credential: "
-            + relevant.joined(separator: ", "))
+            + relevantHooks.map(\.name).joined(separator: ", "))
       }
-      if hasSubmodules(settings.map(\.key)) {
-        repository.append(
-          "Git may also run in submodules; their settings and hooks were not checked")
-      }
-      warnings = repository + warnings
     }
+    if invocation.clonesSubmodules || (isInRepository && hasSubmodules(settings.map(\.key))) {
+      repository.append("Git may also run in submodules; their settings and hooks were not checked")
+    }
+    warnings = repository + warnings
     // Show one of each kind first in case the App has to shorten the list.
     let firstOfEachKind = warnings.reduce(into: [String]()) { found, warning in
       let kind = warning.prefix { $0 != ":" }
@@ -125,6 +130,9 @@ struct GitCommand {
       details: Self.limited(details), warnings: Self.limited(warnings),
       digest: digest.finalize().map { String(format: "%02x", $0) }.joined())
   }
+
+  private static let inspectionFailure = SBError(
+    .internal, "could not inspect the repository; Git 2.31 or later is required")
 
   /// Finds `git-lfs` the way Git does: in Git's own directory, then in `PATH`.
   private func gitLFS() throws -> CommandTarget? {

@@ -66,6 +66,10 @@ diverged options; git config branch.main.mergeOptions '--no-ff -s custom'
 PATH="$WITH_PROGRAMS" expect "announced:WARNING: Git setting can run a program that reads the credential: branch.main.mergeoptions" \
   "pull with branch.main.mergeOptions" pull --no-rebase
 
+diverged same-name; git tag main; git config branch.main.mergeOptions '-s custom'
+PATH="$WITH_PROGRAMS" expect "announced:WARNING: Git setting can run a program that reads the credential: branch.main.mergeoptions" \
+  "pull on a branch that shares its name with a tag" pull --no-rebase
+
 diverged lfs
 PATH="$WITH_PROGRAMS" expect "announced:Git LFS: $TMP/programs/git-lfs" "git-lfs from PATH" lfs fetch
 before=$(prompts); PATH="$WITH_PROGRAMS" sbgit lfs fetch || true
@@ -90,6 +94,48 @@ if command -v git-lfs >/dev/null; then
     "LFS with core.sshCommand" lfs fetch
   [ ! -s "$LEAK" ] || missed "LFS with core.sshCommand: the program ran"
 fi
+
+diverged lfs-push
+printf '#!/bin/sh\ngit lfs pre-push "$@"\n' >.git/hooks/pre-push; chmod +x .git/hooks/pre-push
+PATH="$WITH_PROGRAMS" expect "announced:Git LFS: $TMP/programs/git-lfs" "git-lfs from a pre-push hook" \
+  push origin HEAD:refs/heads/lfs-push
+before=$(prompts); PATH="$WITH_PROGRAMS" sbgit push origin HEAD:refs/heads/lfs-push || missed "push with git-lfs failed"
+[ "$(prompts)" = "$before" ] || missed "push with unchanged git-lfs: prompted again"
+echo '# changed again' >>"$TMP/programs/git-lfs"
+PATH="$WITH_PROGRAMS" expect "announced:Git LFS:" "push with a changed git-lfs" \
+  push origin HEAD:refs/heads/lfs-push
+# Repositories that do not use LFS can push whether or not the program exists.
+printf '#!/bin/sh\nexit 0\n' >.git/hooks/pre-push
+PATH="$WITH_PROGRAMS" sbgit push origin HEAD:refs/heads/plain-1 || missed "push without LFS failed"
+! latest | grep -q 'Git LFS:' || missed "push without LFS shows git-lfs"
+git config --global filter.lfs.process "git-lfs filter-process"
+PATH=/usr/bin:/bin sbgit push origin HEAD:refs/heads/plain-2 || missed "push without the git-lfs program failed"
+PATH="$WITH_PROGRAMS" expect "announced:Git LFS:" "push with an LFS filter and a pre-push hook" \
+  push origin HEAD:refs/heads/plain-3
+git config --global --remove-section filter.lfs
+
+# stops <name> <shell command run while the prompt is open>
+stops() {
+  local before; before=$(prompts); : >"$LEAK"; echo "$2" >"$SECRETBROKER_TEST_APPROVER_HOOK"
+  ! sbgit push origin "HEAD:refs/heads/$1" || missed "$1 changed during approval: the command ran"
+  mv "$SECRETBROKER_TEST_APPROVER_HOOK" "$TMP/used"
+  [ "$(prompts)" = $((before + 1)) ] || missed "$1 changed during approval: no prompt"
+  grep -q 'changed during approval' "$TMP/last" || missed "$1 changed during approval: no explanation"
+  [ ! -s "$LEAK" ] || missed "$1 changed during approval: a program ran"
+  ! git -C "$TMP/repos/project.git" rev-parse -q --verify "refs/heads/$1" >/dev/null \
+    || missed "$1 changed during approval: the push arrived"
+}
+stops setting "git -C '$PWD' config core.pager changed"
+stops hook "cp '$PROBE' '$PWD/.git/hooks/pre-push'"
+
+cd "$TMP/work"
+for option in --recurse-submodules --recursive; do
+  expect "announced:WARNING: Git may also run in submodules" "clone $option" \
+    clone $option "$URL" "clone$option"
+done
+sbgit clone "$URL" clone-plain || missed "plain clone failed"
+! latest | grep -q submodules || missed "plain clone warns about submodules"
+cd lfs-push
 
 mkdir "$TMP/tools"; cp "$PROBE" "$TMP/tools/sed"
 PATH="$TMP/tools:$PATH" expect "announced:WARNING: Git may also run in submodules" \

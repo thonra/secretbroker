@@ -6,6 +6,8 @@ export SECRETBROKER_HOME="$TMP/home" SECRETBROKER_SOCK="$TMP/sock"
 export SECRETBROKER_DEV_FILEKEY=1 SECRETBROKER_DEV_ALLOW_UNSIGNED=1
 export SECRETBROKER_APPROVAL_TIMEOUT=5
 unset SECRETBROKER_DEV_APPROVE || true
+# A test can create this script to change files while a prompt is open.
+export SECRETBROKER_TEST_APPROVER_HOOK="$TMP/during-approval"
 # Keep the developer's own Git configuration out of the test.
 export GIT_CONFIG_NOSYSTEM=1 HOME="$TMP/userhome"
 unset XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE || true

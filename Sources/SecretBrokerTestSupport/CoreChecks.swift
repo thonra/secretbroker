@@ -183,6 +183,12 @@ public func runCoreChecks() -> [String] {
       && !warns(pull, "branch.other.mergeoptions", "-s custom")
       && !pull.usesLFS(configuredKeys: []) && pull.usesLFS(configuredKeys: ["filter.lfs.process"])
       && !fetch.usesLFS(configuredKeys: ["filter.lfs.process"])
+      && !push.usesLFS(configuredKeys: ["filter.lfs.process"])
+      && push.usesLFS(configuredKeys: ["filter.lfs.process"], hooks: ["pre-push": Data()])
+      && push.usesLFS(configuredKeys: [], hooks: ["pre-push": Data("git lfs pre-push".utf8)])
+      && !push.usesLFS(configuredKeys: [], hooks: ["pre-push": Data("make test".utf8)])
+      && GitInvocation(["clone", "--recursive", "u"]).clonesSubmodules
+      && !GitInvocation(["clone", "--no-recurse-submodules", "u"]).clonesSubmodules
       && !fetch.hooks.contains("pre-push") && push.hooks.contains("pre-push")
       && !bypass.hooks.contains("pre-push") && !pull.hooks.contains("pre-commit")
       && GitInvocation(["ls-remote"]).hooks.isEmpty

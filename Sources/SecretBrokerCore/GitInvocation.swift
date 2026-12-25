@@ -133,13 +133,25 @@ public struct GitInvocation: Sendable, Equatable {
 
   // MARK: - configuration review
 
-  /// Whether Git LFS can run, either as the command or as a configured filter.
-  public func usesLFS(configuredKeys: [String]) -> Bool {
-    subcommand == "lfs"
-      || ["clone", "pull", "submodule"].contains(subcommand)
-        && configuredKeys.contains {
-          ["filter.lfs.smudge", "filter.lfs.process"].contains($0.lowercased())
-        }
+  /// Whether Git LFS can run: as the command, as a configured filter, or from a
+  /// hook. `hooks` holds the contents of the hooks that this command can run.
+  public func usesLFS(configuredKeys: [String], hooks: [String: Data] = [:]) -> Bool {
+    if subcommand == "lfs"
+      || hooks.values.contains(where: { $0.range(of: Data("lfs".utf8)) != nil })
+    {
+      return true
+    }
+    // LFS uploads from the pre-push hook, which can call it through another script.
+    return (["clone", "pull", "submodule"].contains(subcommand) || hooks["pre-push"] != nil)
+      && configuredKeys.contains {
+        ["filter.lfs.smudge", "filter.lfs.process"].contains($0.lowercased())
+      }
+  }
+
+  /// Whether a clone also clones submodules. `submodule.recurse` and
+  /// `submodule.active` do not make it do so without one of these options.
+  public var clonesSubmodules: Bool {
+    subcommand == "clone" && !options.isDisjoint(with: ["recurse-submodules", "recursive"])
   }
 
   /// Refuses a pull that the configuration turns into an interactive rebase.

@@ -677,7 +677,13 @@ certificate, and commit identity settings. Other variables are not passed on, so
 a hook that needs one, such as `SSH_AUTH_SOCK` or `JAVA_HOME`, must set it itself. The
 [interface contract](interface-contract.md#git) lists the names.
 
-For Git LFS, the panel also shows the path of the `git-lfs` program. LFS transfers
+Before a clone, the panel cannot show settings that apply only to the new
+directory, such as those from `includeIf "gitdir:..."`. If a global hooks or
+template directory is set, the panel warns about the setting but does not check
+the hooks inside it.
+
+For Git LFS, including pushes that upload through the `pre-push` hook, the panel
+also shows the path of the `git-lfs` program. LFS transfers
 must use HTTPS; LFS over SSH is not available.
 
 ### Select an account

@@ -785,9 +785,17 @@ Git and every program it starts can read the Secret from the environment, and
 the prompt says so. Lines that start with `WARNING:` name the hooks this command
 can run and the settings recognized as starting a program or changing how the
 server is reached. They also report submodules, whose settings and hooks are not
-inspected. This list is not exhaustive. When Git LFS can run, the prompt shows
-the resolved `git-lfs` path and binds its content; an `lfs` command fails if the
-program is missing. There is no MCP Git wrapper.
+inspected. A `clone` reports submodules when it has `--recurse-submodules` or
+`--recursive`. This list is not exhaustive. When Git LFS can run, the prompt
+shows the resolved `git-lfs` path and binds its content. That covers `lfs`
+commands, configured LFS filters in commands that update files, and a push whose
+`pre-push` hook mentions LFS or runs while an LFS filter is configured. An `lfs`
+command fails if the program is missing.
+
+Before a `clone`, the new repository does not exist. Settings that depend on its
+directory, such as `includeIf "gitdir:..."`, are therefore not inspected. A
+global `core.hooksPath` or `init.templateDir` is reported, but the hooks in that
+directory are neither listed nor bound. There is no MCP Git wrapper.
 
 `commandContext` is an optional `exec` field:
 
