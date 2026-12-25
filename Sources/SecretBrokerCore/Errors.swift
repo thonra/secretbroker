@@ -50,3 +50,14 @@ public struct SBError: Error, Codable, Sendable {
     self.requestID = requestID
   }
 }
+
+/// Known reasons the daemon cannot start. The daemon names one in its log and
+/// the app turns it into an explanation and a next step.
+public enum StartupFailure: String, CaseIterable, Sendable {
+  case vault
+  case externalSecrets = "external-secrets"
+  case policies
+  case auditLog = "audit-log"
+  case keychain
+  case anotherInstance = "another-instance"
+}

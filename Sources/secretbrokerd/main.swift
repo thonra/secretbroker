@@ -4,11 +4,25 @@ import SecretBrokerCore
 import SecretBrokerVault
 
 let fm = FileManager.default
+/// Names the step that failed, so the app can explain it.
+var startupFailure: StartupFailure?
+func opening<T>(_ failure: StartupFailure, _ body: () throws -> T) throws -> T {
+  startupFailure = failure
+  let value = try body()
+  startupFailure = nil
+  return value
+}
+
 do {
   for dir in [Contract.supportDir, Contract.materialDir] {
     try fm.createDirectory(
       atPath: dir, withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700])
+  }
+  // Before anything else: cleanup and the socket would disturb another daemon.
+  guard try InstanceLock.acquire() else {
+    startupFailure = .anotherInstance
+    throw SBError(.policyForbidden, "another secretbrokerd is using this support directory")
   }
   // Remove material left by a previous crash before accepting requests.
   MaterialWriter.shredAll()
@@ -20,10 +34,10 @@ do {
     log("WARNING: SECRETBROKER_DEV_ALLOW_UNSIGNED=1 — unsigned socket peers are trusted (dev only)")
   }
 
-  let vault = try Vault()
-  let externalStore = try ExternalSecretStore()
-  let policies = try PolicyStore()
-  let audit = try AuditLog()
+  let vault = try opening(.vault) { try Vault() }
+  let externalStore = try opening(.externalSecrets) { try ExternalSecretStore() }
+  let policies = try opening(.policies) { try PolicyStore() }
+  let audit = try opening(.auditLog) { try AuditLog() }
   let registry = ApproverRegistry()
   audit.onNotices = { registry.publish($0) }
   registry.publish(audit.notices)
@@ -54,10 +68,11 @@ do {
     }
   }
   try server.run()
-} catch let e as SBError {
-  log("fatal: \(e.code.rawValue): \(e.message)")
-  exit(e.code.exitCode)
 } catch {
-  log("fatal: \(error)")
-  exit(1)
+  let known = error as? SBError
+  // The vault reports unreadable contents as locked; anything else is its key.
+  if startupFailure == .vault, known?.code != .vaultLocked { startupFailure = .keychain }
+  let step = startupFailure.map { " (\($0.rawValue))" } ?? ""
+  log("fatal\(step): " + (known.map { "\($0.code.rawValue): \($0.message)" } ?? "\(error)"))
+  exit(known?.code.exitCode ?? 1)
 }

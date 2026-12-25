@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Launch a release-shaped debug App with an isolated synthetic vault."""
 
+import fcntl
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -57,19 +59,23 @@ class FirstLaunchTest(unittest.TestCase):
             "SECRETBROKER_DEV_FILEKEY": "1",
         }
 
-    def launch(self):
+    def launch(self, cleanup=None):
         output = (self.root / "app.log").open("ab")
         self.addCleanup(output.close)
         app = subprocess.Popen([self.app / "Contents/MacOS/SecretBroker"], env=self.env, stderr=output)
-        self.addCleanup(self.stop, app)
+        self.addCleanup(cleanup or self.stop, app)
         return app
 
-    def wait_until(self, predicate):
-        for _ in range(100):
+    def app_log(self):
+        return (self.root / "app.log").read_text()
+
+    def wait_until(self, predicate, seconds=10):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
             if predicate():
                 return
             time.sleep(0.1)
-        self.fail((self.root / "app.log").read_text())
+        self.fail(self.app_log())
 
     def healthy(self):
         cli = self.bin / "secretbroker"
@@ -117,6 +123,49 @@ class FirstLaunchTest(unittest.TestCase):
         self.wait_until(self.healthy)
         self.assertEqual(marker.stat().st_mtime_ns, shown)
         self.assertEqual(self.agent_config.read_text(), '{"mcpServers": {}}')
+
+    def fail_to_start(self, count):
+        """Wait until the daemon has reported at least `count` startup failures."""
+        log = self.support / "daemon.log"
+        self.wait_until(lambda: log.is_file() and log.read_text().count("fatal") >= count, seconds=20)
+
+    def test_a_damaged_vault_is_explained_and_kept(self):
+        self.support.mkdir(mode=0o700, parents=True)
+        vault = self.support / "vault.enc"
+        vault.write_bytes(b"damaged synthetic vault")
+        self.launch()
+        self.wait_until(lambda: "The credential vault can’t be opened" in self.app_log())
+        self.assertIn("fatal (vault): VAULT_LOCKED", (self.support / "daemon.log").read_text())
+        # The automatic restarts are bounded and never touch the vault.
+        self.fail_to_start(6)
+        time.sleep(1.5)
+        self.assertEqual((self.support / "daemon.log").read_text().count("fatal"), 6)
+        self.assertEqual(vault.read_bytes(), b"damaged synthetic vault")
+
+    def test_a_second_app_names_the_running_one_and_leaves_it_alone(self):
+        self.launch()
+        self.wait_until(self.healthy)
+        # It owns no socket whose removal `stop` could wait for.
+        second = self.launch(cleanup=lambda app: app.poll() is None and app.kill())
+        self.wait_until(lambda: "Another SecretBroker is already running" in self.app_log())
+        self.assertTrue(self.healthy())
+        self.assertEqual((self.support / "daemon.log").read_text().count("listening on /"), 1)
+        # Quitting the App that never started a service must not disturb the first one.
+        second.terminate()
+        second.wait(timeout=5)
+        self.assertTrue(self.healthy())
+
+    def test_reopening_waits_for_a_slow_previous_service(self):
+        # Holds the instance lock for a moment, like a service that is still cleaning up.
+        self.support.mkdir(mode=0o700, parents=True)
+        descriptor = os.open(self.support / "daemon.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        threading.Timer(2, os.close, [descriptor]).start()
+        started = time.monotonic()
+        self.launch()
+        self.wait_until(self.healthy)
+        self.assertGreater(time.monotonic() - started, 1.5)
+        self.assertNotIn("Could not start", self.app_log())
 
     def test_existing_install_upgrades_at_the_same_paths(self):
         first_app = self.launch()

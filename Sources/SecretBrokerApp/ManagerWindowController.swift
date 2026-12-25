@@ -8,6 +8,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   private static let sidebarWidth: CGFloat = 226
 
   private let client: ApproverClient
+  private let daemon: DaemonController
   private var window: NSWindow!
   private var table: NSTableView!
   private var statusLabel: NSTextField!
@@ -21,8 +22,9 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   private lazy var loaderWindow = ExternalLoaderManagerWindowController(
     client: client, onChange: { [weak self] in self?.reload() })
 
-  init(client: ApproverClient) {
+  init(client: ApproverClient, daemon: DaemonController) {
     self.client = client
+    self.daemon = daemon
     super.init()
     buildWindow()
   }
@@ -31,6 +33,10 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     reload()
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
+  }
+
+  func serviceChanged() {
+    if window.isVisible { reload() }
   }
 
   func showFeedback(_ title: String, detail: String) {
@@ -177,7 +183,8 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   private func reload() {
     statusLabel.toolTip = nil
     let previousID = selected?.id
-    let response = client.oneShot(RPCRequest(op: "list"))
+    // Without its own daemon the app would only reach one that belongs to another.
+    let response = daemon.state == .running ? client.oneShot(RPCRequest(op: "list")) : nil
     listLoaded = response?.ok == true && response?.credentials != nil
     rows = listLoaded ? (response?.credentials ?? []) : []
     table.reloadData()
@@ -193,8 +200,10 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
         client.isConnected ? "Daemon connected" : "Approval connection unavailable"
       statusLabel.textColor = .secondaryLabelColor
     } else {
-      statusLabel.stringValue = "Could not load credentials from the daemon"
-      statusLabel.textColor = .systemRed
+      let isStarting = daemon.state == .starting
+      statusLabel.stringValue =
+        isStarting ? "Starting SecretBroker…" : "SecretBroker is not available"
+      statusLabel.textColor = isStarting ? .secondaryLabelColor : .systemRed
     }
     updateWorkspace()
   }
@@ -217,7 +226,7 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   }
 
   private func updateWorkspace() {
-    let isEmpty = listLoaded && rows.isEmpty
+    let isEmpty = rows.isEmpty
     sidebar.isHidden = isEmpty
     sidebarWidthConstraint.constant = isEmpty ? 0 : Self.sidebarWidth
     let view: NSView
@@ -242,11 +251,17 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
       view = CredentialDetailView(
         credential: credential, valueActions: valueActions, sourceActions: sourceActions,
         delete: delete)
+    } else if case .stopped(let problem) = daemon.state {
+      view = DaemonProblemView(problem: problem) { [weak self] in self?.daemon.retry() }
+    } else if daemon.state == .starting {
+      view = emptyWorkspace(
+        symbol: "hourglass", title: "Starting SecretBroker…",
+        message: "This can take a few seconds after you quit and reopen the app.")
     } else if !listLoaded {
       view = emptyWorkspace(
         symbol: "exclamationmark.circle", title: "Credentials couldn’t be loaded",
-        message: "Reload the list to try connecting to the daemon again.",
-        action: detailAction("Reload", #selector(reloadList)))
+        message: "The SecretBroker service did not answer. Try Again restarts it.",
+        action: detailAction("Try Again", #selector(retryService)))
     } else if isEmpty {
       let add = addButton()
       add.bezelColor = .controlAccentColor
@@ -320,6 +335,12 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
   // MARK: - actions
 
   @objc private func reloadList() { reload() }
+
+  @objc private func retryService() {
+    reload()
+    // Restarting revokes grants, so do it only if the service still fails to answer.
+    if !listLoaded { daemon.retry() }
+  }
 
   @objc private func showBrowserImportHelp() {
     let alert = NSAlert()
