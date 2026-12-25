@@ -585,6 +585,19 @@ class TaskPullRequestTest(push.TaskPushTest):
         time.sleep(0.3)
         self.assertEqual(len(self.api.calls), before)
 
+    def test_a_view_does_not_outlast_the_time(self):
+        # Nothing sweeps tasks here, so only the check before each request can stop it.
+        self.launch(SECRETBROKER_DEV_TASK_SECONDS="4", SECRETBROKER_REAP_INTERVAL="60")
+        agent = self.pushed()
+        arrived, go = self.slow("GET")
+        agent.send("sb_task_checks")
+        self.assertTrue(arrived.wait(20))
+        before = len(self.api.calls)
+        time.sleep(4.2)
+        go.set()
+        self.assertIn("task has ended", agent.reply(10))
+        self.assertEqual(len(self.api.calls), before)
+
     def test_another_mcp_server_cannot_use_the_task(self):
         self.launch()
         agent = self.pushed()
