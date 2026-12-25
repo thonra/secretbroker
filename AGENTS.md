@@ -61,6 +61,7 @@ Run the integration tests relevant to the change:
 ./test-approver.sh
 ./test-mcp.sh
 ./test-proxy.sh
+./test-git.sh
 ./test-hardening.sh
 ./test-request-scope.sh
 ./test-protocol.sh

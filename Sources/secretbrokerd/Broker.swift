@@ -1349,6 +1349,7 @@ final class Broker {
     let mode: GrantMode
     let account: String?
     let command: [String]?
+    let commandContext: CommandContext?
     let envNames: [String]
     let format: String?
     let ttl: Int
@@ -1361,6 +1362,7 @@ final class Broker {
       self.mode = mode
       self.account = request.account
       self.command = mode == .exec ? request.command : nil
+      self.commandContext = mode == .exec ? request.commandContext : nil
       self.envNames = envNames
       self.format = mode == .state ? (request.format ?? "playwright") : nil
       if let value = request.ttl {
@@ -1641,11 +1643,25 @@ final class Broker {
       guard command.utf8.count <= 1_024 else {
         throw SBError(.invalidArgs, "command display exceeds 1024 bytes")
       }
-      let environment = options.envNames
-      if environment.isEmpty {
-        return "Command: \(command)"
+      // Older CLIs report only "git" for every `secretbroker git` operation.
+      guard arguments != ["git"] else {
+        throw SBError(
+          .invalidArgs, "the request does not list its Git arguments; update the SecretBroker CLI")
       }
-      return "Command: \(command)\nEnvironment names: \(environment.joined(separator: ", "))"
+      var lines = ["Command: \(command)"]
+      if !options.envNames.isEmpty {
+        lines.append("Environment names: \(options.envNames.joined(separator: ", "))")
+      }
+      if let context = options.commandContext {
+        let reported = context.details + context.warnings
+        guard reported.count <= CommandContext.maxLines * 2,
+          reported.allSatisfy({ $0.count <= CommandContext.maxLineLength }),
+          context.digest.utf8.count <= 128
+        else { throw SBError(.invalidArgs, "command context is too large") }
+        lines += context.warnings.map { approvalWarningPrefix + sanitizedDisplay($0) }
+        lines += context.details.map(sanitizedDisplay)
+      }
+      return lines.joined(separator: "\n")
     case .state:
       guard let format = options.format, ["playwright", "netscape", "header"].contains(format)
       else {

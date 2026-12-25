@@ -254,7 +254,7 @@ secretbroker git --scope github.com -- \
   clone https://github.com/owner/private-repository.git
 ```
 
-The approval displays the generic command `git`. Review the remote and arguments in the invoking command. See [Git over HTTPS](guide.md#run-git-over-https).
+The approval displays the complete Git command. For an existing repository it also lists the remotes and any hooks that will run. See [Git over HTTPS](guide.md#run-git-over-https).
 
 ## Human reveal and copy
 

@@ -598,12 +598,24 @@ secretbroker git --scope github.com -- \
   clone https://github.com/owner/repository.git
 ```
 
-Use a Secret containing a token the Git server accepts. The CLI requests
-`exec` approval for the generic command `git`, sets the token in Git's
-environment, and uses a temporary `GIT_ASKPASS` program. The approval panel
-shows `git`; check the remote URL and arguments in the invoking command before
-approving. The scope selects the credential. Git itself handles the remote
-connection.
+Use a Secret containing a token the Git server accepts. The approval panel
+shows the complete Git command, the current branch, and the repository's
+remotes. A reusable approval applies only to the same arguments and the same
+repository settings, remotes, branch, and hooks.
+
+Git receives the token only for servers inside the approved scope. If a remote,
+redirect, or submodule points to another host, Git gets no password for it.
+Remotes must use HTTPS on the default port.
+
+The command accepts `clone`, `fetch`, `pull`, `push`, `ls-remote`,
+`remote update|show|prune|set-head`, `submodule update`, and
+`lfs fetch|pull|push`. Run local commands such as `git status` without
+SecretBroker. Options that load settings or run other programs, such as `-c` and
+`--exec-path`, are refused.
+
+Repository hooks and configured filters still run, and they can read the token.
+The panel lists them on lines that start with **WARNING**. Check those lines
+before approving, and choose **Deny** if you do not recognize an entry.
 
 ### Select an account
 

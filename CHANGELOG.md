@@ -56,6 +56,12 @@ This file records user-visible changes to SecretBroker.
 
 ### Security
 
+- `secretbroker git` approvals show and bind the complete arguments, remotes,
+  branch, and repository settings. Passwords are supplied only to servers in the
+  approved scope. Options that run other programs are refused, and hooks or
+  filters that will run are called out in the approval panel. The command now
+  accepts remote operations only, over HTTPS, and requires a matching CLI and
+  daemon version.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,

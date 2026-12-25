@@ -276,7 +276,8 @@ deadline and grant limits.
 The UI marks `clientLabel` as self-reported and displays `clientIdentity`
 separately. Control characters in command arguments and labels are escaped
 before display. For `exec`, the summary contains the complete requested
-executable, arguments, and requested environment-variable names. Commands whose
+executable, arguments, and requested environment-variable names, followed by any
+[`commandContext`](#git) lines. Commands whose
 displayed form exceeds 1,024 UTF-8 bytes are rejected. Other release modes
 describe the state file or proxy operation. Session and window approvals are
 cached for the exact requested scope, validated code signature/CDHash,
@@ -662,13 +663,52 @@ for request semantics.
 secretbroker git --scope <host> [--account <name>] [--as <label>] -- <git arguments...>
 ```
 
-The CLI asks the daemon for an exec grant with command `["git"]`. The real
-Git arguments and remote URL stay in the CLI and are outside the broker's
-approval summary and scope enforcement. The CLI puts the Secret in Git's
-environment and a temporary `GIT_ASKPASS` script reads it from there. The
-wrapper passes `credential.username=x-access-token`, clears configured
-credential helpers, and disables terminal prompting. There is no MCP Git
-wrapper.
+The CLI asks the daemon for an `exec` grant with the complete argument list,
+`["git", ...]`, and a `commandContext` that describes the repository. Both are
+displayed and bound to a reusable approval. The CLI inspects the repository
+again after approval and stops if its settings, remotes, branch, or hooks
+changed.
+
+`<git arguments>` must be one of `clone`, `fetch`, `pull`, `push`, `ls-remote`,
+`remote update|show|prune|set-head`, `submodule update`, or
+`lfs fetch|pull|push`. Before the command only `-C`, `--git-dir`, `--work-tree`,
+and `--no-pager` are accepted. Options that name a program or load settings,
+including `-c`, `--config-env`, `--exec-path`, `--upload-pack`,
+`--receive-pack`, `--exec`, and `clone --config` or `--template`, return
+`INVALID_ARGS` before any prompt.
+
+A temporary `GIT_ASKPASS` helper answers Git's password prompts. It compares the
+URL in each prompt with the approved scope, including its path, and answers only
+for HTTPS on the default port, or HTTP for a loopback scope. Any other server
+gets no answer. The wrapper also:
+
+- limits Git to the HTTPS transport, plus HTTP for a loopback scope;
+- passes `credential.username=x-access-token` and `credential.useHttpPath=true`,
+  clears configured credential helpers, and disables terminal prompting;
+- removes inherited `GIT_*` variables except author and committer identity and
+  `GIT_LFS_SKIP_SMUDGE`, along with `DEVELOPER_DIR` and `SSLKEYLOGFILE`;
+- refuses inherited variables that select another repository, such as `GIT_DIR`;
+- refuses `http.sslVerify=false` when it applies to the approved host.
+
+Repository hooks, filters, merge drivers, and other configured programs still
+run and can read the Secret from the environment. The prompt lists them on
+lines that start with `WARNING:`. Settings inside submodules are not inspected.
+There is no MCP Git wrapper.
+
+`commandContext` is an optional `exec` field:
+
+```json
+{
+  "details": ["Branch: main", "Remote: origin https://github.com/owner/repo.git (push)"],
+  "warnings": ["Repository hooks can run programs that read the credential: pre-push"],
+  "digest": "<SHA-256 of all inspected state>"
+}
+```
+
+The two lists hold at most 48 lines together, each up to 400 characters. Older
+daemons ignore the field but still display and bind the arguments. A daemon that
+supports it rejects the command `["git"]` with no arguments, which older CLIs
+send for every Git operation. Update the CLI and daemon together.
 
 ### Raw
 

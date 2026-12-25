@@ -57,6 +57,73 @@ public func runCoreChecks() -> [String] {
     }
   }
 
+  // MARK: - Git
+
+  check("git accepts ordinary remote commands") {
+    for arguments in [
+      ["clone", "-b", "cu", "https://github.com/o/r.git"], ["push", "-u", "origin", "main"],
+      ["-C", "repo", "fetch", "--prune"], ["pull", "-s", "ours", "origin"],
+      ["ls-remote", "origin"], ["remote", "update"], ["submodule", "update", "--init"],
+      ["lfs", "pull"], ["clone", "--", "https://github.com/o/r.git", "-c"],
+    ] { _ = try GitInvocation(arguments) }
+    return true
+  }
+  for arguments in [
+    [], ["-C", "repo"], ["-c", "a.b=c", "fetch"], ["--exec-path=/tmp", "fetch"], ["status"],
+    ["clone", "-c", "a.b=c", "u"], ["clone", "-sca.b=c", "u"], ["clone", "--conf=a.b=c", "u"],
+    ["clone", "--template=/tmp", "u"], ["clone", "-u", "sh", "u"], ["fetch", "--upload-p", "sh"],
+    ["push", "--exec=sh"], ["pull", "-sevil"], ["pull", "--strategy", "evil"], ["remote", "add"],
+    ["submodule", "foreach", "ls"], ["lfs", "env"],
+  ] {
+    checkThrows("git refuses \(arguments)") { _ = try GitInvocation(arguments) }
+  }
+  check("git password prompts are answered only inside the scope") {
+    let scope = try Scope("github.com/org")
+    func answer(_ prompt: String, _ scope: Scope) -> String? {
+      GitInvocation.answer(prompt: prompt, scope: scope, secret: "s")
+    }
+    let host = try Scope("github.com")
+    let loopback = try Scope("127.0.0.1:80")
+    return answer("Password for 'https://x-access-token@github.com/org/r.git': ", scope) == "s"
+      && answer("Password for \"https://x@github.com/a/b\"", host) == "s"
+      && answer("Password for 'https://x@github.com:443': ", host) == "s"
+      && answer("Username for 'https://github.com': ", host) == "x-access-token"
+      && [
+        "Password for 'https://github.com@example.org/org': ",
+        "Password for 'https://x@github.com/other/r.git': ",
+        "Password for 'https://x@github.com/org/../other': ",
+        "Password for 'https://x@github.com/org/%2e%2e/other': ",
+        "Password for 'https://x@github.com': ", "Password for 'http://x@github.com/org': ",
+        "Password for 'https://x@github.com.example.org/org': ",
+        "Password for 'https://x@.github.com/org': ",
+        "Password for 'cert:///github.com/org': ", "github.com/org", "",
+      ].allSatisfy { answer($0, scope) == nil }
+      && answer("Password for 'http://x@127.0.0.1:80/r': ", loopback) == "s"
+  }
+  check("git configuration review reports settings that run programs") {
+    let scope = try Scope("github.com")
+    func warns(_ key: String, _ value: String?) throws -> Bool {
+      try GitInvocation.warning(key: key, value: value, scope: scope) != nil
+    }
+    return try warns("core.hooksPath", "/h") && warns("filter.x.smudge", "sh")
+      && warns("submodule.a.b.update", "!sh") && warns("http.https://github.com/.proxy", "p")
+      && warns("gpg.ssh.program", "p") && warns("core.fsmonitor", "/bin/x")
+      && !warns("filter.lfs.process", "git-lfs filter-process") && !warns("core.fsmonitor", "true")
+      && !warns("submodule.a.update", "rebase") && !warns("core.editor", "vi")
+      && !warns("http.https://example.org/.sslVerify", "false") && !warns("http.sslVerify", nil)
+  }
+  for key in [
+    "http.sslVerify", "http.https://github.com/.sslverify", "http.https://*.com.sslVerify",
+  ] {
+    checkThrows("git refuses \(key)=false") {
+      _ = try GitInvocation.warning(key: key, value: "false", scope: Scope("github.com"))
+    }
+  }
+  check("git URLs are displayed without embedded credentials") {
+    GitInvocation.redactedURL("https://u:p@h.example/r (fetch)") == "https://h.example/r (fetch)"
+      && GitInvocation.redactedURL("https://h.example/a@b") == "https://h.example/a@b"
+  }
+
   // MARK: - Scope
 
   check("exact host matches host + domain cookie") {
