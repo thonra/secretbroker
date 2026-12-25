@@ -752,12 +752,14 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.assertEqual(self.api.downloads, [])
 
     def test_no_change_begins_after_the_time(self):
-        self.launch(SECRETBROKER_DEV_TASK_SECONDS="4", SECRETBROKER_REAP_INTERVAL="60")
+        self.launch(SECRETBROKER_DEV_TASK_SECONDS="4", SECRETBROKER_REAP_INTERVAL="60",
+                    SECRETBROKER_APPROVAL_TIMEOUT="60")
         agent = self.pushed()
         self.api.before = lambda method, path: (
             time.sleep(4.2) if (method, path) == ("GET", "pulls") else None)
         result = self.open(agent)
         self.assertEqual(result["status"], "not_sent", result)
+        self.assertIn("the task has ended", result["message"])
         self.assertEqual(self.api.changes(), [])
         self.assertEqual(self.records()[-1][0], "PR_NOT_SENT")
 

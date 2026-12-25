@@ -341,6 +341,13 @@ public func runCoreChecks() -> [String] {
         guard other.shortened, other.text.utf8.count <= 100 else { return false }
       }
     }
+    // Removed characters make room for what the first cut left of a value.
+    for count in 88...102 {
+      let line =
+        String(repeating: "x", count: 960) + secret + String(repeating: "\u{1B}[0m", count: count)
+      let shown = GitHubAPI.excerpt(Data(line.utf8), limit: 100, mask: mask.apply).text
+      guard !shown.contains(secret.suffix(4)) else { return false }
+    }
     let colored = Data("\u{1B}[31m\(secret.prefix(9))\u{1B}[0m\u{200B}\(secret.dropFirst(9))".utf8)
     return GitHubAPI.excerpt(colored, mask: mask.apply).text == "[REDACTED]"
   }
