@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       self.showFeedback(title, detail: detail)
     })
   private var manager: ManagerWindowController?
+  private lazy var agentConnection = AgentConnectionWindowController()
   private lazy var providerSessions = ProviderSessionController(client: client)
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -65,7 +66,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     client.onProviderLaunch = { [weak self] request in
       self?.providerSessions.launch(request)
     }
-    if daemonStarted { client.start() }
+    if daemonStarted {
+      client.start()
+      agentConnection.introduceIfNeeded()
+    }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -90,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     menu.addItem(.separator())
     add(menu, "Open Credential Manager", #selector(openManager), key: "o", symbol: "macwindow")
+    add(menu, "Connect Agents", #selector(openAgentConnection), symbol: "link")
     if Bundle.main.bundleIdentifier == "com.secretbroker.app", connected {
       add(menu, "Copy CLI Path", #selector(copyCLIPath), key: "", symbol: "doc.on.doc")
       add(menu, "Copy MCP Server Path", #selector(copyMCPPath), key: "", symbol: "doc.on.doc")
@@ -147,6 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     self.manager = manager
     manager.show()
   }
+
+  @objc private func openAgentConnection() { agentConnection.show() }
 
   @objc private func copyCLIPath() {
     copyPath(Contract.installedCLIPath)
