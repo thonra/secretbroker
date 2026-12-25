@@ -23,6 +23,8 @@ final class Approval {
     case management
     /// A connected App that lists every credential of one request.
     case multipleCredentials(commandProvider: Bool, externalSecret: Bool)
+    /// A connected App that shows what a task may do. Nothing stands in for it.
+    case task
 
     var capabilities: Set<String> {
       switch self {
@@ -32,6 +34,7 @@ final class Approval {
       case .externalSecret:
         return [Contract.externalSecretCapability, Contract.externalLoaderLibraryCapability]
       case .externalLoader: return [Contract.externalLoaderLibraryCapability]
+      case .task: return [Contract.taskApprovalCapability]
       case .multipleCredentials(let commandProvider, let externalSecret):
         return Set([Contract.multipleCredentialsCapability])
           .union(commandProvider ? AppRequirement.commandProvider.capabilities : [])
@@ -44,7 +47,7 @@ final class Approval {
       switch self {
       case .none: return true
       case .app, .management: return Contract.devApprove
-      case .commandProvider, .externalSecret, .externalLoader: return false
+      case .commandProvider, .externalSecret, .externalLoader, .task: return false
       case .multipleCredentials(let commandProvider, let externalSecret):
         return Contract.devApprove && !commandProvider && !externalSecret
       }
@@ -63,6 +66,11 @@ final class Approval {
           .policyForbidden,
           "a command with several credentials needs approval in the current SecretBroker app; "
             + "open or update the app and retry. The command was not run.")
+      case .task:
+        return SBError(
+          .policyForbidden,
+          "a task needs approval in the current SecretBroker app; ask the user to open or "
+            + "update the app and retry. The user was not asked. Single operations still work.")
       case .none, .app, .management: subject = "this operation"
       case .commandProvider: subject = "command providers"
       case .externalSecret: subject = "external secrets"
@@ -181,6 +189,13 @@ final class Approval {
         context, request: request, reason: reason, app: app, validate: validate)
     else { return .timeout }
     return decision.approved ? .approved(kind) : .denied
+  }
+
+  /// Shows a task window. Policies and earlier approvals never answer it.
+  func askForTask(
+    _ context: BrokerState.Request, request: ApprovalRequest, validate: () throws -> Void
+  ) throws -> ApprovalDecision? {
+    try prompt(context, request: request, reason: "", app: .task, validate: validate)
   }
 
   func authenticate(

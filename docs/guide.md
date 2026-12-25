@@ -760,6 +760,72 @@ For Git LFS, including pushes that upload through the `pre-push` hook, the panel
 also shows the path of the `git-lfs` program. LFS transfers
 must use HTTPS; LFS over SSH is not available.
 
+### Approve a task
+
+An agent that works on a branch often pushes many times. Instead of approving
+each push, you can approve a task: for a limited time, the agent may push to one
+branch of one GitHub repository. Ask your agent to use a SecretBroker task, or let it
+propose one. Only agents connected through MCP can start a task.
+
+The window shows the repository, the branch, the program that asks, how long the
+task lasts, and how many pushes it allows. The agent asks for 30 minutes, 1 hour,
+or 2 hours, and for at most 10 pushes. You can choose a shorter time, but not more
+than the agent asked for. The purpose is the agent's own statement, which
+SecretBroker does not verify.
+
+During the task, SecretBroker pushes by itself. The agent, Git, and the programs
+Git starts never receive the token. The task
+
+- can overwrite its branch, but cannot delete it, push tags, or push to another
+  branch without asking;
+- never pushes to the default branch, such as `main`. A push there needs a
+  [single approval](#run-git-over-https);
+- does not run Git hooks and does not upload Git LFS files;
+- accepts at most 100 MB for each push.
+
+A push to another branch or repository, or after the allowed number is used,
+opens a window that says why it asks. That approval is for one push and does not
+change the task. All other uses of the credential, including other Git commands,
+follow your usual approval rules.
+
+Different letters can look exactly the same, such as the Latin and the Cyrillic
+`a`. If a branch name has characters outside the English alphabet, the window says
+so. Check then that it is the branch you mean. Names with invisible characters or
+several marks on one letter are refused.
+
+Before you approve, consider two risks:
+
+- **What is pushed can become public.** The agent can push any file it can read,
+  and SecretBroker does not inspect the content. Everyone with access to the
+  repository can see it. In a public repository, that is anyone. Ending the task
+  does not remove what was pushed.
+- **A push can start CI.** CI then runs code that the agent wrote and may give it
+  the repository's secrets and permissions. Limit those on GitHub.
+
+The credential must be a stored Secret, such as a GitHub token, whose scopes
+include both `github.com` and `api.github.com`. Browser logins, on-demand
+commands, and External Secrets cannot be used. A fine-grained token that is
+limited to the repository also limits what any mistake can affect.
+
+**Active Grants** shows the task with its time and pushes left and the latest
+push. **End Access** ends it without Touch ID. A task also ends when
+
+- its time is over. A push that is already being sent may finish. Until then, the
+  task shows **Finishing a push**, and you can still end it;
+- the agent finishes it, disconnects, or starts another task;
+- its credential is edited or deleted;
+- any approval policy is changed. Saving a policy without changes does not count;
+- you choose **Revoke All Grants**, or SecretBroker quits.
+
+A locked screen does not end a task or extend its time. After it ends, one line in
+the menu says why and how many pushes it made. **History** lists the start, each
+push with the commits before and after, and the end. If SecretBroker cannot
+write the history, it asks for each push.
+
+After you decline a task, the same agent connection cannot ask for another one for 10
+minutes. Single requests still work. The SecretBroker app, its service, and the
+MCP server must all support tasks, so restart your agents after an update.
+
 ### Select an account
 
 Run `secretbroker list` to find credential names. If several credentials

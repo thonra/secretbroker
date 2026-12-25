@@ -24,21 +24,22 @@ struct PreparedExternalLoaderRegistration {
 }
 
 final class Broker {
-  private let vault: Vault
+  let vault: Vault
   private let externalStore: ExternalSecretStore
-  private let policies: PolicyStore
-  private let audit: AuditLog
+  let policies: PolicyStore
+  let audit: AuditLog
   private let grants = GrantManager()
-  private let approval: Approval
-  private let brokerState = BrokerState()
-  private var storedRevisions: [String: UUID] = [:]
+  let approval: Approval
+  let brokerState = BrokerState()
+  var storedRevisions: [String: UUID] = [:]
   private let resolver = CredentialResolver()
   private let acquisitions: AcquisitionManager
   private let externalLoaderManager: ExternalSecretManager
   private let acquisitionGroups: AcquisitionGroups
-  private let proxyPort: Int
+  let proxyPort: Int
   private let proxyStore: ProxyGrantStore
   private let registry: ApproverRegistry
+  let tasks = TaskStore()
 
   init(
     vault: Vault, externalStore: ExternalSecretStore, policies: PolicyStore,
@@ -81,6 +82,7 @@ final class Broker {
   /// Ends and records grants and remembered approvals that expired or ran out
   /// of uses.
   private func sweepGrants() {
+    sweepTasks()
     let now = Date()
     let remaining = proxyStore.remainingUses
     let ended = grants.remove { issued in
@@ -145,15 +147,18 @@ final class Broker {
         scope: $0.scope, mode: $0.mode, operation: $0.operation, client: $0.client,
         startedAt: $0.startedAt, expiresAt: $0.expiresAt, credentials: $0.credentials)
     }
-    return (issued + remembered).sorted {
+    return (issued + remembered + activeTasks()).sorted {
       ($0.startedAt, $0.id) > ($1.startedAt, $1.id)
     }
   }
 
-  private func publishGrants() {
+  func publishGrants() {
     let active = activeGrants()
     registry.publish(
-      GrantsChanged(count: active.count, nextExpiry: active.compactMap(\.expiresAt).min()))
+      GrantsChanged(
+        count: active.count,
+        nextExpiry: active.filter { $0.task?.finishing != true }.compactMap(\.expiresAt).min(),
+        endedTask: tasks.lastEnded))
   }
 
   private func listGrants(_ rid: String) -> RPCResponse {
@@ -183,7 +188,7 @@ final class Broker {
 
   /// The approved text with every credential value the daemon knows masked.
   /// Values of on-demand credentials are known only after they are loaded.
-  private func maskedOperation(
+  func maskedOperation(
     _ summary: String, tokens: [String?], cookies: [Cookie] = []
   ) -> String {
     let masked = valueMask(tokens: tokens, cookies: cookies).apply(to: summary)
@@ -373,6 +378,11 @@ final class Broker {
     case "reveal": return try reveal(req, client, rid, context)
     case "rm": return try removeCredential(req, client, rid, context)
     case "release": return try release(req, client, rid)
+    case "task_start": return try startTask(req, client, rid, context)
+    case "task_status": return try taskStatus(client, rid)
+    case "task_push": return try startPush(req, client, rid, context)
+    case "task_push_result": return try pushResult(req, client, rid, context)
+    case "task_end": return try endOwnTask(client, rid)
     case "acquisition_cancel": return try acquisitionCancel(req, client, rid)
     default: throw SBError(.invalidArgs, "unknown op '\(req.op)'")
     }
@@ -382,6 +392,16 @@ final class Broker {
     if let grant = response.grant {
       brokerState.withLock {
         discardGrant(grant.grantID)
+        publishGrants()
+      }
+    }
+    if let task = response.task, ["task_start", "task_push"].contains(request.op) {
+      brokerState.withLock {
+        if let permit = response.pushTicket.flatMap({ tasks.permits[$0.id] }) {
+          abandonPush(permit)
+        } else if request.op == "task_start" {
+          _ = endTask(id: task.id, client: client, byUser: false, rid: response.requestID)
+        }
         publishGrants()
       }
     }
@@ -516,7 +536,7 @@ final class Broker {
   // MARK: - management ops
 
   private func panic(_ client: ClientIdentity, _ rid: String) -> RPCResponse {
-    let hadAccess = !approval.remembered.isEmpty
+    let hadAccess = !approval.remembered.isEmpty || !tasks.bySession.isEmpty
     let result = revokeAll(message: "cancelled by panic", shuttingDown: false).result
     let unchanged =
       !hadAccess && result.revokedGrants == 0 && result.revokedProxyGrants == 0
@@ -546,6 +566,7 @@ final class Broker {
   ) {
     brokerState.revokeAll(shuttingDown: shuttingDown)
     approval.reset()
+    endAllTasks()
     let ids = grants.revokeAll()
     let proxyRevoked = proxyStore.revokeAll()
     let acquisitionsCancelled = acquisitions.cancelAll(message: message)
@@ -769,6 +790,7 @@ final class Broker {
     // Prompts and cached approvals describe the old credential, including its name.
     storedRevisions[id] = UUID()
     approval.reset()
+    endTasks(credentialID: id)
     if deliveryChanged {
       revokeCredentialGrants(id)
     } else {
@@ -1426,7 +1448,7 @@ final class Broker {
     try requireLoaderBinding(record)
   }
 
-  private func requireStoredRevision(id: String, revision: UUID?) throws {
+  func requireStoredRevision(id: String, revision: UUID?) throws {
     guard storedRevisions[id] == revision, vault.all.contains(where: { $0.id == id }) else {
       throw SBError(.approvalDenied, "credential changed during approval")
     }
@@ -1650,6 +1672,7 @@ final class Broker {
     if cred?.scopes != existing.scopes {
       storedRevisions[id] = UUID()
       approval.reset()
+      endTasks(credentialID: id)
       if !adding {
         _ = acquisitions.cancel(credentialID: id, message: "credential scopes changed")
         revokeCredentialGrants(id)
@@ -1708,6 +1731,9 @@ final class Broker {
     }
     try policies.replace(current, with: updated)
     approval.reset()
+    var saved = current.first { $0.scope == scope && $0.clientLabel == clientLabel }
+    saved?.replacedMode = nil  // only informs the user
+    if saved != policy { endAllTasks(reason: "policy-changed") }
     auditManagement(
       client: client, rid: rid, subject: subject, mode: mode, credentialID: nil,
       name: nil, issuedVia: issuedVia, unchanged: updated == current)
@@ -2063,7 +2089,7 @@ final class Broker {
         limits: issued.limits(remaining: grant.maxUses)))
   }
 
-  private func touchUsed(_ id: String) {
+  func touchUsed(_ id: String) {
     if externalStore.record(id: id) != nil {
       externalStore.touchUsed(id: id)
     } else {
@@ -2928,6 +2954,7 @@ final class Broker {
     if removed {
       storedRevisions[id] = nil
       approval.reset()
+      endTasks(credentialID: id)
       _ = acquisitions.cancel(credentialID: id, message: "credential was removed")
       externalLoaderManager.clear(id: id, message: "external secret was removed")
       revokeCredentialGrants(id)
@@ -2953,6 +2980,12 @@ final class Broker {
       if let ended = approval.forget(id: gid) {
         auditRemembered(ended, client: client, mode: "release", reason: reason, rid: rid)
       } else {
+        r.message = "\(sanitizedDisplay(gid)) had already ended"
+      }
+      return r
+    }
+    if gid.hasPrefix("tk_") {
+      if !endTask(id: gid, client: client, byUser: byUser, rid: rid) {
         r.message = "\(sanitizedDisplay(gid)) had already ended"
       }
       return r
@@ -3124,7 +3157,7 @@ final class Broker {
     return value
   }
 
-  private func displayLabel(_ client: ClientIdentity) -> String {
+  func displayLabel(_ client: ClientIdentity) -> String {
     guard let label = client.declaredLabel, !label.isEmpty else { return "unlabeled client" }
     return shortenedText(sanitizedDisplay(label), bytes: ActivityText.maxNameBytes)
   }
@@ -3133,7 +3166,7 @@ final class Broker {
     client.codeSignature + "|" + (client.codeIdentifier ?? "-")
   }
 
-  private func verifiedIdentityDisplay(_ client: ClientIdentity) -> String {
+  func verifiedIdentityDisplay(_ client: ClientIdentity) -> String {
     let identifier = client.codeIdentifier ?? "unverified"
     let executable = sanitizedDisplay((client.exePath as NSString).lastPathComponent)
     return executable.isEmpty ? identifier : "\(identifier) (\(executable))"
