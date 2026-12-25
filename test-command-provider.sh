@@ -12,6 +12,8 @@ export SECRETBROKER_DEV_ALLOW_UNSIGNED=1
 export SECRETBROKER_CAPTURE_TIMEOUT=1
 unset SECRETBROKER_DEV_APPROVE || true
 BIN="${BIN:-.build/debug}"
+DAEMON_LOG="$TMP/daemon.log" APPROVER_LOG="$TMP/approver.log" APPROVER_PID=""
+source scripts/approver.sh
 export SECRETBROKER_TEST_PROVIDER_HELPER="$PWD/$BIN/secretbroker"
 MARKER="$TMP/login-complete"
 mkdir -p "$SECRETBROKER_HOME"
@@ -59,21 +61,7 @@ wait "$UNTRUSTED_DPID" 2>/dev/null || true
 UNTRUSTED_DPID=""
 echo "PASS: untrusted clients are rejected before command-provider preparation"
 
-start_approver() {
-  local legacy="${1:-0}"
-  SECRETBROKER_TEST_LEGACY_APPROVER="$legacy" \
-    python3 scripts/mock-approver.py approve once 2>>"$TMP/approver.log" &
-  APPROVER_PID=$!
-  pause 0.5
-}
-stop_approver() {
-  kill "${APPROVER_PID:-}" 2>/dev/null || true
-  wait "${APPROVER_PID:-}" 2>/dev/null || true
-  APPROVER_PID=""
-  pause 0.3
-}
-
-start_approver
+start_approver approve once
 
 set +e
 "$BIN/secretbroker" provider add \
@@ -331,7 +319,9 @@ set -e
 [ "$HEADLESS_STATUS" -eq 14 ]
 echo "PASS: provider registration fails closed without the review App"
 
-start_approver 1
+export SECRETBROKER_TEST_LEGACY_APPROVER=1
+start_approver approve once
+unset SECRETBROKER_TEST_LEGACY_APPROVER
 set +e
 "$BIN/secretbroker" exec --scope example.com --account interactive -- true \
   >"$TMP/legacy-app.out" 2>"$TMP/legacy-app.err"
@@ -340,7 +330,7 @@ set -e
 [ "$LEGACY_APP_STATUS" -eq 14 ]
 echo "PASS: a legacy App without provider capability is rejected immediately"
 stop_approver
-start_approver
+start_approver approve once
 
 "$BIN/secretbroker" provider add \
   --name multi-scope \

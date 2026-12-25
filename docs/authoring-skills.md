@@ -32,6 +32,11 @@ discover available scopes.
 
 - **`account`** — when several credentials exist for one host, pass
   `account=<name>` to select one.
+- **`credentials`**: when one `sb_exec` command needs several Secrets, pass
+  `credentials=[{"scope": ..., "env_name": ...}, ...]` instead of `scope`,
+  `account`, and `env_name`. The user approves once, and the command runs only if
+  every credential is available. Give each its own `env_name`. Do not split the
+  command or put one of the Secrets in a file.
 - **Approval** — a request may prompt the user for Touch ID or their account
   password. Wait for the result.
 - **Command providers** — an `sb_exec` or `sb_grant` call first attempts

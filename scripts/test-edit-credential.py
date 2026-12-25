@@ -77,6 +77,7 @@ def run(directory):
     environment.update(
         SECRETBROKER_HOME=str(home), SECRETBROKER_SOCK=str(path),
         SECRETBROKER_DEV_FILEKEY="1", SECRETBROKER_DEV_ALLOW_UNSIGNED="1",
+        SECRETBROKER_DEV_NO_PROMPT="1",
         SECRETBROKER_APPROVAL_TIMEOUT="8",
     )
 

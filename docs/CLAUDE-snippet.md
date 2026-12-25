@@ -22,7 +22,8 @@ Use the destination host as the scope. Add a path prefix to narrow it when
 appropriate.
 
 - **MCP tools** (preferred): `sb_list_scopes` discovers scopes; `sb_exec` gives
-  curl a private cookie jar or injects a Secret through environment variables;
+  curl a private cookie jar or injects a Secret through environment variables
+  (pass `credentials` when one command needs several Secrets);
   `sb_get_state_file` creates a Playwright state or cookie-jar file; `sb_grant`
   returns a local endpoint and proxy token. Send the HTTP request separately
   with `X-SecretBroker-Token` and treat upstream response data as sensitive.

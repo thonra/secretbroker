@@ -99,7 +99,8 @@ let serverInstructions = """
   - sb_list_scopes: discover which credential scopes are available. Call this first if unsure.
   - sb_exec: run a trusted command. Cookies reach curl through a private jar; Secrets enter \
   environment variables. It does not construct HTTP authentication headers. Returns bounded \
-  stdout/stderr and an exit code after exact-value redaction.
+  stdout/stderr and an exit code after exact-value redaction. When one command needs several \
+  Secrets, pass them together in credentials; the user approves once.
   - sb_get_state_file: write a Playwright storageState / cookie-jar / header file for a scope \
   and return its path. Use for browser automation (Playwright/Puppeteer).
   - sb_grant: mint a scope-locked reverse-proxy endpoint + token. The proxy injects the \
@@ -140,7 +141,8 @@ let authoringGuide = """
   Pick a tool:
   - sb_exec — run a trusted command; returns bounded, exact-value-redacted stdout/stderr and an
     exit status. Cookies reach curl through a private jar. Secrets enter environment variables
-    named by env_name. sb_exec does not construct HTTP authentication headers.
+    named by env_name. sb_exec does not construct HTTP authentication headers. For a command that
+    needs several Secrets, pass credentials instead of scope: one approval, and all or none.
   - sb_get_state_file — write a Playwright storageState / cookie jar and return its path. Use for
     browser automation.
   - sb_grant — a scope-locked reverse-proxy endpoint + token. Use it for automatic Bearer or
@@ -166,9 +168,16 @@ let authoringGuide = """
       sb_exec { "scope": "api.bilibili.com",
                 "command": ["curl","-s","https://api.bilibili.com/x/web-interface/nav"] }
 
+  Example skill step — a deployment that needs two tokens:
+      sb_exec { "credentials": [ { "scope": "api.github.com", "env_name": "GH_TOKEN" },
+                                 { "scope": "registry.npmjs.org", "env_name": "NPM_TOKEN" } ],
+                "command": ["./deploy.sh"] }
+
   Bash-only skill (no MCP) — use bare curl only with a Cookie credential:
       secretbroker exec --scope github.com -- curl -s https://github.com/notifications
       secretbroker exec --scope api.openai.com --env OPENAI_API_KEY -- python gen.py
+      secretbroker exec --credential api.github.com --env GH_TOKEN \\
+                        --credential registry.npmjs.org --env NPM_TOKEN -- ./deploy.sh
       secretbroker git  --scope github.com -- clone https://github.com/org/repo.git
 
   For Bearer or custom-header HTTP authentication, use sb_grant or secretbroker grant. A bare
@@ -234,7 +243,7 @@ private func runAndCapture(
 private func redactionValues(from response: RPCResponse) -> Set<String> {
   var values = Set(
     (response.injectEnv ?? [:])
-      .filter { $0.key != "COOKIE_JAR" && !$0.value.isEmpty }
+      .filter { $0.value != response.materialPath && !$0.value.isEmpty }
       .map(\.value)
   )
   if let path = response.materialPath,
@@ -267,9 +276,9 @@ let toolDefs: [[String: Any]] = [
   [
     "name": "sb_exec",
     "description":
-      "Run a command with the credential for <scope> injected into its environment or cookie jar, then return the command's stdout, stderr, and exit code. Cookies reach curl through a private jar. Secrets enter environment variables; this tool does not construct HTTP authentication headers, so use sb_grant for automatic Bearer or custom-header injection. An on-demand provider may open Terminal for Sign-in; an External Secret may load from a remote store and open Terminal for approved authentication. Keep this call pending while SecretBroker resumes automatically. SecretBroker redacts exact injected values from captured output. Set env_name (string or array) to inject the secret under the names the tool reads (for example, OPENAI_API_KEY). Use account to select among credentials for the same domain. Requires user approval.",
+      "Run a command with the credential for <scope> injected into its environment or cookie jar, then return the command's stdout, stderr, and exit code. Cookies reach curl through a private jar. Secrets enter environment variables; this tool does not construct HTTP authentication headers, so use sb_grant for automatic Bearer or custom-header injection. An on-demand provider may open Terminal for Sign-in; an External Secret may load from a remote store and open Terminal for approved authentication. Keep this call pending while SecretBroker resumes automatically. SecretBroker redacts exact injected values from captured output. Set env_name (string or array) to inject the secret under the names the tool reads (for example, OPENAI_API_KEY). Use account to select among credentials for the same domain. When the command needs several Secrets, pass credentials instead of scope, account, and env_name: the user approves all of them once, and the command runs only if every one is available. Each needs its own variable names, because SECRETBROKER_TOKEN is not set then. Browser logins cannot be combined. Requires user approval.",
     "inputSchema": schema(
-      #"{"type":"object","properties":{"scope":{"type":"string","description":"domain, e.g. github.com"},"command":{"type":"array","items":{"type":"string"},"description":"argv, e.g. [\"curl\",\"https://github.com/notifications\"]"},"env_name":{"description":"env var name(s) to inject the secret under; string or array, e.g. OPENAI_API_KEY"},"account":{"type":"string","description":"credential name, when several exist for the same domain"},"ttl":{"type":"string"},"client_label":{"type":"string"}},"required":["scope","command"]}"#
+      #"{"type":"object","properties":{"scope":{"type":"string","description":"domain, e.g. github.com. Required unless credentials is given"},"credentials":{"type":"array","minItems":1,"maxItems":8,"description":"several Secrets for this one command, instead of scope, account, and env_name","items":{"type":"object","properties":{"scope":{"type":"string","description":"domain, e.g. github.com"},"account":{"type":"string","description":"credential name, when several exist for the same domain"},"env_name":{"description":"env var name(s) for this secret; string or array. Replaces the names stored with it"}},"required":["scope"],"additionalProperties":false}},"command":{"type":"array","items":{"type":"string"},"description":"argv, e.g. [\"curl\",\"https://github.com/notifications\"]"},"env_name":{"description":"env var name(s) to inject the secret under; string or array, e.g. OPENAI_API_KEY"},"account":{"type":"string","description":"credential name, when several exist for the same domain"},"ttl":{"type":"string"},"client_label":{"type":"string"}},"required":["command"]}"#
     ),
   ],
   [
@@ -297,6 +306,43 @@ let toolDefs: [[String: Any]] = [
     ),
   ],
 ]
+
+/// Reads `credentials` strictly, so that no part of it is silently ignored.
+private func credentialList(_ args: [String: Any]) throws -> [CredentialRequest] {
+  for key in ["scope", "account", "env_name"] where args[key] != nil {
+    throw SBError(.invalidArgs, "put '\(key)' inside 'credentials', not beside it")
+  }
+  guard let entries = args["credentials"] as? [[String: Any]], !entries.isEmpty else {
+    throw SBError(
+      .invalidArgs, "'credentials' must be a nonempty array of objects with 'scope'")
+  }
+  return try entries.enumerated().map { index, entry in
+    let place = "credentials[\(index)]"
+    let known: Set = ["scope", "account", "env_name"]
+    if let unknown = entry.keys.sorted().first(where: { !known.contains($0) }) {
+      throw SBError(
+        .invalidArgs,
+        "\(place) has unknown key '\(sanitizedDisplay(unknown))'; use scope, account, env_name")
+    }
+    guard let scope = entry["scope"] as? String else {
+      throw SBError(.invalidArgs, "\(place) needs a 'scope' string")
+    }
+    var credential = CredentialRequest(scope: scope)
+    if let account = entry["account"] {
+      guard let account = account as? String else {
+        throw SBError(.invalidArgs, "\(place).account must be a string")
+      }
+      credential.account = account
+    }
+    if let names = entry["env_name"] {
+      guard let names = (names as? String).map({ [$0] }) ?? names as? [String] else {
+        throw SBError(.invalidArgs, "\(place).env_name must be a string or an array of strings")
+      }
+      credential.envNames = names
+    }
+    return credential
+  }
+}
 
 func handleTool(
   _ name: String, _ args: [String: Any], cancelled: @escaping () -> Bool
@@ -333,20 +379,37 @@ func handleTool(
     return (jsonString(["scopes": arr]), false)
 
   case "sb_exec":
-    guard let scope = args["scope"] as? String else { return ("missing 'scope'", true) }
+    var req = RPCRequest(op: "exec")
+    if args["credentials"] != nil {
+      do {
+        let credentials = try credentialList(args)
+        if credentials.count == 1 {
+          req.scope = credentials[0].scope
+          req.account = credentials[0].account
+          req.envNames = credentials[0].envNames
+        } else {
+          req.credentials = credentials
+        }
+      } catch {
+        return (errText(error), true)
+      }
+    } else {
+      guard let scope = args["scope"] as? String else {
+        return ("missing 'scope', or 'credentials' for several", true)
+      }
+      req.scope = scope
+      if let s = args["env_name"] as? String {
+        req.envNames = [s]
+      } else if let a = args["env_name"] as? [String] {
+        req.envNames = a
+      }
+      req.account = args["account"] as? String
+    }
     guard let command = args["command"] as? [String], !command.isEmpty else {
       return ("missing 'command' (array of strings)", true)
     }
-    var req = RPCRequest(op: "exec")
-    req.scope = scope
     req.command = command
     req.ttl = args["ttl"] as? String
-    if let s = args["env_name"] as? String {
-      req.envNames = [s]
-    } else if let a = args["env_name"] as? [String] {
-      req.envNames = a
-    }
-    req.account = args["account"] as? String
     req.clientLabel = label
     let environment = ProcessInfo.processInfo.environment
     let target: CommandTarget

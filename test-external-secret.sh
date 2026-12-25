@@ -11,6 +11,8 @@ export SECRETBROKER_DEV_FILEKEY=1
 export SECRETBROKER_DEV_ALLOW_UNSIGNED=1
 unset SECRETBROKER_DEV_APPROVE || true
 BIN="${BIN:-.build/debug}"
+DAEMON_LOG="$TMP/daemon.log" APPROVER_LOG="$TMP/approver.log" APPROVER_PID=""
+source scripts/approver.sh
 mkdir -p "$SECRETBROKER_HOME" "$TMP/app"
 
 "$BIN/secretbrokerd" >"$TMP/daemon.log" 2>&1 & DPID=$!
@@ -27,8 +29,7 @@ done
 
 export SECRETBROKER_TEST_PROVIDER_HELPER="$PWD/$BIN/secretbroker"
 export SECRETBROKER_TEST_APPROVER_CAPABILITIES="external-loader-library-v1"
-python3 scripts/mock-approver.py approve once 2>"$TMP/approver.log" & APPROVER_PID=$!
-pause 0.5
+start_approver approve once
 
 cat >"$TMP/app/client.c" <<'EOF'
 #include <sys/socket.h>
@@ -153,11 +154,9 @@ LOADER_ID=$(echo "$LOADER_RESPONSE" | /usr/bin/python3 -c 'import json,sys; prin
 LOADER_REVISION=$(echo "$LOADER_RESPONSE" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["externalLoader"]["revision"])')
 
 # External Secret approval needs the two External capabilities.
-kill "$APPROVER_PID"
-wait "$APPROVER_PID" 2>/dev/null || true
+stop_approver
 export SECRETBROKER_TEST_APPROVER_CAPABILITIES="external-secret-v1,external-loader-library-v1,management-approval-v1"
-python3 scripts/mock-approver.py approve once 2>>"$TMP/approver.log" & APPROVER_PID=$!
-pause 0.5
+start_approver approve once
 
 /usr/bin/python3 - "$REMOTE" "$LOADER_ID" "$LOADER_REVISION" >"$TMP/add.json" <<'PY'
 import json, sys
@@ -219,8 +218,7 @@ request["externalSource"]["provider"] = "Updated synthetic file service"
 request["externalSource"]["refresh"]["loadOnStart"] = True
 print(json.dumps(request))
 PY
-kill "$APPROVER_PID"
-wait "$APPROVER_PID" 2>/dev/null || true
+stop_approver
 /usr/bin/python3 - "$SECRETBROKER_SOCK" "$TMP/app/SecretBrokerApp" "$TMP/update.json" <<'PY'
 import json
 import select
@@ -261,8 +259,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                     if second.poll() is None:
                         second.terminate()
 PY
-python3 scripts/mock-approver.py approve once 2>>"$TMP/approver.log" & APPROVER_PID=$!
-pause 0.5
+start_approver approve once
 UPDATED_RESULT=$("$BIN/secretbroker" exec --scope external.example -- printenv SECRETBROKER_TOKEN)
 [ "$UPDATED_RESULT" = "external-secret-updated" ]
 echo "PASS: concurrent edits rejected the stale draft before prompting; the saved revision loaded"

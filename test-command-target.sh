@@ -9,6 +9,7 @@ export SECRETBROKER_HOME="$TMP/home" SECRETBROKER_SOCK="$TMP/sock"
 export SECRETBROKER_DEV_FILEKEY=1 SECRETBROKER_DEV_ALLOW_UNSIGNED=1
 export SECRETBROKER_APPROVAL_TIMEOUT=5 SECRETBROKER_TEST_APPROVER_HOOK="$TMP/hook"
 unset SECRETBROKER_DEV_APPROVE || true
+export SECRETBROKER_DEV_NO_PROMPT=1   # never open the real Touch ID dialog
 BIN="$(cd "${BIN:-.build/debug}" && pwd)"
 LOG="$TMP/approver.log"
 mkdir -p "$SECRETBROKER_HOME" "$TMP/a" "$TMP/b" "$TMP/bin1" "$TMP/bin2"

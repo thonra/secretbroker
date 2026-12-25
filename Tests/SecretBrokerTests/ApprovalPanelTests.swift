@@ -234,6 +234,184 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertLessThan(approval.panel.frame.height, 760)
   }
 
+  @MainActor
+  func testSeveralCredentialsAreCountedAndListedInFull() throws {
+    let long = String(repeating: "production-deployment-token-", count: 8) + "east"
+    let uses = [
+      CredentialUse(id: "1", name: long, scope: "api.example.test", envNames: ["DEPLOY_TOKEN"]),
+      CredentialUse(id: "2", name: "npm\u{202E}", scope: "npm.example.test", envNames: ["A", "B"]),
+      CredentialUse(id: "3", name: "aws", scope: "aws.example.test/path", envNames: ["AWS_TOKEN"]),
+    ]
+    let views = try severalPanel(uses)
+    let labels = views.compactMap { $0 as? NSTextField }
+    let headline = try XCTUnwrap(labels.first { $0.stringValue == "Use 3 credentials?" })
+    XCTAssertNil(headline.enclosingScrollView)
+    let warning = try XCTUnwrap(labels.first { $0.stringValue == "Fixture warning" })
+    XCTAssertNil(warning.enclosingScrollView)
+    for text in [
+      long, "api.example.test, environment variable DEPLOY_TOKEN", "npm\\u{202E}",
+      "npm.example.test, environment variables A, B",
+      "aws.example.test/path, environment variable AWS_TOKEN",
+    ] {
+      let label = try XCTUnwrap(labels.first { $0.stringValue == text }, text)
+      assertFits(label)
+      // Three credentials are visible before any scrolling, even with a long name.
+      XCTAssertTrue(isVisible(label), text)
+    }
+  }
+
+  @MainActor
+  func testTheCommandAndThreeCredentialsNeedNoScrolling() throws {
+    let views = try severalPanel(credentials(3))
+    XCTAssertFalse(views.contains { $0 is NSScrollView })
+    let labels = views.compactMap { $0 as? NSTextField }
+    let operation = try XCTUnwrap(
+      labels.first {
+        $0.stringValue
+          == "Command: ./deploy.sh production\nDirectory: /tmp\nProgram: /tmp/deploy.sh"
+      })
+    assertFits(operation)
+    // Shown once, because nothing is left out.
+    XCTAssertEqual(labels.filter { $0.stringValue.contains("Command: ") }.count, 1)
+  }
+
+  @MainActor
+  func testTheCommandStaysOutsideTheScrollAreaOfTheLargestList() throws {
+    let views = try severalPanel(credentials(8))
+    let labels = views.compactMap { $0 as? NSTextField }
+    for text in ["Use 8 credentials?", "Command: ./deploy.sh production\nDirectory: /tmp"] {
+      let label = try XCTUnwrap(labels.first { $0.stringValue.hasPrefix(text) }, text)
+      XCTAssertNil(label.enclosingScrollView)
+      assertFits(label)
+    }
+    XCTAssertTrue(
+      labels.contains {
+        $0.stringValue == "Scroll to review all 8 credentials and the request details."
+          && $0.enclosingScrollView == nil
+      })
+    XCTAssertLessThan(views[0].window?.frame.height ?? .infinity, 760)
+  }
+
+  /// Neither a long command nor long warnings and paths hide the credentials,
+  /// and the panel says that the command is shortened.
+  @MainActor
+  func testALongCommandLeavesRoomForTheCredentials() throws {
+    let command = "Command: ./start " + String(repeating: "argument ", count: 105) + "--last"
+    let directory = "/first/" + String(repeating: "folder/", count: 60) + "last"
+    let warnings = (1...4).map {
+      "\nWARNING: Warning \($0) " + String(repeating: "wide text ", count: 20)
+    }.joined()
+    for summary in [
+      "\(command)\nWARNING: Fixture warning\nDirectory: /tmp\nProgram: /bin/sh",
+      "\(command)\(warnings)\nWARNING: … and 3 more\nDirectory: \(directory)\nProgram: /bin/sh",
+    ] {
+      let views = try severalPanel(credentials(8), summary: summary)
+      let labels = views.compactMap { $0 as? NSTextField }
+      let brief = try XCTUnwrap(
+        labels.first {
+          $0.stringValue.hasPrefix("Command: ./start") && $0.enclosingScrollView == nil
+        })
+      assertFits(brief)
+      let lines = brief.stringValue.components(separatedBy: "\n")
+      XCTAssertEqual(lines.count, 2)
+      XCTAssertTrue(lines[0].contains("characters not shown"))
+      XCTAssertTrue(lines[0].hasSuffix("--last"))
+      XCTAssertTrue(lines[1].hasPrefix("Directory: /"))
+      XCTAssertTrue(lines[1].hasSuffix(summary.contains(directory) ? "last" : "/tmp"))
+      XCTAssertTrue(
+        labels.contains {
+          $0.stringValue == "Shortened. Scroll to Operation for the complete text."
+            && $0.enclosingScrollView == nil
+        })
+      // The complete text is in the scroll area.
+      XCTAssertTrue(
+        labels.contains {
+          $0.stringValue.hasPrefix(command) && $0.enclosingScrollView != nil
+        })
+      for text in ["name 1", "host-1.example.test, environment variable TOKEN_1"] {
+        XCTAssertTrue(isVisible(try XCTUnwrap(labels.first { $0.stringValue == text })), text)
+      }
+      XCTAssertLessThan(views[0].window?.frame.height ?? .infinity, 760)
+    }
+  }
+
+  /// Marks stacked on one letter are drawn far above it, but not over a warning
+  /// or anything else above the command.
+  @MainActor
+  func testStackedMarksStayInsideTheirText() throws {
+    let marks = String(repeating: "\u{0301}\u{0302}\u{030B}", count: 60)
+    func pixels(_ command: String, _ uses: [CredentialUse]?) throws -> Data {
+      let views = try severalPanel(
+        uses, summary: "Command: \(command)\nWARNING: Fixture warning\nDirectory: /tmp")
+      let content = views[0]
+      let text = try XCTUnwrap(
+        views.first { ($0 as? NSTextField)?.stringValue.hasPrefix("Command: ") == true })
+      // Everything above the command, including the warning.
+      let top = text.convert(text.bounds, to: content).maxY
+      let area = NSRect(
+        x: 0, y: top, width: content.bounds.width, height: content.bounds.maxY - top)
+      let image = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: area))
+      content.cacheDisplay(in: area, to: image)
+      return try XCTUnwrap(image.tiffRepresentation)
+    }
+    for uses in [credentials(3), nil] {
+      XCTAssertEqual(try pixels("A", uses), try pixels("A\(marks)", uses))
+    }
+  }
+
+  /// Whether the label can be read before any scrolling.
+  @MainActor
+  private func isVisible(_ label: NSTextField) -> Bool {
+    guard let scroll = label.enclosingScrollView else { return true }
+    let position = label.convert(label.bounds, to: scroll.documentView)
+    return scroll.documentVisibleRect.insetBy(dx: -4, dy: -1).contains(position)
+  }
+
+  private func credentials(_ count: Int) -> [CredentialUse] {
+    (1...count).map {
+      CredentialUse(
+        id: "\($0)", name: "name \($0)", scope: "host-\($0).example.test",
+        envNames: ["TOKEN_\($0)"])
+    }
+  }
+
+  @MainActor
+  func testTheLargestListKeepsThePanelOnScreen() throws {
+    let uses = (1...Contract.maxCredentialsPerCommand).map {
+      CredentialUse(
+        id: "\($0)", name: String(repeating: "long name \($0) ", count: 16),
+        scope: "host-\($0).example.test", envNames: ["TOKEN_\($0)"])
+    }
+    let views = try severalPanel(uses)
+    XCTAssertTrue(
+      views.contains { ($0 as? NSTextField)?.stringValue == "Use 8 credentials?" })
+    XCTAssertTrue(views.contains { $0 is NSScrollView })
+    XCTAssertLessThan(views[0].window?.frame.height ?? .infinity, 760)
+  }
+
+  /// Every view of a laid-out panel. The window stays alive with the test.
+  @MainActor
+  private func severalPanel(
+    _ uses: [CredentialUse]?,
+    summary: String = "Command: ./deploy.sh production\nWARNING: Fixture warning\nDirectory: /tmp"
+      + "\nProgram: /tmp/deploy.sh"
+  ) throws -> [NSView] {
+    _ = NSApplication.shared
+    var request = request(["once", "session"])
+    request.credentials = uses
+    request.summary = summary
+    request.clientIdentity = "com.example.fixture"
+    request.deadline = Date()
+    let approval = ApprovalPanel(
+      request: request, title: "Run a Command", approveTitle: "Approve…",
+      summary: request.summary, executesCode: false)
+    addTeardownBlock { @MainActor in approval.panel.close() }
+    let content = try XCTUnwrap(approval.panel.contentView)
+    content.layoutSubtreeIfNeeded()
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    return views(content)
+  }
+
   private func request(
     _ allowedGrants: [String], kind: String = "release", mode: String = "exec",
     windowSeconds: Int = 30, credentialName: String = "Fixture"

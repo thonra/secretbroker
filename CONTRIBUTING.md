@@ -70,6 +70,7 @@ python3 scripts/test-activity.py
 ./test-app-lifecycle.sh
 python3 scripts/test-first-launch.py
 python3 scripts/test-edit-credential.py
+python3 scripts/test-multiple-credentials.py
 ```
 
 The shell tests use isolated temporary directories. They must leave the user's real SecretBroker support directory and Keychain items unchanged.

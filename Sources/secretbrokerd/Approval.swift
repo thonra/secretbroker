@@ -15,12 +15,14 @@ final class Approval {
     static let timeout = Decision(issuedVia: "each-time", outcome: "timeout")
   }
 
-  enum AppRequirement {
+  enum AppRequirement: Equatable {
     case none, commandProvider, externalSecret, externalLoader
     /// A connected App of any version.
     case app
     /// A connected App that can present management changes.
     case management
+    /// A connected App that lists every credential of one request.
+    case multipleCredentials(commandProvider: Bool, externalSecret: Bool)
 
     var capabilities: Set<String> {
       switch self {
@@ -30,6 +32,10 @@ final class Approval {
       case .externalSecret:
         return [Contract.externalSecretCapability, Contract.externalLoaderLibraryCapability]
       case .externalLoader: return [Contract.externalLoaderLibraryCapability]
+      case .multipleCredentials(let commandProvider, let externalSecret):
+        return Set([Contract.multipleCredentialsCapability])
+          .union(commandProvider ? AppRequirement.commandProvider.capabilities : [])
+          .union(externalSecret ? AppRequirement.externalSecret.capabilities : [])
       }
     }
 
@@ -39,6 +45,8 @@ final class Approval {
       case .none: return true
       case .app, .management: return Contract.devApprove
       case .commandProvider, .externalSecret, .externalLoader: return false
+      case .multipleCredentials(let commandProvider, let externalSecret):
+        return Contract.devApprove && !commandProvider && !externalSecret
       }
     }
 
@@ -50,6 +58,11 @@ final class Approval {
       }
       let subject: String
       switch self {
+      case .multipleCredentials:
+        return SBError(
+          .policyForbidden,
+          "a command with several credentials needs approval in the current SecretBroker app; "
+            + "open or update the app and retry. The command was not run.")
       case .none, .app, .management: subject = "this operation"
       case .commandProvider: subject = "command providers"
       case .externalSecret: subject = "external secrets"
@@ -66,12 +79,14 @@ final class Approval {
     let mode: String
     let client: ClientIdentity
     let credentialName: String
-    let credentialID: String
+    /// Nil when `credentials` lists several.
+    let credentialID: String?
     let operation: String
     let issuedVia: String
     let startedAt: Date
     /// Nil for a session approval.
     let expiresAt: Date?
+    var credentials: [CredentialUse]?
   }
 
   private struct WindowKey: Hashable {
@@ -99,7 +114,8 @@ final class Approval {
     credentialName: String, credentialFingerprint: String, requestFingerprint: String,
     policyWindowSecs: Int, requestSummary: String, reason: String,
     grantTTLSeconds: Int, proxyMaxUses: Int?, app: AppRequirement = .none,
-    client: ClientIdentity, credentialID: String, operation: String,
+    client: ClientIdentity, credentialID: String?, operation: String,
+    credentials: [CredentialUse]? = nil,
     validate: () throws -> Void
   ) throws -> Decision {
     try context.check()
@@ -120,7 +136,7 @@ final class Approval {
       sensitive: sensitive, credentialName: credentialName, allowedGrants: allowed,
       defaultWindowSecs: effective == .window ? policyWindowSecs : 0,
       summary: requestSummary, clientIdentity: identityDisplay,
-      grantTTLSeconds: grantTTLSeconds, grantMaxUses: proxyMaxUses)
+      grantTTLSeconds: grantTTLSeconds, grantMaxUses: proxyMaxUses, credentials: credentials)
     var cached: Decision?
     let response = try prompt(
       context, request: request, reason: reason, app: app,
@@ -153,7 +169,8 @@ final class Approval {
     let remembered = Remembered(
       id: "ap_" + shortID(), scope: scopeDisplay, mode: requestMode, client: client,
       credentialName: credentialName, credentialID: credentialID, operation: operation,
-      issuedVia: option, startedAt: now, expiresAt: expiresAt)
+      issuedVia: option, startedAt: now, expiresAt: expiresAt,
+      credentials: credentials?.recorded)
     windows[key] = remembered
     return Decision(issuedVia: option, outcome: "approved", approvalID: remembered.id)
   }

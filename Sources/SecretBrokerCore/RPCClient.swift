@@ -40,10 +40,23 @@ public enum BrokerRPCClient {
       timer?.cancel()
     }
     let hello = Hello(clientLabel: clientLabel, capabilities: capabilities)
-    guard sbWriteLine(fd, try WireJSON.encoder.encode(hello)),
-      sbReadLine(fd) != nil,
-      sbWriteLine(fd, try WireJSON.encoder.encode(request))
+    guard sbWriteLine(fd, try WireJSON.encoder.encode(hello)), let greeting = sbReadLine(fd)
     else {
+      if cancelled?() == true { throw cancellationError }
+      throw SBError(.daemonUnavailable, "daemon handshake failed")
+    }
+    if request.credentials != nil {
+      let daemon = try? WireJSON.decoder.decode(HelloOK.self, from: greeting)
+      guard daemon?.capabilities?.contains(Contract.multipleCredentialsCapability) == true else {
+        return .failure(
+          SBError(
+            .invalidArgs,
+            "the running SecretBroker service does not support several credentials for one "
+              + "command. Update SecretBroker and reopen the app. The command was not run."),
+          requestID: "-")
+      }
+    }
+    guard sbWriteLine(fd, try WireJSON.encoder.encode(request)) else {
       if cancelled?() == true { throw cancellationError }
       throw SBError(.daemonUnavailable, "daemon handshake failed")
     }

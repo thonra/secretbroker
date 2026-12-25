@@ -8,9 +8,14 @@ public enum Contract {
   public static let externalLoaderLibraryCapability = "external-loader-library-v1"
   public static let managementApprovalCapability = "management-approval-v1"
   public static let activeGrantsCapability = "active-grants-v1"
+  /// One command with several credentials. Also declared by the daemon.
+  public static let multipleCredentialsCapability = "multiple-credentials-v1"
+  public static let daemonCapabilities = [multipleCredentialsCapability]
+  public static let maxCredentialsPerCommand = 8
+  public static let maxEnvironmentNames = 32
   public static let appCapabilities = [
     commandProviderCapability, externalSecretCapability, externalLoaderLibraryCapability,
-    managementApprovalCapability, activeGrantsCapability,
+    managementApprovalCapability, activeGrantsCapability, multipleCredentialsCapability,
   ]
   public static let externalLoaderProtocol = "secretbroker.external-loader.v1"
   public static let maxCommandOutputBytes = 65_536
@@ -115,6 +120,16 @@ public enum Contract {
   public static var devApprove: Bool {
     #if DEBUG
       environmentValue("SECRETBROKER_DEV_APPROVE", legacy: "KEYBROKER_DEV_APPROVE") == "1"
+    #else
+      false
+    #endif
+  }
+
+  /// Debug-only: fail instead of opening the system authentication dialog, so
+  /// that a test whose approver is missing never asks for a real fingerprint.
+  public static var devNoPrompt: Bool {
+    #if DEBUG
+      environmentValue("SECRETBROKER_DEV_NO_PROMPT", legacy: "KEYBROKER_DEV_NO_PROMPT") == "1"
     #else
       false
     #endif

@@ -35,6 +35,7 @@ final class Broker {
   private let resolver = CredentialResolver()
   private let acquisitions: AcquisitionManager
   private let externalLoaderManager: ExternalSecretManager
+  private let acquisitionGroups: AcquisitionGroups
   private let proxyPort: Int
   private let proxyStore: ProxyGrantStore
   private let registry: ApproverRegistry
@@ -52,6 +53,8 @@ final class Broker {
     self.approval = Approval(registry: registry)
     self.acquisitions = acquisitions
     self.externalLoaderManager = externalLoaderManager
+    self.acquisitionGroups = AcquisitionGroups(
+      acquisitions: acquisitions, external: externalLoaderManager)
     self.proxyPort = proxyPort
     self.proxyStore = proxyStore
     self.registry = registry
@@ -93,13 +96,13 @@ final class Broker {
       audit.append(
         client: issued.client, scope: grant.scope, mode: "expire", decision: "n/a",
         issuedVia: grant.issuedVia, grantID: grant.grantID,
-        credentialSetID: grant.credentialSetID, rawExposure: false, result: "OK",
+        credentialSetID: issued.credentialID, rawExposure: false, result: "OK",
         requestID: shortID(),
         details: AuditDetails(
           credentialName: issued.credentialName, operation: issued.operation,
           expiresAt: grant.expiresAt,
           limits: issued.limits(remaining: remaining[grant.grantID]),
-          endReason: expired ? "expired" : "used-up"))
+          endReason: expired ? "expired" : "used-up", credentials: issued.credentials))
     }
     for approval in approval.removeExpired(now: now) {
       auditRemembered(
@@ -118,7 +121,7 @@ final class Broker {
       credentialSetID: approval.credentialID, rawExposure: false, result: "OK", requestID: rid,
       details: AuditDetails(
         credentialName: approval.credentialName, operation: approval.operation,
-        expiresAt: approval.expiresAt, endReason: reason))
+        expiresAt: approval.expiresAt, endReason: reason, credentials: approval.credentials))
   }
 
   /// Everything that currently works without another approval, newest first.
@@ -134,13 +137,13 @@ final class Broker {
         id: grant.grantID, kind: ActiveGrant.grantKind, credentialName: issued.credentialName,
         scope: grant.scope, mode: grant.mode, operation: issued.operation, client: issued.client,
         startedAt: issued.startedAt, expiresAt: grant.expiresAt,
-        limits: issued.limits(remaining: uses))
+        limits: issued.limits(remaining: uses), credentials: issued.credentials)
     }
     let remembered = approval.remembered.filter { $0.expiresAt.map { $0 > now } ?? true }.map {
       ActiveGrant(
         id: $0.id, kind: ActiveGrant.rememberedKind, credentialName: $0.credentialName,
         scope: $0.scope, mode: $0.mode, operation: $0.operation, client: $0.client,
-        startedAt: $0.startedAt, expiresAt: $0.expiresAt)
+        startedAt: $0.startedAt, expiresAt: $0.expiresAt, credentials: $0.credentials)
     }
     return (issued + remembered).sorted {
       ($0.startedAt, $0.id) > ($1.startedAt, $1.id)
@@ -162,6 +165,10 @@ final class Broker {
       let labelBytes: Int = grant.client.declaredLabel?.utf8.count ?? 0
       bytes += 2_048 + grant.scope.utf8.count
       bytes += operationBytes + labelBytes
+      for use in grant.credentials ?? [] {
+        bytes += 256 + use.name.utf8.count + use.scope.utf8.count
+        bytes += use.envNames.reduce(0) { $0 + $1.utf8.count + 4 }
+      }
       return bytes < 500_000
     }.map { grant in
       var grant = grant
@@ -176,8 +183,10 @@ final class Broker {
 
   /// The approved text with every credential value the daemon knows masked.
   /// Values of on-demand credentials are known only after they are loaded.
-  private func maskedOperation(_ summary: String, token: String?, cookies: [Cookie]) -> String {
-    let masked = valueMask(token: token, cookies: cookies).apply(to: summary)
+  private func maskedOperation(
+    _ summary: String, tokens: [String?], cookies: [Cookie] = []
+  ) -> String {
+    let masked = valueMask(tokens: tokens, cookies: cookies).apply(to: summary)
     guard masked.utf8.count > AuditDetails.maxOperationBytes else { return masked }
     return String(decoding: masked.utf8.prefix(AuditDetails.maxOperationBytes), as: UTF8.self) + "…"
   }
@@ -185,20 +194,20 @@ final class Broker {
   /// The caller with the same values masked in the name it gave. Shortened only
   /// afterwards, so that no part of a value remains.
   private func maskedClient(
-    _ client: ClientIdentity, token: String? = nil, cookies: [Cookie] = []
+    _ client: ClientIdentity, tokens: [String?] = [], cookies: [Cookie] = []
   ) -> ClientIdentity {
     guard let label = client.declaredLabel, !label.isEmpty else { return client }
     var client = client
     client.declaredLabel = shortenedText(
-      valueMask(token: token, cookies: cookies).apply(to: label),
+      valueMask(tokens: tokens, cookies: cookies).apply(to: label),
       bytes: ActivityText.maxNameBytes)
     return client
   }
 
-  private func valueMask(token: String?, cookies: [Cookie]) -> ValueMask {
+  private func valueMask(tokens: [String?], cookies: [Cookie]) -> ValueMask {
     let stored = vault.all
     let secrets =
-      stored.compactMap(\.tokenValue) + [token].compactMap { $0 }
+      stored.compactMap(\.tokenValue) + tokens.compactMap { $0 }
       + externalStore.all.compactMap(externalLoaderManager.cachedValue(for:))
     // Very short cookies are settings such as "1", and masking them would
     // make every record unreadable.
@@ -330,6 +339,10 @@ final class Broker {
   private func route(
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
+    // Never ignore the list and go on with one credential.
+    guard req.credentials == nil || req.op == "exec" else {
+      throw SBError(.invalidArgs, "only exec can use several credentials")
+    }
     switch req.op {
     case "status": return status(rid)
     case "whoami": return whoami(client, rid)
@@ -736,7 +749,7 @@ final class Broker {
     if header != existing.injectHeader { changes.append("change proxy header") }
     func record(_ result: String) {
       auditManagement(
-        client: maskedClient(client, token: value), rid: rid,
+        client: maskedClient(client, tokens: [value]), rid: rid,
         subject: credentialSubject(existing.name, existing.scopes) + " "
           + changes.joined(separator: ", "),
         mode: deliveryChanged ? "credential-update" : "credential-rename", credentialID: id,
@@ -1750,6 +1763,13 @@ final class Broker {
       case .external(let record): return record.name
       }
     }
+
+    var isSensitive: Bool {
+      switch self {
+      case .stored(let credential): return credential.sensitive
+      case .external: return true
+      }
+    }
   }
 
   private func selectProvisioningCredential(
@@ -1788,9 +1808,9 @@ final class Broker {
     let maxUses: Int
 
     init(
-      request: RPCRequest, scope: Scope, mode: GrantMode, policy: Policy, envNames: [String]
+      request: RPCRequest, scope: String, mode: GrantMode, policy: Policy, envNames: [String]
     ) throws {
-      self.scope = scope.raw
+      self.scope = scope
       self.mode = mode
       self.account = request.account
       self.command = mode == .exec ? request.command : nil
@@ -1820,12 +1840,16 @@ final class Broker {
         let revision: UUID?
         let policy: Policy
       }
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.sortedKeys]
-      let binding = Binding(delivery: self, source: source, revision: revision, policy: policy)
-      let digest = SHA256.hash(data: try encoder.encode(binding))
-      return digest.map { String(format: "%02x", $0) }.joined()
+      return try Broker.digest(
+        Binding(delivery: self, source: source, revision: revision, policy: policy))
     }
+  }
+
+  private static func digest(_ value: some Encodable) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let digest = SHA256.hash(data: try encoder.encode(value))
+    return digest.map { String(format: "%02x", $0) }.joined()
   }
 
   private struct Provisioned {
@@ -1858,7 +1882,7 @@ final class Broker {
     let environment =
       mode == .exec ? try validatedEnvironmentNames(req.envNames ?? []).sorted() : []
     let options = try ProvisionOptions(
-      request: req, scope: scope, mode: mode, policy: policy, envNames: environment)
+      request: req, scope: scope.raw, mode: mode, policy: policy, envNames: environment)
     let summary = try approvalSummary(options)
     let selected = try selectProvisioningCredential(
       scope: scope, scopeStr: scopeStr, account: req.account)
@@ -1889,7 +1913,7 @@ final class Broker {
         Provisioned(
           grant: grant, options: options, cookies: resolved.cookies,
           credential: resolved.credential, token: resolved.token, decision: decision,
-          operation: maskedOperation(summary, token: resolved.token, cookies: resolved.cookies)))
+          operation: maskedOperation(summary, tokens: [resolved.token], cookies: resolved.cookies)))
     }
 
     func decide(
@@ -1901,8 +1925,8 @@ final class Broker {
       // Without a known program and directory, a later request that looks the
       // same could run something else.
       let operation = maskedOperation(
-        summary, token: resolved?.token, cookies: resolved?.cookies ?? [])
-      let client = maskedClient(client, token: resolved?.token, cookies: resolved?.cookies ?? [])
+        summary, tokens: [resolved?.token], cookies: resolved?.cookies ?? [])
+      let client = maskedClient(client, tokens: [resolved?.token], cookies: resolved?.cookies ?? [])
       let forceOnce = forceOnce || (mode == .exec && options.commandTarget == nil)
       let decision = try approval.decide(
         context, scopeDisplay: scope.raw, label: label, identityKey: identityKey,
@@ -2026,16 +2050,12 @@ final class Broker {
 
   private func commitProvision(_ p: Provisioned, client: ClientIdentity, rid: String) {
     let grant = p.grant
-    let client = maskedClient(client, token: p.token, cookies: p.cookies)
+    let client = maskedClient(client, tokens: [p.token], cookies: p.cookies)
     let issued = IssuedGrant(
       grant: grant, client: client, credentialName: p.credential.name, operation: p.operation,
       approvalID: p.decision.approvalID, startedAt: Date())
     grants.commit(issued)
-    if externalStore.record(id: grant.credentialSetID) != nil {
-      externalStore.touchUsed(id: grant.credentialSetID)
-    } else {
-      vault.touchUsed(id: grant.credentialSetID)
-    }
+    touchUsed(grant.credentialSetID)
     audit.append(
       client: client, scope: grant.scope, mode: grant.mode, decision: "approved",
       issuedVia: grant.issuedVia, grantID: grant.grantID, credentialSetID: grant.credentialSetID,
@@ -2044,6 +2064,14 @@ final class Broker {
         credentialName: p.credential.name, operation: p.operation,
         reusedApproval: p.decision.reused ? true : nil, expiresAt: grant.expiresAt,
         limits: issued.limits(remaining: grant.maxUses)))
+  }
+
+  private func touchUsed(_ id: String) {
+    if externalStore.record(id: id) != nil {
+      externalStore.touchUsed(id: id)
+    } else {
+      vault.touchUsed(id: id)
+    }
   }
 
   private func createMaterial(
@@ -2059,7 +2087,7 @@ final class Broker {
     } catch {
       MaterialWriter.shred(grantID: grant.grantID)
       audit.append(
-        client: maskedClient(client, token: p.token, cookies: p.cookies), scope: grant.scope,
+        client: maskedClient(client, tokens: [p.token], cookies: p.cookies), scope: grant.scope,
         mode: grant.mode, decision: "approved", issuedVia: grant.issuedVia, grantID: nil,
         credentialSetID: grant.credentialSetID,
         rawExposure: false,
@@ -2073,7 +2101,7 @@ final class Broker {
 
   private func requireApproval(
     _ decision: Approval.Decision, client: ClientIdentity, scope: String,
-    mode: GrantMode, credentialID: String, rid: String, details: AuditDetails
+    mode: GrantMode, credentialID: String?, rid: String, details: AuditDetails
   ) throws {
     guard decision.outcome == "approved" else {
       let timedOut = decision.outcome == "timeout"
@@ -2174,6 +2202,9 @@ final class Broker {
   ) throws
     -> RPCResponse
   {
+    if let requested = req.credentials {
+      return try execWithSeveral(requested, req, client, rid, context)
+    }
     let provisioned = try provision(req, client, mode: .exec, rid, context)
     guard case .ready(let p) = provisioned else {
       var response = RPCResponse(ok: true, requestID: rid)
@@ -2201,6 +2232,419 @@ final class Broker {
       r.injectArgs = ["--cookie", jar]
     }
     return r
+  }
+
+  // MARK: - exec with several credentials
+
+  /// One credential of a command that uses several, as selected before the prompt.
+  private struct SelectedUse {
+    let request: CredentialRequest
+    let scope: Scope
+    let selected: SelectedCredential
+    let use: CredentialUse
+    let policy: Policy
+    let revision: UUID?
+  }
+
+  private enum PreparedUse {
+    case stored(ResolvedCredential)
+    case command(ResolvedCommandRecipe)
+    case external(ResolvedExternalSecretRecipe)
+
+    var fingerprint: String {
+      switch self {
+      case .stored(let resolved): return resolved.fingerprint
+      case .command(let recipe): return recipe.fingerprint
+      case .external(let recipe): return recipe.fingerprint
+      }
+    }
+  }
+
+  /// Checks everything that needs no approval. Sorted, so that the order in the
+  /// request does not matter for reuse.
+  private func selectUses(
+    _ requested: [CredentialRequest], policyClient: String
+  ) throws -> [SelectedUse] {
+    let limit = Contract.maxCredentialsPerCommand
+    guard (2...limit).contains(requested.count) else {
+      throw SBError(.invalidArgs, "`credentials` must list 2 to \(limit) credentials")
+    }
+    let nameHint = "with --env (CLI) or env_name (MCP). The command was not run."
+    var uses: [SelectedUse] = []
+    for request in requested {
+      let scope: Scope
+      let selected: SelectedCredential
+      do {
+        scope = try Scope(request.scope)
+        selected = try selectProvisioningCredential(
+          scope: scope, scopeStr: request.scope, account: request.account)
+      } catch {
+        throw error.stoppingCommand("Scope '\(sanitizedDisplay(request.scope))'")
+      }
+      var stored: [String]?
+      switch selected {
+      case .external(let record): stored = record.injectEnv
+      case .stored(let credential):
+        stored = credential.injectEnv
+        guard credential.type == .token else {
+          throw SBError(
+            .invalidArgs,
+            "“\(sanitizedDisplay(credential.name))” (\(scope.raw)) is a browser login. A command "
+              + "with several credentials can use only Secrets. The command was not run. Use the "
+              + "login in a command of its own.")
+        }
+      }
+      var use = CredentialUse(id: selected.id, name: selected.name, scope: scope.raw, envNames: [])
+      do {
+        // Names in the request replace the stored ones. Otherwise two credentials
+        // stored with the same name could never be used together.
+        let requestedNames = request.envNames ?? []
+        let names = requestedNames.isEmpty ? stored ?? [] : requestedNames
+        use.envNames = Set(try validatedEnvironmentNames(names)).sorted()
+      } catch {
+        throw error.stoppingCommand(use)
+      }
+      uses.append(
+        SelectedUse(
+          request: request, scope: scope, selected: selected, use: use,
+          policy: policies.resolve(scopeHost: scope.host, clientLabel: policyClient),
+          revision: storedRevisions[selected.id]))
+    }
+    func label(_ use: CredentialUse) -> String {
+      "“\(sanitizedDisplay(use.name))” (\(use.scope))"
+    }
+    for (index, second) in uses.map(\.use).enumerated() {
+      for first in uses[..<index].map(\.use) where first.id == second.id {
+        throw SBError(
+          .invalidArgs,
+          "“\(sanitizedDisplay(first.name))” is listed twice, for \(first.scope) and "
+            + "\(second.scope). List it once; one entry can set several variables. "
+            + "The command was not run.")
+      }
+    }
+    for (index, second) in uses.map(\.use).enumerated() {
+      guard !second.envNames.isEmpty else {
+        throw SBError(
+          .invalidArgs, "\(label(second)) has no environment variable name. Name one \(nameHint)")
+      }
+      for first in uses[..<index].map(\.use) {
+        if let name = first.envNames.first(where: second.envNames.contains) {
+          throw SBError(
+            .invalidArgs,
+            "\(label(first)) and \(label(second)) would both set \(name). "
+              + "Give one of them another name \(nameHint)")
+        }
+      }
+    }
+    guard uses.reduce(0, { $0 + $1.use.envNames.count }) <= Contract.maxEnvironmentNames else {
+      throw SBError(
+        .invalidArgs,
+        "a command can set at most \(Contract.maxEnvironmentNames) environment variables "
+          + "from its credentials")
+    }
+    return uses.sorted {
+      ($0.use.scope, $0.use.name, $0.use.id) < ($1.use.scope, $1.use.name, $1.use.id)
+    }
+  }
+
+  /// Runs `body` for one credential. A failure names it.
+  private func naming<T>(_ member: SelectedUse, _ body: () throws -> T) throws -> T {
+    do { return try body() } catch { throw error.stoppingCommand(member.use) }
+  }
+
+  /// Asks once for all credentials, and delivers all of them or none.
+  private func execWithSeveral(
+    _ requested: [CredentialRequest], _ req: RPCRequest, _ client: ClientIdentity, _ rid: String,
+    _ context: BrokerState.Request
+  ) throws -> RPCResponse {
+    do {
+      return try deliverSeveral(requested, req, client, rid, context)
+    } catch {
+      // Whatever stopped a resumed request, drop the values loaded for it now.
+      if let id = req.acquisitionID {
+        _ = try? acquisitionGroups.cancel(
+          id: id, client: client, message: "the command was not run")
+      }
+      throw error
+    }
+  }
+
+  private func deliverSeveral(
+    _ requested: [CredentialRequest], _ req: RPCRequest, _ client: ClientIdentity, _ rid: String,
+    _ context: BrokerState.Request
+  ) throws -> RPCResponse {
+    for (field, isSet) in [
+      ("scope", req.scope != nil), ("account", req.account != nil),
+      ("envNames", req.envNames != nil),
+    ] where isSet {
+      throw SBError(.invalidArgs, "pass `\(field)` inside `credentials`, not beside it")
+    }
+    let policyClient = client.codeIdentifier ?? verifiedIdentityKey(client)
+    let members = try selectUses(requested, policyClient: policyClient)
+    let uses = members.map(\.use)
+    let policy = PolicyRules.strictest(
+      members.map { ($0.policy, $0.selected.isSensitive) }, scope: uses.joinedScopes)
+    let options = try ProvisionOptions(
+      request: req, scope: uses.joinedScopes, mode: .exec, policy: policy, envNames: [])
+    var summary = try approvalSummary(options)
+
+    func validate() throws {
+      for member in members {
+        try naming(member) {
+          guard
+            policies.resolve(scopeHost: member.scope.host, clientLabel: policyClient)
+              == member.policy
+          else { throw SBError(.approvalDenied, "its release policy changed during approval") }
+          switch member.selected {
+          case .stored: try requireStoredRevision(id: member.use.id, revision: member.revision)
+          case .external(let record): try requireExternalRevision(record)
+          }
+          guard
+            try selectProvisioningCredential(
+              scope: member.scope, scopeStr: member.request.scope, account: member.request.account
+            ).id == member.use.id
+          else { throw SBError(.approvalDenied, "selected credential changed during approval") }
+        }
+      }
+    }
+
+    let prepared = try context.prepare {
+      try members.map { member in
+        try naming(member) { () -> PreparedUse in
+          switch member.selected {
+          case .external(let record): return .external(try resolveExternalRecord(record))
+          case .stored(let credential):
+            switch try resolver.prepare(credential: credential, scope: member.scope) {
+            case .command(let recipe): return .command(recipe)
+            case .ready(let resolved):
+              guard resolved.token?.isEmpty == false else {
+                throw SBError(.credentialExpired, "it has no value")
+              }
+              return .stored(resolved)
+            }
+          }
+        }
+      }
+    }
+    try validate()
+
+    struct Binding: Encodable {
+      struct Member: Encodable {
+        let use: CredentialUse
+        let source: String
+        let revision: UUID?
+        let policy: Policy
+      }
+      let delivery: ProvisionOptions
+      let members: [Member]
+    }
+    let bound = zip(members, prepared).map {
+      Binding.Member(
+        use: $0.use, source: $1.fingerprint, revision: $0.revision, policy: $0.policy)
+    }
+    let fingerprint = try Self.digest(Binding(delivery: options, members: bound))
+    let useFingerprints = try bound.map { ($0.use, try Self.digest($0)) }
+
+    // Values that need no loading, by credential ID.
+    var values: [String: String] = [:]
+    var valueFingerprints: [String: String] = [:]
+    var needsProvider = false
+    var needsExternal = false
+    for (member, source) in zip(members, prepared) {
+      try naming(member) {
+        switch source {
+        case .stored(let resolved):
+          values[member.use.id] = resolved.token
+        case .command:
+          needsProvider = true
+          guard client.capabilities?.contains(Contract.commandProviderCapability) == true else {
+            throw SBError(
+              .invalidArgs, "it requires a client with command-provider support")
+          }
+        case .external(let recipe):
+          needsExternal = true
+          guard client.capabilities?.contains(Contract.externalSecretCapability) == true else {
+            throw SBError(.invalidArgs, "it requires a client with external-secret support")
+          }
+          if let value = externalLoaderManager.cachedValue(for: recipe.record) {
+            values[member.use.id] = value
+            valueFingerprints[member.use.id] = resolver.withToken(recipe, token: value).fingerprint
+          } else if req.acquisitionID == nil, !recipe.record.source.refresh.loadOnDemand {
+            throw SBError(
+              .credentialExpired, "it is not loaded and on-demand loading is disabled")
+          }
+        }
+      }
+    }
+
+    /// Refuses a loaded External Secret that is no longer the approved one.
+    func requireValues(_ approved: [String: String]) throws {
+      for (member, source) in zip(members, prepared) {
+        guard case .external(let recipe) = source, let expected = approved[member.use.id]
+        else { continue }
+        try naming(member) {
+          guard let value = externalLoaderManager.cachedValue(for: recipe.record),
+            resolver.withToken(recipe, token: value).fingerprint == expected
+          else { throw SBError(.credentialExpired, "it changed or expired after the request") }
+        }
+      }
+    }
+
+    let app = Approval.AppRequirement.multipleCredentials(
+      commandProvider: needsProvider, externalSecret: needsExternal)
+    if !app.allowsHeadless || registry.active() != nil { try approval.needsApp(app) }
+
+    if let id = req.acquisitionID {
+      try context.check()
+      switch try acquisitionGroups.consume(
+        id: id, client: client, requestFingerprint: fingerprint, uses: useFingerprints)
+      {
+      case .pending(let info):
+        var response = RPCResponse(ok: true, requestID: rid)
+        response.acquisition = info
+        return response
+      case .ready(let loaded, let group, let issuedVia):
+        try requireValues(group.approvedValues)
+        values.merge(loaded) { $1 }
+        return try issueSeveral(
+          uses, values: values, options: options, summary: summary,
+          decision: .approved(issuedVia), client: client, rid: rid, context)
+      }
+    }
+
+    let loads = zip(members, prepared).filter { values[$0.0.use.id] == nil }
+    for (member, source) in loads {
+      let name = sanitizedDisplay(member.use.name)
+      switch source {
+      case .command(let recipe):
+        summary += "\nCredential provider for “\(name)”:\n" + recipe.summary
+      case .external(let recipe):
+        summary += "\nExternal loader for “\(name)”:\n" + recipe.summary
+      case .stored: break
+      }
+    }
+    let tokens = Array(values.values)
+    // As for one credential, the prompt shows the whole request, because any
+    // value in the vault could hide part of it. Only records are masked.
+    let operation = maskedOperation(summary, tokens: tokens)
+    let identityDisplay = verifiedIdentityDisplay(client)
+    let label = displayLabel(client)
+    let client = maskedClient(client, tokens: tokens)
+    let decision = try approval.decide(
+      context, scopeDisplay: options.scope, label: label,
+      identityKey: verifiedIdentityKey(client), identityDisplay: identityDisplay,
+      mode: loads.isEmpty && options.commandTarget != nil ? policy.mode : .eachTime,
+      requestMode: GrantMode.exec.rawValue, sensitive: members.contains { $0.selected.isSensitive },
+      credentialName: sanitizedDisplay(uses.joinedNames),
+      credentialFingerprint: try Self.digest(valueFingerprints), requestFingerprint: fingerprint,
+      policyWindowSecs: policy.window ?? 300, requestSummary: summary,
+      reason: "Release \(uses.count) credentials to \(identityDisplay) "
+        + "(self-reported label: \(label))",
+      grantTTLSeconds: options.ttl, proxyMaxUses: nil, app: app, client: client,
+      credentialID: nil, operation: operation, credentials: uses,
+      validate: {
+        try validate()
+        try requireValues(valueFingerprints)
+      })
+    do {
+      try requireApproval(
+        decision, client: client, scope: options.scope, mode: .exec, credentialID: nil, rid: rid,
+        details: AuditDetails(
+          credentialName: uses.joinedNames, operation: operation,
+          notShown: context.wasShown ? nil : true, credentials: uses.recorded))
+    } catch let error as SBError {
+      let names = uses.map { "“\(sanitizedDisplay($0.name))”" }.joined(separator: ", ")
+      throw SBError(
+        error.code,
+        error.code == .approvalTimeout
+          ? "nobody approved the use of \(names) in time. The command was not run. "
+            + "Retry when someone can answer the SecretBroker prompt."
+          : "the use of \(names) was denied. The command was not run. "
+            + "Ask the user before you retry.")
+    }
+    try requireValues(valueFingerprints)
+    if loads.isEmpty {
+      return try issueSeveral(
+        uses, values: values, options: options, summary: summary, decision: decision,
+        client: client, rid: rid, context)
+    }
+
+    try context.check()
+    let jobs = loads.compactMap { member, source -> (AcquisitionGroups.Member, Date)? in
+      let info: AcquisitionInfo
+      var revision: String?
+      let timeoutAdvice: String
+      switch source {
+      case .stored: return nil
+      case .command(let recipe):
+        timeoutAdvice =
+          recipe.interactive.isEmpty
+          ? "Check its credential command in the SecretBroker app and retry."
+          : "Retry when its sign-in can be completed."
+        info = acquisitions.start(
+          recipe: recipe, scope: member.use.scope, requestFingerprint: fingerprint,
+          requestID: rid, client: client, issuedVia: decision.issuedVia)
+      case .external(let recipe):
+        revision = recipe.record.revision
+        // Whether a Loader needs a sign-in is known only while it runs.
+        timeoutAdvice =
+          "Check its Loader, or complete the sign-in if Terminal asks for one, and retry."
+        info = externalLoaderManager.start(
+          recipe: recipe, scope: member.use.scope, requestFingerprint: fingerprint,
+          requestID: rid, client: client, issuedVia: decision.issuedVia)
+      }
+      return (
+        AcquisitionGroups.Member(
+          use: member.use, jobID: info.id, externalRevision: revision, timeoutAdvice: timeoutAdvice),
+        info.deadline
+      )
+    }
+    var response = RPCResponse(ok: true, requestID: rid)
+    response.acquisition = try acquisitionGroups.start(
+      jobs, requestFingerprint: fingerprint,
+      approvedUses: Dictionary(
+        uniqueKeysWithValues: useFingerprints.map { ($0.0.id, $0.1) }),
+      approvedValues: valueFingerprints, client: client)
+    return response
+  }
+
+  /// Issues one grant for every value. No material file is needed.
+  private func issueSeveral(
+    _ uses: [CredentialUse], values: [String: String], options: ProvisionOptions,
+    summary: String, decision: Approval.Decision, client: ClientIdentity, rid: String,
+    _ context: BrokerState.Request
+  ) throws -> RPCResponse {
+    try context.check()
+    var environment: [String: String] = [:]
+    for use in uses {
+      guard let value = values[use.id] else {
+        throw SBError(.internal, "it was not loaded").stoppingCommand(use)
+      }
+      for name in use.envNames { environment[name] = value }
+    }
+    let grant = grants.prepare(
+      scope: options.scope, mode: options.mode.rawValue, credentialSetID: "",
+      ttl: options.ttl, maxUses: options.maxUses, issuedVia: decision.issuedVia)
+    let tokens = Array(values.values)
+    let client = maskedClient(client, tokens: tokens)
+    let operation = maskedOperation(summary, tokens: tokens)
+    grants.commit(
+      IssuedGrant(
+        grant: grant, client: client, credentialName: uses.joinedNames, operation: operation,
+        approvalID: decision.approvalID, startedAt: Date(), credentials: uses.recorded))
+    for use in uses { touchUsed(use.id) }
+    audit.append(
+      client: client, scope: grant.scope, mode: grant.mode, decision: "approved",
+      issuedVia: grant.issuedVia, grantID: grant.grantID, credentialSetID: nil,
+      rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(
+        credentialName: uses.joinedNames, operation: operation,
+        reusedApproval: decision.reused ? true : nil, expiresAt: grant.expiresAt, limits: [],
+        credentials: uses.recorded))
+    var response = RPCResponse(ok: true, requestID: rid)
+    response.grant = grant
+    response.injectEnv = environment
+    return response
   }
 
   private func state(
@@ -2528,13 +2972,13 @@ final class Broker {
     let ended = byUser ? issued?.approvalID.flatMap(approval.forget(id:)) : nil
     audit.append(
       client: client, scope: issued?.grant.scope ?? "-", mode: "release", decision: "n/a",
-      issuedVia: nil, grantID: gid, credentialSetID: issued?.grant.credentialSetID,
+      issuedVia: nil, grantID: gid, credentialSetID: issued?.credentialID,
       rawExposure: false, result: "OK", requestID: rid,
       details: issued.map {
         AuditDetails(
           credentialName: $0.credentialName, operation: $0.operation,
           expiresAt: $0.grant.expiresAt, limits: $0.limits(remaining: remaining),
-          endReason: reason)
+          endReason: reason, credentials: $0.credentials)
       })
     if let ended {
       auditRemembered(ended, client: client, mode: "release", reason: reason, rid: rid)
@@ -2568,9 +3012,11 @@ final class Broker {
     }
     var response = RPCResponse(ok: true, requestID: rid)
     response.acquisition =
-      id.hasPrefix("xl_")
-      ? try externalLoaderManager.status(id: id, client: client)
-      : try acquisitions.status(id: id, client: client)
+      id.hasPrefix(AcquisitionGroups.idPrefix)
+      ? try acquisitionGroups.status(id: id, client: client)
+      : id.hasPrefix("xl_")
+        ? try externalLoaderManager.status(id: id, client: client)
+        : try acquisitions.status(id: id, client: client)
     return response
   }
 
@@ -2584,9 +3030,11 @@ final class Broker {
       sanitizedDisplay(req.acquisitionMessage ?? "credential acquisition cancelled").prefix(128))
     var response = RPCResponse(ok: true, requestID: rid)
     response.acquisition =
-      id.hasPrefix("xl_")
-      ? try externalLoaderManager.cancel(id: id, client: client, message: message)
-      : try acquisitions.cancel(id: id, client: client, message: message)
+      id.hasPrefix(AcquisitionGroups.idPrefix)
+      ? try acquisitionGroups.cancel(id: id, client: client, message: message)
+      : id.hasPrefix("xl_")
+        ? try externalLoaderManager.cancel(id: id, client: client, message: message)
+        : try acquisitions.cancel(id: id, client: client, message: message)
     return response
   }
 
@@ -2613,8 +3061,10 @@ final class Broker {
   }
 
   private func validatedEnvironmentNames(_ values: [String]) throws -> [String] {
-    guard values.count <= 32 else {
-      throw SBError(.invalidArgs, "at most 32 environment variable names are allowed")
+    guard values.count <= Contract.maxEnvironmentNames else {
+      throw SBError(
+        .invalidArgs,
+        "at most \(Contract.maxEnvironmentNames) environment variable names are allowed")
     }
     return try values.map { name in
       let scalars = name.unicodeScalars

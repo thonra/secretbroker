@@ -36,6 +36,30 @@ public enum PolicyRules {
     }
   }
 
+  /// The policy for a request that uses several credentials: it asks as often
+  /// as the strictest of them, and grants end as early.
+  public static func strictest(
+    _ policies: [(policy: Policy, sensitive: Bool)], scope: String
+  ) -> Policy {
+    var result = Policy(scope: scope, clientLabel: "*", mode: .auto)
+    result.defaultTTL = policies.map(\.policy.defaultTTL).min() ?? result.defaultTTL
+    result.defaultMaxUses = policies.map(\.policy.defaultMaxUses).min() ?? result.defaultMaxUses
+    let windows = policies.filter { $0.policy.mode == .window }.map { $0.policy.window ?? 300 }
+    if policies.isEmpty || windows.contains(where: { $0 <= 0 })
+      || policies.contains(where: {
+        $0.policy.mode == .eachTime || ($0.policy.mode == .auto && $0.sensitive)
+      })
+    {
+      result.mode = .eachTime
+    } else if let shortest = windows.min() {
+      result.mode = .window
+      result.window = shortest
+    } else if policies.contains(where: { $0.policy.mode == .session }) {
+      result.mode = .session
+    }
+    return result
+  }
+
   static func isLooser(_ lhs: Policy, than rhs: Policy) -> Bool {
     let (left, right) = (reuse(lhs), reuse(rhs))
     return left.rank > right.rank || (left.rank == right.rank && left.seconds > right.seconds)

@@ -162,8 +162,8 @@ BIN=.build/debug ./smoke.sh
 
 The smoke test creates an isolated temporary support directory.
 `SECRETBROKER_DEV_APPROVE`, `SECRETBROKER_DEV_FILEKEY`,
-`SECRETBROKER_DEV_SAFE_STORAGE`, `SECRETBROKER_DEV_COOKIE_DIR`, and
-`SECRETBROKER_DEV_ALLOW_UNSIGNED` are compiled out of release builds. Never use
+`SECRETBROKER_DEV_SAFE_STORAGE`, `SECRETBROKER_DEV_COOKIE_DIR`,
+`SECRETBROKER_DEV_ALLOW_UNSIGNED`, and `SECRETBROKER_DEV_NO_PROMPT` are compiled out of release builds. Never use
 their debug behavior with real credentials.
 
 ## Connect an MCP host
@@ -583,6 +583,39 @@ construct an `Authorization` header. For a Secret-backed HTTP request, use
 `grant`, or run a trusted script that reads the injected environment variable
 and constructs the request.
 
+#### Several credentials for one command
+
+A deployment script may need two tokens. Instead of `--scope`, write one
+`--credential` with the scope of each, followed by its `--account` and `--env`:
+
+```bash
+secretbroker exec \
+  --credential api.github.com --env GH_TOKEN \
+  --credential registry.npmjs.org --env NPM_TOKEN \
+  -- ./deploy.sh
+```
+
+SecretBroker asks once. The panel says how many credentials the command gets and
+lists the name, scope, and environment variables of each. If you deny the
+request, or if any credential is missing, expired, changed, or cannot be loaded,
+the command does not start and the message names the credential.
+
+- Combine up to eight Secrets: stored, on-demand, and External. A browser login
+  needs a command of its own.
+- Every credential needs its own variable name. Names given with `--env` replace
+  the ones stored with the credential, and `SECRETBROKER_TOKEN` is not set.
+- The strictest approval policy among the credentials applies. A reusable
+  approval covers only the same credentials, command, directory, and program.
+- **Active Grants** and **History** show the command as one entry that lists all
+  credentials. Ending it ends access to all of them, and so does changing or
+  deleting one. A command that is already running keeps the values it received.
+- The SecretBroker app, its service, and the command-line tool must all support
+  this. An older version of any of them refuses the request.
+- Do not repeat `--scope`. It names a single credential, and this version refuses
+  a second one. Earlier command-line tools use only the first.
+
+#### What the approval covers
+
 The approval panel shows the working directory and the absolute path of the
 program that will run. When it can identify them, it also shows a script's
 interpreter, the script passed to an interpreter such as `python3`, or the
@@ -887,6 +920,7 @@ The hash chain can detect malformed or edited records in the retained file. It c
 | `SECRETBROKER_DEV_APPROVE` | Bypass authentication | Leave unset |
 | `SECRETBROKER_DEV_FILEKEY` | Store the vault key in a file | Leave unset |
 | `SECRETBROKER_DEV_ALLOW_UNSIGNED` | Trust unsigned socket peers in debug builds | Leave unset |
+| `SECRETBROKER_DEV_NO_PROMPT` | Refuse instead of opening the system authentication dialog in debug builds | Leave unset |
 
 The pre-rename `KEYBROKER_*` spellings remain accepted for migration, with the
 new spelling taking precedence when both are set. Legacy development and raw

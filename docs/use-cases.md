@@ -64,6 +64,33 @@ secretbroker add --name llm \
   --env-name OPENAI_API_KEY,OPENAI_TOKEN
 ```
 
+## One command that needs several tokens
+
+A deployment script may read one token for GitHub and another for a package
+registry. Name both; you approve them together.
+
+```bash
+secretbroker exec \
+  --credential api.github.com --env GH_TOKEN \
+  --credential registry.npmjs.org --env NPM_TOKEN \
+  -- ./deploy.sh
+```
+
+Through MCP, call `sb_exec` with these arguments:
+
+```json
+{
+  "credentials": [
+    {"scope": "api.github.com", "env_name": "GH_TOKEN"},
+    {"scope": "registry.npmjs.org", "env_name": "NPM_TOKEN"}
+  ],
+  "command": ["./deploy.sh"]
+}
+```
+
+See [several credentials for one command](guide.md#several-credentials-for-one-command)
+for the rules.
+
 ## Long-lived secret in a remote secret manager
 
 Use an External Secret when AWS Secrets Manager, 1Password, Vault, or a custom

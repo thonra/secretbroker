@@ -170,7 +170,10 @@ func sendAndPrint(_ req: RPCRequest, json: Bool, label: String?) -> Never {
 
 func runExec(_ args: inout [String]) -> Never {
   guard let dd = args.firstIndex(of: "--") else {
-    die("usage: secretbroker exec --scope <s> [--ttl <d>] [--as <label>] -- <cmd> [args...]")
+    die(
+      "usage: secretbroker exec --scope <s> [--account <n>] [--env NAME] [--ttl <d>] [--as <label>] -- <cmd> [args...]\n"
+        + "   or: secretbroker exec --credential <s> --env NAME --credential <s2> --env NAME2 ... -- <cmd> [args...]"
+    )
   }
   var left = Array(args[..<dd])
   let command = Array(args[(dd + 1)...])
@@ -179,22 +182,32 @@ func runExec(_ args: inout [String]) -> Never {
   let json = popBool("--json", &left)
   let label = popValue("--as", &left)
   let ttl = popValue("--ttl", &left)
-  let account = popValue("--account", &left)
-  let envNames = popAllValues("--env", &left)
-  guard let scope = popValue("--scope", &left) else { die("--scope required") }
+  var req = RPCRequest(op: "exec")
+  if left.contains("--credential") || left.filter({ $0 == "--scope" }).count > 1 {
+    let credentials = credentialOptions(left)
+    if credentials.count == 1 {
+      req.scope = credentials[0].scope
+      req.account = credentials[0].account
+      req.envNames = credentials[0].envNames
+    } else {
+      req.credentials = credentials
+    }
+  } else {
+    req.account = popValue("--account", &left)
+    let envNames = popAllValues("--env", &left)
+    guard let scope = popValue("--scope", &left) else { die("--scope required") }
+    req.scope = scope
+    if !envNames.isEmpty { req.envNames = envNames }
+  }
 
   var activeGrantID: String?
   do {
     let environment = ProcessInfo.processInfo.environment
     let target = try CommandTarget.resolve(command: command, environment: environment)
-    var req = RPCRequest(op: "exec")
-    req.scope = scope
     req.ttl = ttl
     req.clientLabel = label
     req.command = command
     req.commandTarget = target
-    req.account = account
-    if !envNames.isEmpty { req.envNames = envNames }
     let resp = try CLIClient.send(req, clientLabel: label)
     guard resp.ok else { exit(printResponse(resp, json: json)) }
     activeGrantID = resp.grant?.grantID
@@ -223,6 +236,47 @@ func runExec(_ args: inout [String]) -> Never {
     FileHandle.standardError.write(Data("secretbroker: \(error)\n".utf8))
     exit(20)
   }
+}
+
+/// Each `--credential` starts a credential. The `--account` and `--env` after it
+/// belong to it, so nothing here may be guessed or ignored.
+///
+/// This is not a repeated `--scope`: versions without this feature use only the
+/// first scope and give its value to every `--env`. They refuse `--credential`.
+func credentialOptions(_ options: [String]) -> [CredentialRequest] {
+  var credentials: [CredentialRequest] = []
+  var index = 0
+  while index < options.count {
+    let option = options[index]
+    guard option != "--scope" else {
+      die(
+        "--scope names a single credential; for several, use --credential <scope> for each, "
+          + "followed by its --account and --env. The command was not run.")
+    }
+    guard ["--credential", "--account", "--env"].contains(option) else {
+      die("unexpected argument '\(sanitizedDisplay(option))' for a command with --credential")
+    }
+    guard index + 1 < options.count else { die("\(option) needs a value") }
+    let value = options[index + 1]
+    index += 2
+    if option == "--credential" {
+      credentials.append(CredentialRequest(scope: value))
+      continue
+    }
+    guard let last = credentials.indices.last else {
+      die("\(option) must follow the --credential it belongs to")
+    }
+    if option == "--account" {
+      guard credentials[last].account == nil else {
+        die("--account is given twice for \(sanitizedDisplay(credentials[last].scope))")
+      }
+      credentials[last].account = value
+    } else {
+      let names = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+      credentials[last].envNames = (credentials[last].envNames ?? []) + names.filter { !$0.isEmpty }
+    }
+  }
+  return credentials
 }
 
 func releaseGrant(_ grantID: String?, label: String?) {
@@ -291,6 +345,9 @@ func printUsage() {
     Credential use:
       exec   --scope <s> [--ttl <d>] [--as <l>] [--env NAME] -- <cmd>   run cmd with injected creds
              (--env NAME injects the secret under that name, e.g. --env OPENAI_API_KEY)
+             (for several secrets after one approval, replace --scope with one --credential for
+              each, followed by its --account and --env:
+              --credential api.github.com --env GH_TOKEN --credential registry.npmjs.org --env NPM_TOKEN)
              (bare curl gets automatic auth only from Cookie credentials; use grant for headers)
       state  --scope <s> [--format playwright|netscape|header] [--ttl <d>]   write material file, print path
       grant  --scope <s> [--ttl <d>] [--max-uses N]        mint a proxy endpoint + token (mode A)

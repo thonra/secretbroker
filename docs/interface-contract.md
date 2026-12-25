@@ -110,6 +110,10 @@ configuration, loader definition, or cached value.
 }
 ```
 
+`credentialSetID` is empty for a command that uses
+[several credentials](#several-credentials), and `scope` joins their scopes for
+display.
+
 Grant responses describe the grant when issued. The standard policy defaults
 to five minutes and one use. Only the reverse proxy decrements a request
 counter. For exec and state, the TTL schedules cleanup of broker-managed
@@ -170,7 +174,7 @@ Client handshake:
 Server handshake:
 
 ```json
-{"op":"hello_ok","contract":"0.1","server":"secretbrokerd/0.1","vaultState":"unlocked"}
+{"op":"hello_ok","contract":"0.1","server":"secretbrokerd/0.1","vaultState":"unlocked","capabilities":["multiple-credentials-v1"]}
 ```
 
 The client then sends one `RPCRequest` JSON line and receives one `RPCResponse` JSON line.
@@ -272,6 +276,22 @@ daemon accepts approval. Each later matching request can mint a fresh grant
 with its own TTL and use limit. The optional `deadline` includes time spent
 waiting for the daemon's single prompt slot. Older daemons can omit the
 deadline and grant limits.
+
+A command with [several credentials](#several-credentials) adds `credentials`.
+`scope` and `credentialName` then join the scopes and names for display:
+
+```json
+{
+  "credentials": [
+    {"id": "cs_...", "name": "github", "scope": "api.github.com", "envNames": ["GH_TOKEN"]},
+    {"id": "cs_...", "name": "npm", "scope": "registry.npmjs.org", "envNames": ["NPM_TOKEN"]}
+  ]
+}
+```
+
+The daemon sends such a request only to an App that advertises
+`multiple-credentials-v1`. With an older App, or without one, it fails with
+`POLICY_FORBIDDEN`.
 
 The UI marks `clientLabel` as self-reported and displays `clientIdentity`
 separately. Control characters in command arguments and labels are escaped
@@ -605,6 +625,63 @@ injection belongs to proxy mode.
 
 The child process is outside the broker's trust boundary and can access injected plaintext.
 
+#### Several credentials
+
+```bash
+secretbroker exec --credential <scope> [--account <name>] [--env <NAME>] \
+  --credential <scope> [--account <name>] [--env <NAME>] ... -- <command> [arguments...]
+```
+
+Each `--credential` starts a credential; the `--account` and `--env` after it
+belong to it. One `--credential` works like `--scope`. The CLI refuses a second
+`--scope`, and `--scope` together with `--credential`. CLIs without this feature
+refuse `--credential` because `--scope` is missing. With several credentials, the
+request then has `credentials` instead of `scope`, `account`, and
+`envNames`:
+
+```json
+{
+  "op": "exec",
+  "credentials": [
+    {"scope": "api.github.com", "account": "work", "envNames": ["GH_TOKEN"]},
+    {"scope": "registry.npmjs.org", "envNames": ["NPM_TOKEN"]}
+  ],
+  "command": ["./deploy.sh"]
+}
+```
+
+The list holds 2 to 8 different credentials that set at most 32 environment
+variables together. Stored, on-demand, and External Secrets can be combined.
+Before any prompt, the daemon refuses a list that contains:
+
+- a credential that is missing, expired, or matches more than one;
+- the same credential twice;
+- the same variable name for two credentials;
+- a credential without a variable name;
+- a browser login, because a command has only one `COOKIE_JAR`.
+
+`envNames` replaces the names stored with the credential; without it the stored
+names apply. The response has one grant and only those names in `injectEnv`. It
+does not set `SECRETBROKER_TOKEN`, `KEYBROKER_TOKEN`, or `COOKIE_JAR`, and it
+creates no files, so `materialPath` is absent.
+
+One approval covers the whole list, and the strictest policy among the
+credentials applies: a sensitive credential, or one with `each-time`, makes the
+daemon ask every time, and the shortest window applies. Reuse needs the same set
+of credentials, variable names, command, directory, and program. The order of
+the list does not matter. An approval for a set never covers a part of it or a
+larger set.
+
+Either every value is delivered or none is. If a credential is refused, changed,
+removed, or cannot be loaded, the error names it and the command does not start.
+A change to the value or delivery of any of them, or its removal, ends the
+grant.
+
+A daemon that supports this lists `multiple-credentials-v1` in the
+`capabilities` of `hello_ok`. Clients must check for it before they send
+`credentials`. An older daemon ignores the field and refuses the request because
+`scope` is missing. Other operations refuse `credentials`.
+
 ### Command provider registration
 
 ```bash
@@ -694,6 +771,12 @@ deadline; changing the original operation is rejected. A ready value is
 single-consumption. The original client renews a five-second lease while
 polling. If it disappears, the daemon cancels the job and discards the value.
 Terminal tombstones remain observable for 30 seconds and are then removed.
+
+For [several credentials](#several-credentials), one acquisition with an `ag_`
+ID covers all values that must be loaded. They load at the same time.
+`credentialName` and `message` describe the one that needs the user, or the one
+that failed. The state is `ready` only when all are. If one fails, the daemon
+cancels the others and discards their values.
 
 When interaction is necessary, the daemon pushes `provider_launch` to the
 trusted app. The app opens an owner-only Terminal launcher containing the
@@ -902,7 +985,9 @@ Ending access needs no approval.
 `list_grants` returns `activeGrants`: `grants`, `count`, and `nextExpiry`.
 `count` can exceed the number of returned items. Each item has `id`, `kind`
 (`grant` or `remembered-approval`), `credentialName`, `scope`, `mode`,
-`operation`, `client`, `startedAt`, `expiresAt`, and `limits`. `expiresAt` is
+`operation`, `client`, `startedAt`, `expiresAt`, and `limits`. Access for several
+credentials is one item whose `credentials` lists them as in the
+[approval request](#approval); releasing it ends access to all. `expiresAt` is
 absent when access lasts until the daemon stops. Readers must accept unknown
 kinds and more than one limit.
 
@@ -967,6 +1052,22 @@ without exposing its reference, configuration, recipe, or value.
   "client_label": "github-agent"
 }
 ```
+
+For [several credentials](#several-credentials), pass `credentials` instead of
+`scope`, `account`, and `env_name`:
+
+```json
+{
+  "credentials": [
+    {"scope": "api.github.com", "account": "work", "env_name": "GH_TOKEN"},
+    {"scope": "registry.npmjs.org", "env_name": ["NPM_TOKEN", "NODE_AUTH_TOKEN"]}
+  ],
+  "command": ["./deploy.sh"]
+}
+```
+
+Unknown keys in an entry are refused. A list with one entry works like the
+single form.
 
 Returns `exit_code`, `stdout`, `stderr`, and `grant_id`. Output capture
 drains both streams concurrently, caps each at 4 MiB, and replaces exact known
@@ -1096,6 +1197,7 @@ fields they do not know:
 | `endReason` | `released`, `ended-by-user`, `expired`, or `used-up` |
 | `unchanged` | `true` when the request had nothing to change |
 | `notShown` | `true` when a request that needed approval ended before the user saw it |
+| `credentials` | Every credential of a command that used several, with `id`, `name`, `scope`, and `envNames`. The event has no `credentialSetID` |
 
 Text that a request can choose is limited before it is recorded: 256 bytes for
 the caller's name, 2,048 for `scope`, and 128 for identifiers. At most 16
@@ -1163,6 +1265,7 @@ newest first, across all three files:
 {"op":"audit","limit":100,"credentialSetID":"cs_...","outcome":"denied"}
 ```
 
+`credentialSetID` also finds events that list the credential in `credentials`.
 `outcome` is `allowed`, `denied`, `no-answer`, `failed`, or `ended`. `since`
 also applies. `nextCursor` is opaque; send it as `cursor` for the next page. If
 its file was condensed meanwhile, records from one second can repeat. A page can

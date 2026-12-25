@@ -88,6 +88,10 @@ their content and `PATH`. The client verifies them again just before launch.
 This does not cover code the program loads later, other environment variables, or
 a replacement in the brief interval between that check and the launch.
 
+An `exec` request can name several credentials. One approval covers exactly that
+set, the strictest policy among them applies, and the daemon delivers every
+value or none. The command can read all of them.
+
 An `exec` value lasts for one request. A proxy value remains in broker memory
 until release, expiry, use exhaustion, or panic. **Test Command** follows the
 same acquisition path, but the daemon validates and discards the candidate

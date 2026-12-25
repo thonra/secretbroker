@@ -161,12 +161,16 @@ public struct ApprovalRequest: Codable, Sendable {
   public var grantTTLSeconds: Int?
   /// Maximum requests through a proxy grant. Other modes omit it.
   public var grantMaxUses: Int?
+  /// Every credential of a request that uses several. `scope` and
+  /// `credentialName` then join them for display.
+  public var credentials: [CredentialUse]?
   public init(
     id: String, scope: String, clientLabel: String?, mode: String,
     sensitive: Bool, credentialName: String,
     allowedGrants: [String], defaultWindowSecs: Int,
     kind: String = "release", summary: String? = nil, clientIdentity: String? = nil,
-    deadline: Date? = nil, grantTTLSeconds: Int? = nil, grantMaxUses: Int? = nil
+    deadline: Date? = nil, grantTTLSeconds: Int? = nil, grantMaxUses: Int? = nil,
+    credentials: [CredentialUse]? = nil
   ) {
     self.id = id
     self.scope = scope
@@ -182,6 +186,7 @@ public struct ApprovalRequest: Codable, Sendable {
     self.deadline = deadline
     self.grantTTLSeconds = grantTTLSeconds
     self.grantMaxUses = grantMaxUses
+    self.credentials = credentials
   }
 }
 
@@ -217,13 +222,16 @@ public struct HelloOK: Codable, Sendable {
   public var contract: String
   public var server: String
   public var vaultState: String
+  /// Optional features of this daemon. Older daemons omit it.
+  public var capabilities: [String]?
   public init(
     contract: String = Contract.version, server: String = Contract.serverName,
-    vaultState: String
+    vaultState: String, capabilities: [String]? = Contract.daemonCapabilities
   ) {
     self.contract = contract
     self.server = server
     self.vaultState = vaultState
+    self.capabilities = capabilities
   }
 }
 
@@ -243,6 +251,20 @@ public struct CommandContext: Codable, Sendable, Equatable {
     self.details = details
     self.warnings = warnings
     self.digest = digest
+  }
+}
+
+/// A credential asked for by a command that uses several.
+public struct CredentialRequest: Codable, Sendable, Equatable {
+  public var scope: String
+  public var account: String?
+  /// Replaces the names stored with the credential.
+  public var envNames: [String]?
+
+  public init(scope: String, account: String? = nil, envNames: [String]? = nil) {
+    self.scope = scope
+    self.account = account
+    self.envNames = envNames
   }
 }
 
@@ -275,6 +297,9 @@ public struct RPCRequest: Codable, Sendable {
   public var envNames: [String]?  // add default / exec override: env var name(s) for the token
   public var header: String?  // add: proxy header name (e.g. X-API-Key)
   public var account: String?  // exec/state/grant/get: disambiguate same-scope credentials by name
+  /// exec: two or more credentials for one command. Replaces `scope`, `account`,
+  /// and `envNames`, so a daemon that does not know this field refuses the request.
+  public var credentials: [CredentialRequest]?
   public var credentialSetID: String?
   public var since: String?
   public var verify: Bool?  // audit --verify

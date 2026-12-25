@@ -13,6 +13,7 @@ export SECRETBROKER_DEV_COOKIE_DIR="$TMP/cookies"
 export SECRETBROKER_DEV_SAFE_STORAGE="testpass"  # stand-in for the Keychain key
 export SECRETBROKER_APPROVAL_TIMEOUT=3
 unset SECRETBROKER_DEV_APPROVE || true
+export SECRETBROKER_DEV_NO_PROMPT=1   # never open the real Touch ID dialog
 BIN="${BIN:-.build/debug}"
 SB="$BIN/secretbroker"
 rm -rf "$TMP"; mkdir -p "$SECRETBROKER_HOME"

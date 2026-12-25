@@ -45,7 +45,7 @@ final class AcquisitionManager {
     let issuedVia: String
     let purpose: AcquisitionPurpose
     let createdAt: Date
-    let deadline: Date
+    var deadline: Date
     let cancellation = CommandCancellation()
     let helperWriteLock = NSLock()
     var state: AcquisitionState = .capturing
@@ -122,13 +122,18 @@ final class AcquisitionManager {
     return info
   }
 
-  func status(id: String, client: ClientIdentity) throws -> AcquisitionInfo {
+  /// `keepUntil` holds a finished value longer than its own time limit, while
+  /// other credentials for the same command load.
+  func status(
+    id: String, client: ClientIdentity, keepUntil: Date? = nil
+  ) throws -> AcquisitionInfo {
     let job = try authorizedJob(id: id, client: client)
     expireIfNeeded(job)
     lock.lock()
     defer { lock.unlock() }
     guard jobs[id] === job else { throw SBError(.scopeNotFound, "unknown acquisition") }
     if client.role != .app || job.purpose == .commandTest { job.lastClientActivity = Date() }
+    if let keepUntil, job.state == .ready { job.deadline = max(job.deadline, keepUntil) }
     return job.info
   }
 
@@ -533,8 +538,9 @@ final class AcquisitionManager {
         for job in current { self.expireIfNeeded(job) }
         self.lock.lock()
         let cutoff = Date().addingTimeInterval(-TimeInterval(Contract.acquisitionTombstoneSecs))
+        // A ready value lasts while its client asks for it, up to its deadline.
         let expired = self.jobs.compactMap { id, job in
-          job.terminalAt.map { $0 < cutoff } == true ? id : nil
+          job.state != .ready && job.terminalAt.map { $0 < cutoff } == true ? id : nil
         }
         for id in expired {
           self.jobs[id]?.secret = nil
