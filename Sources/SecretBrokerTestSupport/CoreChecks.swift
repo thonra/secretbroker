@@ -186,6 +186,7 @@ public func runCoreChecks() -> [String] {
       && !push.usesLFS(configuredKeys: ["filter.lfs.process"])
       && push.usesLFS(configuredKeys: ["filter.lfs.process"], hooks: ["pre-push": Data()])
       && push.usesLFS(configuredKeys: [], hooks: ["pre-push": Data("git lfs pre-push".utf8)])
+      && push.usesLFS(configuredKeys: [], hooks: ["pre-push": Data("git LFS pre-push".utf8)])
       && !push.usesLFS(configuredKeys: [], hooks: ["pre-push": Data("make test".utf8)])
       && GitInvocation(["clone", "--recursive", "u"]).clonesSubmodules
       && !GitInvocation(["clone", "--no-recurse-submodules", "u"]).clonesSubmodules

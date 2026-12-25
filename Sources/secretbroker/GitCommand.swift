@@ -61,13 +61,17 @@ struct GitCommand {
     let isInRepository =
       invocation.subcommand != "clone" && query(["rev-parse", "--git-dir"]) != nil
     var hooks: [(name: String, contents: Data)] = []
+    var relevantHooks: [(name: String, contents: Data)] = []
     if isInRepository {
       guard
         let directory = query(["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
       else { throw Self.inspectionFailure }
       hooks = try executableHooks(in: text(directory))
+      // Open each path as Git does. The volume decides whether letter case matters.
+      relevantHooks = try invocation.hooks.sorted().compactMap { name in
+        try hookContents(at: "\(text(directory))/\(name)").map { (name, $0) }
+      }
     }
-    let relevantHooks = hooks.filter { invocation.hooks.contains($0.name) }
 
     let usesLFS = invocation.usesLFS(
       configuredKeys: settings.map(\.key),
@@ -174,13 +178,18 @@ struct GitCommand {
     let files = FileManager.default
     guard files.fileExists(atPath: directory) else { return [] }
     return try files.contentsOfDirectory(atPath: directory).sorted().compactMap { name in
-      let path = "\(directory)/\(name)"
-      var isDirectory: ObjCBool = false
-      guard !name.hasSuffix(".sample"), files.isExecutableFile(atPath: path),
-        files.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue
-      else { return nil }
-      return (name, try Data(contentsOf: URL(fileURLWithPath: path)))
+      guard !name.hasSuffix(".sample") else { return nil }
+      return try hookContents(at: "\(directory)/\(name)").map { (name, $0) }
     }
+  }
+
+  private func hookContents(at path: String) throws -> Data? {
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.isExecutableFile(atPath: path),
+      FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+      !isDirectory.boolValue
+    else { return nil }
+    return try Data(contentsOf: URL(fileURLWithPath: path))
   }
 
   private static func limited(_ lines: [String]) -> [String] {

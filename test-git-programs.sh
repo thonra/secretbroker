@@ -167,6 +167,15 @@ expect "announced:read the credential: post-merge, reference-transaction" "hooks
 expect "announced:read the credential: pre-push, reference-transaction" "hooks of push" push origin main
 expect "announced:Git and the programs it starts can read this credential." "ls-remote" ls-remote origin
 ! latest | grep -q 'Repository hooks' || missed "ls-remote lists hooks it does not run"
+diverged letter-case; cp "$PROBE" .git/hooks/Pre-Push
+if [ -e .git/hooks/pre-push ]; then
+  expect "announced:read the credential: pre-push" "hook name in another letter case" push origin HEAD:refs/heads/case
+  [ -s "$LEAK" ] || missed "hook name in another letter case: Git no longer runs it"
+else  # On a case-sensitive volume, Git does not run this file.
+  expect "announced:Branch: main" "hook name in another letter case" push origin HEAD:refs/heads/case
+  ! latest | grep -q 'Repository hooks' || missed "a hook that Git does not run is listed"
+  [ ! -s "$LEAK" ] || missed "hook name in another letter case: the program ran"
+fi
 [ -z "$MISSED" ] || fail "programs that Git starts:$MISSED"
 echo "PASS: programs that Git starts are refused or shown in the prompt"
 

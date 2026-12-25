@@ -136,11 +136,10 @@ public struct GitInvocation: Sendable, Equatable {
   /// Whether Git LFS can run: as the command, as a configured filter, or from a
   /// hook. `hooks` holds the contents of the hooks that this command can run.
   public func usesLFS(configuredKeys: [String], hooks: [String: Data] = [:]) -> Bool {
-    if subcommand == "lfs"
-      || hooks.values.contains(where: { $0.range(of: Data("lfs".utf8)) != nil })
-    {
-      return true
+    let mentionsLFS = hooks.values.contains {
+      String(decoding: $0, as: UTF8.self).lowercased().contains("lfs")
     }
+    if subcommand == "lfs" || mentionsLFS { return true }
     // LFS uploads from the pre-push hook, which can call it through another script.
     return (["clone", "pull", "submodule"].contains(subcommand) || hooks["pre-push"] != nil)
       && configuredKeys.contains {
