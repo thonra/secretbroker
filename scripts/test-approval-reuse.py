@@ -206,7 +206,7 @@ class ApprovalReuseTest(multiple.MultipleCredentialsTest):
         self.assertIn(f"{GIT} [*] = each-time (was session)\n", listed)
         self.assertIn(f"{NPM} [*] = each-time (was auto)\n", listed)
         self.assertIn("timed.example.test [*] = window\n", listed)
-        self.assertIn("3 policies now ask every time", listed)
+        self.assertIn("3 policies ask every time", listed)
         self.assertIn("--mode window --window 5m", listed)
 
         # Asking less often again needs approval. Choosing a mode ends the notice.
@@ -216,7 +216,24 @@ class ApprovalReuseTest(multiple.MultipleCredentialsTest):
         self.assertFalse(any("replacedMode" in policy for policy in self.policies()))
         listed = self.cli("policy", "list").communicate(timeout=10)[0]
         self.assertNotIn("was ", listed)
-        self.assertNotIn("now ask", listed)
+        self.assertNotIn("NOTE", listed)
+
+    def test_a_limited_policy_without_a_duration_asks_every_time(self):
+        # Only a file that was edited by hand can lack the duration.
+        broken = {"clientLabel": "*", "mode": "window", "defaultTTL": 300, "defaultMaxUses": 1}
+        self.policy_file.write_text(json.dumps([
+            {**broken, "scope": "*"},
+            {**broken, "scope": GIT, "mode": "each-time"},
+            {**broken, "scope": "timed.example.test", "window": 60}]))
+        self.start()
+        self.add_pair()
+        # Removing the stricter policy uncovers the broken one, which is no looser.
+        self.ok(op="policy_rm", scope=GIT)
+        for request in ({"op": "grant", "scope": GIT}, self.execute(use(GIT), use(NPM))):
+            for _ in range(2):
+                prompt, response = self.ask(request, choice="window")
+                self.assertEqual(prompt["allowedGrants"], ["once"])
+                self.assertEqual(succeeds(response)["grant"]["issuedVia"], "each-time")
 
     def test_an_unknown_mode_still_stops_the_service(self):
         self.policy_file.write_text(json.dumps([{**EARLIER[0], "mode": "sometimes"}]))
@@ -298,6 +315,24 @@ class ApprovalReuseTest(multiple.MultipleCredentialsTest):
         third.send(calls[0][0], **calls[0][1])
         self.app.decide(self.app.prompt(), choice="window")
         third.result()
+
+    def test_the_prompt_says_who_can_reuse_the_approval(self):
+        self.start()
+        self.add_pair()
+        server = MCP(self)
+        for limited in (False, True):
+            if limited:
+                self.limited(GIT)
+            command = self.cli("exec", "--scope", GIT, "--", "/usr/bin/true")
+            prompt = self.app.prompt()
+            self.assertEqual(prompt.get("reuseShared"), True if limited else None)
+            self.app.decide(prompt)
+            self.assertEqual(command.wait(timeout=10), 0, command.communicate())
+            server.send("sb_grant", scope=GIT)
+            prompt = self.app.prompt()
+            self.assertEqual(prompt.get("reuseShared"), False if limited else None)
+            self.app.decide(prompt)
+            server.result()
 
     def test_simultaneous_requests_of_two_servers_each_ask(self):
         self.start()

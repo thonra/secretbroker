@@ -277,6 +277,7 @@ The daemon checks for a remembered approval before opening a dialog. Otherwise i
   "credentialName": "work",
   "allowedGrants": ["once", "window"],
   "defaultWindowSecs": 300,
+  "reuseShared": false,
   "kind": "release",
   "summary": "Create a scope-locked loopback reverse-proxy grant.",
   "deadline": "2026-12-01T00:00:00Z",
@@ -290,7 +291,10 @@ the grant or its temporary material. `grantMaxUses` is present for proxy release
 and caps admitted requests. Provisioning prompts omit both fields.
 `allowedGrants` starts with `once` and includes `window` only
 when that policy applies. `defaultWindowSecs` is the offered approval reuse
-window, or zero when `window` is unavailable. The reuse window starts when the
+window, or zero when `window` is unavailable. `reuseShared` tells whether other
+running programs can reuse that approval: `true` for the CLI, `false` for every
+other client. It is omitted when `window` is unavailable, and by older daemons.
+The reuse window starts when the
 daemon accepts approval. Each later matching request can mint a fresh grant
 with its own TTL and use limit. The optional `deadline` includes time spent
 waiting for the daemon's single prompt slot. Older daemons can omit the

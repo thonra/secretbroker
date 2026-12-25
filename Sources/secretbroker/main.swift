@@ -135,11 +135,13 @@ func printResponse(_ resp: RPCResponse, json: Bool) -> Int32 {
       let replaced = p.replacedMode.map { " (was \($0.rawValue))" } ?? ""
       print("\(p.scope) [\(p.clientLabel)] = \(p.mode.rawValue)\(replaced)")
     }
-    let replaced = pol.filter { $0.replacedMode != nil }.count
-    if replaced > 0 {
+    let replaced = pol.compactMap(\.replacedMode)
+    if !replaced.isEmpty {
       print(
-        "NOTE: \(replaced) \(replaced == 1 ? "policy now asks" : "policies now ask") every time, "
-          + "because the previous mode is no longer available. Set the policy again with "
+        "NOTE: \(replaced.count) \(replaced.count == 1 ? "policy asks" : "policies ask") every "
+          + "time, because the earlier mode is no longer available. "
+          + (replaced.contains(.auto) ? "'auto' already asked every time. " : "")
+          + "Set the policy again for the same scope and --client, with "
           + PolicyMode.replacementAdvice)
     }
   }

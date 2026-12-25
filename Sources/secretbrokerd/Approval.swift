@@ -132,6 +132,7 @@ final class Approval {
       id: "ap_" + shortID(), scope: scopeDisplay, clientLabel: label, mode: requestMode,
       sensitive: sensitive, credentialName: credentialName, allowedGrants: allowed,
       defaultWindowSecs: key == nil ? 0 : policyWindowSecs,
+      reuseShared: key == nil ? nil : PolicyRules.sharesApprovals(client),
       summary: requestSummary, clientIdentity: identityDisplay,
       grantTTLSeconds: grantTTLSeconds, grantMaxUses: proxyMaxUses, credentials: credentials)
     var cached: Decision?

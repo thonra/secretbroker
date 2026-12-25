@@ -595,6 +595,7 @@ public func runCoreChecks() -> [String] {
       && mixed.defaultMaxUses == 3
       && strictest([(.window, 60), (.eachTime, nil)]).mode == .eachTime
       && strictest([(.window, 60), (.window, 0)]).mode == .eachTime
+      && strictest([(.window, 60), (.window, nil)]).mode == .eachTime
       && strictest([(.window, 60), (.session, nil)]).mode == .eachTime
       && strictest([(.window, 60), (.auto, nil)]).mode == .eachTime
       && strictest([(.session, nil), (.auto, nil)]).mode == .eachTime

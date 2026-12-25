@@ -25,8 +25,8 @@ This file records user-visible changes to SecretBroker.
 ### Changed
 
 - **Two approval modes are gone.** Policies set to **Once per session**
-  (`session`) or **Without asking** (`auto`) now ask every time. To be asked
-  less often, use **Once per period** (`window`), which reuses an approval for a
+  (`session`) now ask every time. Those set to **Without asking** (`auto`)
+  already did. To be asked less often, use **Once per period** (`window`), which reuses an approval for a
   time you choose:
   `secretbroker policy set api.github.com --mode window --window 5m`. The app
   tells you once if this affects you. The Policies window and

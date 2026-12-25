@@ -17,8 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       activity.notices = auditNotices
     }
   }
-  /// Policies that an update made ask every time, until the user has seen them.
-  private var policyNotice: String?
+  private let policyChange = PolicyChangeNotice()
+  private weak var policyItem: NSMenuItem?
   private var grantCount = 0
   /// Follows `grantCount`, but leaves out grants that last under a second.
   private var iconGrantCount = 0 {
@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self?.daemon.confirmConnection()
         self?.manager?.serviceChanged()
         self?.activity.connected()
-        self?.checkPolicies()
+        self?.checkPolicies(announce: true)
       }
       self?.updateGrants(GrantsChanged(count: 0, nextExpiry: nil))
     }
@@ -140,9 +140,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu, "\(Self.auditTitle)…", #selector(showAuditNotices),
         symbol: "exclamationmark.triangle.fill")
     }
-    if policyNotice != nil, !Self.policyChangeSeen {
-      add(
-        menu, "\(Self.policyTitle)…", #selector(openPolicies), symbol: "slider.horizontal.3")
+    if policyChange.isInMenu {
+      policyItem = add(
+        menu, "\(PolicyChangeNotice.title)…", #selector(openPolicies),
+        symbol: "slider.horizontal.3")
+      // The policies can have been set again from the command line.
+      checkPolicies()
     }
     menu.addItem(.separator())
     add(menu, "Open Credential Manager", #selector(openManager), key: "o", symbol: "macwindow")
@@ -176,12 +179,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     add(menu, "Quit SecretBroker", #selector(quit), key: "q", symbol: "power")
   }
 
+  @discardableResult
   private func add(
     _ menu: NSMenu, _ title: String, _ sel: Selector, key: String = "", symbol: String? = nil
-  ) {
+  ) -> NSMenuItem {
     let it = menu.addItem(withTitle: title, action: sel, keyEquivalent: key)
     it.target = self
     if let symbol { it.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+    return it
   }
 
   private static let auditTitle = "Audit Log Needs Attention"
@@ -213,24 +218,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     manager.show()
   }
 
-  private static let policyTitle = "Some Policies Now Ask Every Time"
-
-  private static var policyChangeSeen: Bool {
-    FileManager.default.fileExists(atPath: PolicyWindowController.changeSeenMarker)
-  }
-
-  /// Tells the user once about modes that this version no longer offers. The
-  /// menu keeps the hint until the Policies window has shown the details.
-  private func checkPolicies() {
-    guard policyNotice == nil, !Self.policyChangeSeen else { return }
+  /// Reads the policies again, and removes the menu item if none needs it.
+  private func checkPolicies(announce: Bool = false) {
     DispatchQueue.global().async { [client] in
-      let policies = client.oneShot(RPCRequest(op: "policy_list"))?.policies ?? []
-      guard let notice = Policy.changeNotice(policies) else { return }
+      guard let policies = client.oneShot(RPCRequest(op: "policy_list"))?.policies else { return }
       DispatchQueue.main.async { [weak self] in
-        guard let self, self.policyNotice == nil else { return }
-        self.policyNotice = notice
-        NSLog("%@", notice)
-        self.showFeedback(Self.policyTitle, detail: notice)
+        guard let self else { return }
+        self.policyChange.update(policies)
+        if !self.policyChange.isInMenu, let item = self.policyItem {
+          item.menu?.removeItem(item)
+        }
+        guard announce else { return }
+        self.policyChange.announce { notice in
+          NSLog("%@", notice)
+          // As for audit notices, use a window if the menu bar icon is hidden.
+          if let button = self.statusItem.button, !self.canAnchorFeedback(to: button) {
+            self.openPolicies()
+            return true
+          }
+          return self.showFeedback(PolicyChangeNotice.title, detail: notice)
+        }
       }
     }
   }
@@ -326,11 +333,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     showFeedback("Revocation complete", detail: detail)
   }
 
-  private func showFeedback(_ title: String, detail: String) {
+  /// Returns whether the message is on screen.
+  @discardableResult
+  private func showFeedback(_ title: String, detail: String) -> Bool {
     guard let button = statusItem.button, canAnchorFeedback(to: button) else {
       feedbackPopover.close()
-      manager?.showFeedback(title, detail: detail)
-      return
+      return manager?.showFeedback(title, detail: detail) ?? false
     }
     let heading = UI.label(title, size: 14, weight: .semibold)
     let message = UI.label(detail, size: 12, color: .secondaryLabelColor)
@@ -342,6 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     feedbackPopover.contentViewController = controller
     feedbackPopover.contentSize = content.fittingSize
     feedbackPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    return feedbackPopover.isShown
   }
 
   private func canAnchorFeedback(to button: NSStatusBarButton) -> Bool {

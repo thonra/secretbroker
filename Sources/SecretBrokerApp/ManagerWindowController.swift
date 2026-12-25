@@ -39,11 +39,13 @@ final class ManagerWindowController: NSObject, NSTableViewDataSource, NSTableVie
     if window.isVisible { reload() }
   }
 
-  func showFeedback(_ title: String, detail: String) {
-    guard window.isVisible, !window.isMiniaturized else { return }
+  @discardableResult
+  func showFeedback(_ title: String, detail: String) -> Bool {
+    guard window.isVisible, !window.isMiniaturized else { return false }
     statusLabel.stringValue = "\(title) · \(detail.split(separator: "\n").first ?? "")"
     statusLabel.toolTip = detail
     statusLabel.textColor = .secondaryLabelColor
+    return true
   }
 
   // MARK: - construction

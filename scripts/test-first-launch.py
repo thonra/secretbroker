@@ -266,20 +266,24 @@ class FirstLaunchTest(unittest.TestCase):
         saved = policies.read_bytes()
         app = self.launch()
         self.wait_until(self.healthy)
-        self.wait_until(lambda: "2 policies now ask every time" in self.app_log())
+        self.wait_until(lambda: "2 policies ask every time" in self.app_log())
         self.assertNotIn("Could not start", self.app_log())
         listed = subprocess.check_output(
             [self.bin / "secretbroker", "policy", "list"], env=self.env, text=True)
         for mode in ("session", "auto"):
             self.assertIn(f"{mode}.example.invalid [*] = each-time (was {mode})\n", listed)
         self.assertEqual(policies.read_bytes(), saved)
-        # The Policies window records that the user has seen the change.
+        # The announcement appears once, near the icon or in the Policies window.
+        marker = self.support / "policy-change-announced"
+        self.wait_until(marker.exists)
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        # Reading the policies in that window would also end the announcement.
+        (self.support / "policy-change-seen").unlink(missing_ok=True)
         self.stop(app)
-        (self.support / "policy-change-seen").touch(mode=0o600)
         self.launch()
         self.wait_until(self.healthy)
         time.sleep(1)
-        self.assertEqual(self.app_log().count("now ask every time"), 1)
+        self.assertEqual(self.app_log().count("policies ask every time"), 1)
 
     def test_refuses_to_replace_an_unrelated_command(self):
         self.bin.mkdir(mode=0o700, parents=True)

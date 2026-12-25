@@ -30,13 +30,17 @@ extension Policy {
     }
   }
 
-  /// Explains policies that ask more often than when they were saved.
+  /// Explains policies whose saved mode is no longer available.
   static func changeNotice(_ policies: [Policy]) -> String? {
-    let count = policies.filter { $0.replacedMode != nil }.count
-    guard count > 0 else { return nil }
-    return (count == 1 ? "1 policy now asks every time." : "\(count) policies now ask every time.")
-      + " “Once per session” and “Without asking” are no longer available. To reuse an approval "
-      + "for a limited time, add the policy again with “Once per period”."
+    let replaced = policies.compactMap(\.replacedMode)
+    guard !replaced.isEmpty else { return nil }
+    return
+      (replaced.count == 1
+      ? "1 policy asks every time." : "\(replaced.count) policies ask every time.")
+      + " “Once per session” and “Without asking” are no longer available."
+      + (replaced.contains(.auto) ? " “Without asking” already asked every time." : "")
+      + " To reuse an approval for a limited time, select the policy, choose Add, and set "
+      + "“Once per period”. Keep the same Scope and Client."
   }
 }
 
@@ -45,10 +49,8 @@ extension Policy {
 final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate,
   NSWindowDelegate, NSToolbarDelegate
 {
-  /// Exists once the user has seen which policies a new version changed.
-  static var changeSeenMarker: String { "\(Contract.supportDir)/policy-change-seen" }
-
   private let client: ApproverClient
+  private let change: PolicyChangeNotice
   private(set) var window: NSWindow!
   private let notice = UI.label("", size: 12)
   private var table: NSTableView!
@@ -56,8 +58,9 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
   private var hasPresented = false
   private var rows: [Policy] = []
 
-  init(client: ApproverClient) {
+  init(client: ApproverClient, change: PolicyChangeNotice = PolicyChangeNotice()) {
     self.client = client
+    self.change = change
     super.init()
     buildWindow()
   }
@@ -70,10 +73,11 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
     reload()
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
-    if !notice.isHidden {
-      FileManager.default.createFile(
-        atPath: Self.changeSeenMarker, contents: nil, attributes: [.posixPermissions: 0o600])
-    }
+    didShow()
+  }
+
+  func didShow() {
+    if !notice.isHidden { change.markSeen() }
   }
 
   private func buildWindow() {
@@ -242,9 +246,10 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
 
   @objc private func add() {
     Task { @MainActor in
-      guard let (scope, clientLabel, mode, duration) = await PolicyForm.run(on: window) else {
-        return
-      }
+      guard
+        let (scope, clientLabel, mode, duration) = await PolicyForm.run(
+          on: window, replacing: selected)
+      else { return }
       guard !scope.isEmpty else {
         UI.notify("Scope is required.", on: window)
         return
@@ -270,13 +275,14 @@ final class PolicyWindowController: NSObject, NSTableViewDataSource, NSTableView
 
 enum PolicyForm {
   @MainActor
-  static func run(on parent: NSWindow) async -> (
+  static func run(on parent: NSWindow, replacing policy: Policy?) async -> (
     scope: String, client: String, mode: String, window: String
   )? {
     let scope = NSTextField()
+    scope.stringValue = policy?.scope ?? ""
     scope.placeholderString = "For example, api.github.com"
     let client = NSTextField()
-    client.stringValue = "*"
+    client.stringValue = policy?.clientLabel ?? "*"
     client.placeholderString = "* = any client"
     let mode = NSPopUpButton()
     let modes = PolicyMode.offered
@@ -306,7 +312,8 @@ enum PolicyForm {
     alert.messageText = "Add or Update Policy"
     alert.informativeText =
       "Once per period reuses an approval for identical requests. Each running MCP server asks "
-      + "for itself. Client labels are self-reported and do not authenticate callers."
+      + "for itself.\n\nClient is the verified identifier of the calling program, such as "
+      + "com.secretbroker.mcp or com.secretbroker.cli, not a name that an agent reports."
     alert.icon = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
     alert.accessoryView = grid
     alert.addButton(withTitle: "Save")

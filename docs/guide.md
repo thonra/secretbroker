@@ -68,6 +68,9 @@ shows less of the history:
   `each-time`. It no longer tells which policies changed. The same applies to
   v0.1.2. If you changed no policy in the later version, the file still holds
   your earlier settings, and the earlier version applies them as before.
+- It shares a limited approval between MCP servers. Policies set to **Once per
+  period** stay in effect, but two agents that send the same request no longer
+  ask separately.
 
 After you upgrade again, History shows the records in `audit.log.kept` and the
 other files again, and the date since when the records are complete.
@@ -825,10 +828,13 @@ The app describes the modes by how often they ask: **Every time** (`each-time`)
 and **Once per period** (`window`).
 
 Earlier versions also had **Once per session** (`session`) and **Without asking**
-(`auto`). Policies saved with them now ask every time. The app tells you once,
-and the Policies window and `policy list` mark them until you set them again. To be
-asked less often, set them to **Once per period**. This needs approval on the
-command line, because it asks less often than now.
+(`auto`). Policies saved with them ask every time, which **Without asking** already
+did. The app tells you once, and the Policies window and `policy list` mark them
+until you set them again. To be asked less often, set them to **Once per period**.
+Use the same scope and client as before, because a policy for a specific client
+takes precedence over one for `*`. In the Policies window, select the policy before
+you choose **Add**, which fills in both. On the command line this change needs
+approval, because it asks less often than now.
 
 Policy client keys are daemon-verified code identifiers
 (`com.secretbroker.cli`, `com.secretbroker.mcp`, or `com.secretbroker.app`), not

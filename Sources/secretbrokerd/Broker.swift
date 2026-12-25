@@ -1931,7 +1931,7 @@ final class Broker {
         requestMode: mode.rawValue, sensitive: sensitive,
         credentialName: sanitizedDisplay(selected.name),
         credentialFingerprint: sourceFingerprint, requestFingerprint: requestFingerprint,
-        policyWindowSecs: policy.window ?? 300, requestSummary: summary + detail,
+        policyWindowSecs: policy.reuseSeconds, requestSummary: summary + detail,
         reason:
           "Release '\(scope.raw)' to \(identityDisplay) (self-reported label: \(label), \(mode.rawValue))",
         grantTTLSeconds: options.ttl, proxyMaxUses: mode == .proxy ? options.maxUses : nil,
@@ -2532,7 +2532,7 @@ final class Broker {
       requestMode: GrantMode.exec.rawValue, sensitive: members.contains { $0.selected.isSensitive },
       credentialName: sanitizedDisplay(uses.joinedNames),
       credentialFingerprint: try Self.digest(valueFingerprints), requestFingerprint: fingerprint,
-      policyWindowSecs: policy.window ?? 300, requestSummary: summary,
+      policyWindowSecs: policy.reuseSeconds, requestSummary: summary,
       reason: "Release \(uses.count) credentials to \(identityDisplay) "
         + "(self-reported label: \(label))",
       grantTTLSeconds: options.ttl, proxyMaxUses: nil, app: app, client: client,

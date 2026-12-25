@@ -42,9 +42,7 @@ public enum PolicyRules {
     var result = Policy(scope: scope, clientLabel: "*", mode: .eachTime)
     result.defaultTTL = policies.map(\.defaultTTL).min() ?? result.defaultTTL
     result.defaultMaxUses = policies.map(\.defaultMaxUses).min() ?? result.defaultMaxUses
-    if policies.allSatisfy({ $0.mode == .window }),
-      let shortest = policies.map({ $0.window ?? 300 }).min(), shortest > 0
-    {
+    if let shortest = policies.map(\.reuseSeconds).min(), shortest > 0 {
       result.mode = .window
       result.window = shortest
     }
@@ -52,12 +50,8 @@ public enum PolicyRules {
   }
 
   static func isLooser(_ lhs: Policy, than rhs: Policy) -> Bool {
-    reuseSeconds(lhs) > reuseSeconds(rhs)
+    lhs.reuseSeconds > rhs.reuseSeconds
       || lhs.defaultTTL > rhs.defaultTTL || lhs.defaultMaxUses > rhs.defaultMaxUses
-  }
-
-  private static func reuseSeconds(_ policy: Policy) -> Int {
-    policy.mode == .window ? max(policy.window ?? 0, 0) : 0
   }
 
   /// Which requests may share a remembered approval. The daemon establishes
@@ -69,12 +63,18 @@ public enum PolicyRules {
   /// Nil means that nothing can be reused.
   public static func reuseIdentity(_ client: ClientIdentity) -> String? {
     let code = client.codeSignature + "|" + (client.codeIdentifier ?? "-")
-    if client.role == .cli { return code }
+    if sharesApprovals(client) { return code }
     return client.sessionID.map { code + "|" + $0 }
   }
+
+  /// Whether other running programs can reuse an approval given to this client.
+  public static func sharesApprovals(_ client: ClientIdentity) -> Bool { client.role == .cli }
 }
 
 extension Policy {
+  /// How long an approval can be reused. Zero means that every request asks.
+  public var reuseSeconds: Int { mode == .window ? max(window ?? 0, 0) : 0 }
+
   /// This policy as the current version applies it. Modes that are no longer
   /// available ask every time, and everything else stays as it was saved.
   public var current: Policy {

@@ -18,6 +18,31 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertTrue(ApprovalPanel.Grant.available(for: request(["future-grant"])).isEmpty)
   }
 
+  @MainActor
+  func testTheReuseNoteSaysWhoCanReuse() throws {
+    _ = NSApplication.shared
+    for (shared, expected) in [
+      (true, "Covers identical requests from any program that uses the CLI. "),
+      (false, "Covers identical requests. Each MCP server asks for itself. "),
+      (nil, "Covers identical requests. "),
+    ] {
+      var request = request(["once", "window"])
+      request.reuseShared = shared
+      let approval = ApprovalPanel(
+        request: request, title: "Run a Command", approveTitle: "Approve…",
+        summary: "Command: true", executesCode: false)
+      let content = try XCTUnwrap(approval.panel.contentView)
+      content.layoutSubtreeIfNeeded()
+      func labels(_ view: NSView) -> [NSTextField] {
+        (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(labels)
+      }
+      let note = try XCTUnwrap(
+        labels(content).first { $0.stringValue.hasSuffix("Approval requires authentication.") })
+      XCTAssertEqual(note.stringValue, expected + "Approval requires authentication.")
+      assertFits(note)
+    }
+  }
+
   func testSubMinuteDurationRemainsDistinct() {
     let grant = ApprovalPanel.Grant.window
     XCTAssertEqual(grant.title(windowSeconds: 30), "30 seconds")

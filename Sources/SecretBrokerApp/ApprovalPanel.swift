@@ -218,7 +218,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     divider.widthAnchor.constraint(equalToConstant: width).isActive = true
     body.append(divider)
     if request.kind == "release", !grants.isEmpty {
-      body.append(duration(windowSeconds: request.defaultWindowSecs))
+      body.append(duration(for: request))
     } else if !grants.isEmpty {
       body.append(
         UI.label("Approval requires authentication.", size: 12, color: .secondaryLabelColor))
@@ -581,7 +581,8 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     return box
   }
 
-  private func duration(windowSeconds: Int) -> NSStackView {
+  private func duration(for request: ApprovalRequest) -> NSStackView {
+    let windowSeconds = request.defaultWindowSecs
     let caption = UI.label(
       "Approval Reuse", size: 13, weight: .semibold)
     let options: NSView
@@ -594,10 +595,14 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     } else {
       options = UI.label(grants[0].title(windowSeconds: windowSeconds), weight: .medium)
     }
-    let note =
-      grants.contains(.window)
-      ? "Covers identical requests. Each MCP server asks for itself. Approval requires authentication."
-      : "Approval requires authentication."
+    var note = "Approval requires authentication."
+    if grants.contains(.window) {
+      switch request.reuseShared {
+      case true?: note = "Covers identical requests from any program that uses the CLI. " + note
+      case false?: note = "Covers identical requests. Each MCP server asks for itself. " + note
+      case nil: note = "Covers identical requests. " + note
+      }
+    }
     let choice = NSStackView(views: [caption, options])
     choice.orientation = .horizontal
     choice.alignment = .centerY
