@@ -46,10 +46,12 @@ the CLI and MCP server paths.
 "$HOME/Library/Application Support/SecretBroker/bin/secretbroker" status
 ```
 
-To upgrade from v0.1.0, quit the old app and replace it in the same location.
-On first open, the new app updates the tools at their existing paths. See the
-[installation guide](docs/guide.md#install-the-release-app) for verification
-and upgrade details, and [MCP setup](#ai-agent-and-mcp-setup) to connect an agent.
+To upgrade, quit the old app and replace it in the same location. On first open,
+the new app updates the tools at their existing paths. Read
+[Upgrade from an earlier version](docs/guide.md#upgrade-from-an-earlier-version)
+first for backup steps and changed behavior. See the
+[installation guide](docs/guide.md#install-the-release-app) for verification,
+and [MCP setup](#ai-agent-and-mcp-setup) to connect an agent.
 
 ### Build from source
 

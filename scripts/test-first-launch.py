@@ -34,7 +34,7 @@ class FirstLaunchTest(unittest.TestCase):
             shutil.copy2(build / binary, products / binary)
         cls.old_tool_fixture = build / "secretbroker-check"
         cls.bundle = root / "SecretBroker.app"
-        subprocess.run([ROOT / "package-app.sh", "-", "0.1.1", products, cls.bundle], check=True)
+        subprocess.run([ROOT / "package-app.sh", "-", "0.1.3", products, cls.bundle], check=True)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="sb-install.", dir="/private/tmp")

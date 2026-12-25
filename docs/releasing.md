@@ -153,7 +153,7 @@ Run the same certificate-free packaging rehearsal used in CI from a supported
 Xcode installation.
 
 ```bash
-./release.sh --dry-run 0.1.1
+./release.sh --dry-run 0.1.3
 ```
 
 The rehearsal compiles both architectures, signs ad hoc, and reopens the ZIP to
@@ -172,7 +172,7 @@ xcrun notarytool store-credentials secretbroker-local \
 SECRETBROKER_SIGNING_IDENTITY='Developer ID Application: Example (ABCDE12345)' \
 SECRETBROKER_RELEASE_TEAM_ID=ABCDE12345 \
 SECRETBROKER_NOTARY_PROFILE=secretbroker-local \
-  ./release.sh 0.1.1
+  ./release.sh 0.1.3
 ```
 
 This uses Apple's live signing and notarization services and writes verified
@@ -181,7 +181,7 @@ downloaded public assets on a clean Mac, place all three assets in one
 directory. Get the expected Team ID through a trusted maintainer channel.
 
 ```bash
-SECRETBROKER_RELEASE_TEAM_ID=ABCDE12345 ./release.sh --verify 0.1.1 /path/to/downloads
+SECRETBROKER_RELEASE_TEAM_ID=ABCDE12345 ./release.sh --verify 0.1.3 /path/to/downloads
 ```
 
 Verification checks the published hash, app version, executable set, both
@@ -193,7 +193,7 @@ It checks standalone tool notarization online with `codesign`.
 After the protected signing rehearsal passes, test the verified Developer ID
 build in a disposable macOS account. Extract only the app, move it to
 `~/Applications`, open it and run the installed CLI's `status` command. Quit
-and reopen it, then repeat with a v0.1.0 install in the disposable account to
+and reopen it, then repeat with a v0.1.2 install in the disposable account to
 check the existing CLI and MCP paths. Use synthetic credentials for any vault
 checks and confirm the menu-bar credential and approval windows open.
 
