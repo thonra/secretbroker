@@ -22,6 +22,14 @@ struct ActivityItem: Equatable {
   let note: String?
 
   init(grant: ActiveGrant, now: Date = Date()) {
+    if let task = grant.task {
+      self.init(task: task, grant: grant, now: now)
+    } else {
+      self.init(access: grant, now: now)
+    }
+  }
+
+  private init(access grant: ActiveGrant, now: Date) {
     let remembered = grant.kind == ActiveGrant.rememberedKind
     let name = grant.credentials.map(ActivityText.names) ?? sanitizedDisplay(grant.credentialName)
     let scope = sanitizedDisplay(grant.scope)
@@ -75,13 +83,63 @@ struct ActivityItem: Equatable {
     }
   }
 
+  private init(task: TaskInfo, grant: ActiveGrant, now: Date) {
+    let uses = ActivityText.uses(grant.limits)
+    let credential = sanitizedDisplay(grant.credentialName)
+    id = grant.id
+    symbol = "arrow.up.circle"
+    title = sanitizedDisplay(task.target)
+    subtitle = "Task, \(credential)"
+    trailing = ActivityText.remaining(grant, now: now)
+    trailingDetail = uses ?? ""
+    heading = title
+    var fields = [
+      Field(
+        title: "Allowed without asking",
+        value: sanitizedDisplay(TaskText.summary(task))),
+      Field(
+        title: "Time left",
+        value: trailing
+          + (grant.expiresAt.map { ", ends at \(Self.clock.string(from: $0))" } ?? "")),
+    ]
+    if let uses { fields.append(Field(title: "Uses", value: uses)) }
+    if let push = task.push {
+      let time = push.at.map { " at \(Self.clock.string(from: $0))" } ?? ""
+      fields.append(
+        Field(
+          title: "Latest push",
+          value: "\(TaskText.short(sanitizedDisplay(push.newCommit)))\(time). "
+            + (push.result.map(ActivityText.push) ?? "")))
+    }
+    fields.append(Field(title: "Credential", value: credential))
+    fields += Self.origin(task) + Self.caller(grant.client)
+    fields.append(Field(title: "Started", value: Self.full.string(from: grant.startedAt)))
+    self.fields = fields
+    note =
+      "Ending the task stops a push in progress. Changes that already reached GitHub stay there."
+  }
+
+  /// Who asked for a task.
+  private static func origin(_ task: TaskInfo) -> [Field] {
+    [
+      task.launcher.map { Field(title: "Started by", value: TaskText.launcher($0)) },
+      task.directory.map {
+        Field(title: "Directory", value: sanitizedDisplay($0), monospaced: true)
+      },
+      task.purpose.map {
+        Field(title: "Purpose the agent gave (not verified)", value: sanitizedDisplay($0))
+      },
+    ].compactMap { $0 }
+  }
+
   init(event: AuditEvent, credentialName: String?, now: Date = Date()) {
     let details = event.details
     let several = details?.credentials
     let name =
       several.map(ActivityText.names)
       ?? (details?.credentialName ?? credentialName).map(sanitizedDisplay)
-    let subject = ActivityText.subject(event)
+    let task = details?.task
+    let subject = task.map { sanitizedDisplay($0.target) } ?? ActivityText.subject(event)
     let describesChange = ActivityText.describesChange(event)
     let outcome = event.outcome
     id = event.hash
@@ -93,7 +151,10 @@ struct ActivityItem: Equatable {
       case .failed: "exclamationmark.triangle"
       case .ended: "stop.circle"
       }
-    title = ActivityText.action(mode: event.mode)
+    // Written before the push, which has an event of its own afterwards.
+    title =
+      event.mode == "task-push" && event.result == "STARTED"
+      ? "Push approved" : ActivityText.action(mode: event.mode)
     subtitle =
       describesChange
       ? subject ?? "" : [name, subject].compactMap { $0 }.joined(separator: ", ")
@@ -117,14 +178,44 @@ struct ActivityItem: Equatable {
     if let subject, several == nil {
       fields.append(
         Field(
-          title: describesChange ? "What changed" : "Scope", value: subject,
-          monospaced: !describesChange))
+          title: describesChange ? "What changed" : task == nil ? "Scope" : "Repository",
+          value: subject, monospaced: !describesChange))
+    }
+    if let push = task?.push, event.mode == "task-push" {
+      if let old = push.oldCommit {
+        fields.append(
+          Field(title: "Commit before", value: sanitizedDisplay(old), monospaced: true))
+      }
+      fields.append(
+        Field(
+          title: push.result == .pushed || push.result == .rejected ? "Commit pushed" : "Commit",
+          value: sanitizedDisplay(push.newCommit), monospaced: true))
+      if let message = push.message {
+        fields.append(
+          Field(
+            title: push.result == .pushed || push.result == .rejected
+              ? "Answer from GitHub" : "Details",
+            value: message.components(separatedBy: "\n").map(sanitizedDisplay)
+              .joined(separator: "\n")))
+      }
+    }
+    if let task, let exception = task.exception {
+      fields.append(
+        Field(
+          title: "Why it asked", value: TaskText.reason(exception, permitted: task.permitted)))
+    }
+    if let seconds = task?.seconds, event.mode == "task-start" {
+      fields.append(Field(title: "Duration", value: ActivityText.duration(seconds: seconds)))
+    }
+    if let pushed = task?.pushed, event.mode == "task-end" {
+      fields.append(Field(title: "Successful pushes", value: "\(pushed)"))
     }
     if let failure = StartupFailure(rawValue: event.scope), event.mode == "start-failed" {
       let problem = DaemonProblem(.reported(failure), "")
       fields.append(Field(title: "Reason", value: "\(problem.title)."))
     }
     if let operation = details?.operation { fields += Self.request(operation) }
+    if let task { fields += Self.origin(task) }
     if let approval = ActivityText.approval(event) {
       fields.append(Field(title: "Approval", value: approval))
     }

@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let policyChange = PolicyChangeNotice()
   private weak var policyItem: NSMenuItem?
   private var grantCount = 0
+  /// One line about the task that ended last, until another one starts.
+  private var endedTask: String?
   /// Follows `grantCount`, but leaves out grants that last under a second.
   private var iconGrantCount = 0 {
     didSet { if iconGrantCount != oldValue { updateStatusIcon() } }
@@ -158,6 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     add(
       menu, grantCount == 0 ? "No Active Grants" : "Active Grants (\(grantCount))…",
       #selector(openActiveGrants), symbol: "checkmark.shield")
+    if let endedTask {
+      let item = menu.addItem(withTitle: endedTask, action: nil, keyEquivalent: "")
+      item.toolTip = endedTask
+    }
     add(menu, "History…", #selector(openHistory), symbol: "clock")
     menu.addItem(.separator())
     if panicInProgress {
@@ -248,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   private func updateGrants(_ change: GrantsChanged) {
+    endedTask = change.endedTask.map { shortenedText(sanitizedDisplay($0), bytes: 160) }
     grantCount = change.count
     if change.count < iconGrantCount { iconGrantCount = change.count }
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
