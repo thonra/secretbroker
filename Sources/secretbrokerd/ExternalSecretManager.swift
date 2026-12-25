@@ -894,7 +894,8 @@ final class ExternalSecretManager {
       client: job.client, scope: job.scope, mode: auditMode(job),
       decision: "approved", issuedVia: job.issuedVia, grantID: nil,
       credentialSetID: job.recipe.record.id, rawExposure: false,
-      result: "STARTED", requestID: job.requestID)
+      result: "STARTED", requestID: job.requestID,
+      details: AuditDetails(credentialName: job.recipe.record.name))
   }
 
   private func auditTerminal(_ job: Job) {
@@ -914,7 +915,8 @@ final class ExternalSecretManager {
       issuedVia: job.issuedVia, grantID: nil,
       credentialSetID: job.recipe.record.id, rawExposure: false,
       result: state == .ready ? "OK" : (errorCode?.rawValue ?? "FAILED"),
-      requestID: job.requestID)
+      requestID: job.requestID,
+      details: AuditDetails(credentialName: job.recipe.record.name))
   }
 
   private func auditBackground(_ flight: Flight, result: String) {
@@ -929,7 +931,8 @@ final class ExternalSecretManager {
       decision: result == "STARTED" ? "approved" : "completed", issuedVia: "daemon",
       grantID: nil, credentialSetID: flight.recipe.record.id,
       rawExposure: false, result: result,
-      requestID: flight.backgroundRequestID)
+      requestID: flight.backgroundRequestID,
+      details: AuditDetails(credentialName: flight.recipe.record.name))
   }
 
   private func auditMode(_ job: Job) -> String {

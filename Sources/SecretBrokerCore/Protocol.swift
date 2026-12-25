@@ -278,6 +278,10 @@ public struct RPCRequest: Codable, Sendable {
   public var credentialSetID: String?
   public var since: String?
   public var verify: Bool?  // audit --verify
+  /// audit: return one `auditPage`, newest first, instead of `audit`.
+  public var limit: Int?
+  public var cursor: String?  // audit: `nextCursor` of the previous page
+  public var outcome: String?  // audit page filter: AuditOutcome raw value
   public var grantID: String?  // release
   // policy_set
   public var policyClient: String?
@@ -306,6 +310,9 @@ public struct RPCResponse: Codable, Sendable {
   public var stateFile: StateFileResult?
   public var credentials: [CredentialMeta]?
   public var audit: [AuditEvent]?
+  public var auditPage: AuditPage?
+  public var auditChain: AuditChain?
+  public var activeGrants: ActiveGrantList?
   public var status: StatusInfo?
   public var identity: ClientIdentity?
   public var policies: [Policy]?

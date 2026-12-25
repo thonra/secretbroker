@@ -73,6 +73,13 @@ final class Approver {
     _ = write(data)
   }
 
+  func showGrants(_ change: GrantsChanged) {
+    guard capabilities.contains(Contract.activeGrantsCapability),
+      let data = try? WireJSON.encoder.encode(change)
+    else { return }
+    _ = write(data)
+  }
+
   private func write(_ data: Data) -> Bool {
     writeLock.withLock {
       guard alive else { return false }
@@ -101,6 +108,7 @@ final class ApproverRegistry {
   private var current: Approver?
   private let lock = NSLock()
   private var notices: [String] = []
+  private var grants = GrantsChanged(count: 0, nextExpiry: nil)
   /// Keeps notices in order without blocking the audit log on the App socket.
   private let noticeQueue = DispatchQueue(label: "com.secretbroker.notices")
 
@@ -112,6 +120,15 @@ final class ApproverRegistry {
     }
   }
 
+  /// Tells the App when the number of active grants or their next expiry changes.
+  func publish(_ grants: GrantsChanged) {
+    noticeQueue.async {
+      guard self.grants != grants else { return }
+      self.grants = grants
+      self.active()?.showGrants(grants)
+    }
+  }
+
   func set(_ approver: Approver) {
     lock.withLock {
       current?.disconnect()
@@ -120,6 +137,7 @@ final class ApproverRegistry {
     approver.startReading()
     noticeQueue.async {
       if !self.notices.isEmpty { approver.showNotices(self.notices) }
+      if self.grants.count > 0 { approver.showGrants(self.grants) }
     }
   }
 

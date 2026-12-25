@@ -357,8 +357,18 @@ case "audit":
   let since = popValue("--since", &argv)
   var req = RPCRequest(op: "audit")
   req.since = since
-  if verify { req.verify = true }
-  sendAndPrint(req, json: json, label: nil)
+  if verify {
+    req.verify = true
+    sendAndPrint(req, json: json, label: nil)
+  }
+  do {
+    exit(printResponse(try CLIClient.readAudit(req), json: json))
+  } catch let e as SBError {
+    printKBError(e, json: json)
+    exit(e.code.exitCode)
+  } catch {
+    die("\(error)")
+  }
 
 case "request-scope":
   let json = popBool("--json", &argv)

@@ -10,8 +10,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var lastPanicResult: (status: String, detail: String)?
   private var lastApprovalNotice: String?
   private var auditNotices: [String] = [] {
-    didSet { updateStatusIcon() }
+    didSet {
+      updateStatusIcon()
+      activity.notices = auditNotices
+    }
   }
+  private var grantCount = 0
+  /// Follows `grantCount`, but leaves out grants that last under a second.
+  private var iconGrantCount = 0 {
+    didSet { if iconGrantCount != oldValue { updateStatusIcon() } }
+  }
+  private var grantExpiryTimer: Timer?
   private lazy var approvals = ApprovalController(
     client: client,
     onRequestEnded: { [weak self] title in
@@ -21,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       self.showFeedback(title, detail: detail)
     })
   private var manager: ManagerWindowController?
+  private lazy var activity = ActivityWindowController { [client] in client.oneShot($0) }
   private lazy var agentConnection = AgentConnectionWindowController()
   private lazy var providerSessions = ProviderSessionController(client: client)
 
@@ -54,7 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       if !connected { self?.approvals.disconnect() }
       // The daemon sends its current notices after every connection.
       if connected { self?.auditNotices = [] }
+      self?.updateGrants(GrantsChanged(count: 0, nextExpiry: nil))
     }
+    client.onGrantsChanged = { [weak self] in self?.updateGrants($0) }
     client.onAuditNotices = { [weak self] notices in
       guard let self else { return }
       let isNew = !Set(notices).isSubset(of: self.auditNotices)
@@ -104,6 +116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       add(menu, "Copy MCP Server Path", #selector(copyMCPPath), key: "", symbol: "doc.on.doc")
     }
     menu.addItem(.separator())
+    add(
+      menu, grantCount == 0 ? "No Active Grants" : "Active Grants (\(grantCount))…",
+      #selector(openActiveGrants), symbol: "checkmark.shield")
+    add(menu, "History…", #selector(openHistory), symbol: "clock")
+    menu.addItem(.separator())
     if panicInProgress {
       menu.addItem(withTitle: "Revoking all grants…", action: nil, keyEquivalent: "")
     } else {
@@ -136,14 +153,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func updateStatusIcon() {
     guard let button = statusItem?.button else { return }
     let warning = !auditNotices.isEmpty
-    let description = warning ? "SecretBroker: \(Self.auditTitle)" : "SecretBroker"
-    button.toolTip = warning ? description : nil
+    var description = warning ? "SecretBroker: \(Self.auditTitle)" : "SecretBroker"
+    if iconGrantCount > 0 { description += ", active grants: \(iconGrantCount)" }
+    button.toolTip = warning || iconGrantCount > 0 ? description : nil
+    button.title = iconGrantCount > 0 ? "\(iconGrantCount)" : ""
+    button.imagePosition = iconGrantCount > 0 ? .imageLeading : .imageOnly
     let symbol = warning ? "exclamationmark.triangle.fill" : "key.fill"
     if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: description) {
       icon.isTemplate = true
       button.image = icon
     } else {
-      button.title = "🔑"
+      button.title = "🔑" + button.title
     }
   }
 
@@ -156,6 +176,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     self.manager = manager
     manager.show()
   }
+
+  private func updateGrants(_ change: GrantsChanged) {
+    grantCount = change.count
+    if change.count < iconGrantCount { iconGrantCount = change.count }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      guard let self else { return }
+      self.iconGrantCount = self.grantCount
+    }
+    grantExpiryTimer?.invalidate()
+    grantExpiryTimer = nil
+    if let expiry = change.nextExpiry {
+      // Wire dates have whole seconds, so wait until the grant has ended.
+      let timer = Timer(fire: expiry.addingTimeInterval(1), interval: 0, repeats: false) {
+        [weak self] _ in self?.refreshGrantCount()
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      grantExpiryTimer = timer
+    }
+    activity.grantsChanged()
+  }
+
+  /// The daemon answers any request by announcing a changed count, in order
+  /// with its other announcements, so the response itself is not needed.
+  private func refreshGrantCount() {
+    DispatchQueue.global().async { [client] in _ = client.oneShot(RPCRequest(op: "list_grants")) }
+  }
+
+  @objc private func openActiveGrants() { activity.show(.active) }
+
+  @objc private func openHistory() { activity.show(.history) }
 
   @objc private func openAgentConnection() { agentConnection.show() }
 

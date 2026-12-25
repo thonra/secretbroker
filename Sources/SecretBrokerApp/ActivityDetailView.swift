@@ -1,0 +1,268 @@
+import AppKit
+import SecretBrokerCore
+
+/// What the activity window shows about one grant or history event, separate
+/// from its layout.
+struct ActivityItem: Equatable {
+  struct Field: Equatable {
+    let title: String
+    let value: String
+    var monospaced = false
+  }
+
+  let id: String
+  let symbol: String
+  let title: String
+  /// List only: the credential and scope, or the kind of access.
+  let subtitle: String
+  let trailing: String
+  let trailingDetail: String
+  let heading: String
+  let fields: [Field]
+  let note: String?
+
+  init(grant: ActiveGrant, now: Date = Date()) {
+    let remembered = grant.kind == ActiveGrant.rememberedKind
+    let name = sanitizedDisplay(grant.credentialName)
+    let scope = sanitizedDisplay(grant.scope)
+    let action = ActivityText.action(mode: grant.mode)
+    let uses = ActivityText.uses(grant.limits)
+    id = grant.id
+    symbol = remembered ? "arrow.triangle.2.circlepath" : "key"
+    title = name
+    subtitle = "\(remembered ? "Remembered approval" : action), \(scope)"
+    trailing = ActivityText.remaining(grant, now: now)
+    trailingDetail = uses ?? ""
+    heading = name
+
+    var fields = [
+      Field(title: "Access", value: action), Field(title: "Scope", value: scope, monospaced: true),
+      Field(
+        title: "Time left",
+        value: ActivityText.remaining(grant, now: now)
+          + (grant.expiresAt.map { ", ends at \(Self.clock.string(from: $0))" } ?? "")),
+    ]
+    if let uses { fields.append(Field(title: "Uses", value: uses)) }
+    if let operation = grant.operation {
+      fields.append(Field(title: "Approved details", value: operation, monospaced: true))
+    }
+    fields += Self.caller(grant.client)
+    fields.append(Field(title: "Started", value: Self.full.string(from: grant.startedAt)))
+    self.fields = fields
+
+    if remembered {
+      note =
+        "Identical requests proceed without asking. After you end this, SecretBroker asks again. "
+        + "Access already issued is listed separately."
+    } else {
+      switch grant.mode {
+      case "proxy":
+        note = "Ending this rejects new requests. A request already sent can still finish."
+      case "state":
+        note =
+          "Ending this deletes the file. A program that already read it keeps the login session."
+      default:
+        note =
+          "Ending this deletes the temporary files. A running command keeps the values it "
+          + "already received."
+      }
+    }
+  }
+
+  init(event: AuditEvent, credentialName: String?, now: Date = Date()) {
+    let details = event.details
+    let name = (details?.credentialName ?? credentialName).map(sanitizedDisplay)
+    let subject = ActivityText.subject(event)
+    let describesChange = ActivityText.describesChange(event)
+    let outcome = event.outcome
+    id = event.hash
+    symbol =
+      switch outcome {
+      case .allowed: "checkmark.circle"
+      case .denied: "xmark.circle"
+      case .noAnswer: "clock"
+      case .failed: "exclamationmark.triangle"
+      case .ended: "stop.circle"
+      }
+    title = ActivityText.action(mode: event.mode)
+    subtitle =
+      describesChange
+      ? subject ?? "" : [name, subject].compactMap { $0 }.joined(separator: ", ")
+    trailing =
+      Calendar.current.isDate(event.ts, inSameDayAs: now)
+      ? Self.clock.string(from: event.ts) : Self.day.string(from: event.ts)
+    trailingDetail = outcome.title
+    heading = title
+
+    var fields = [
+      Field(title: "Result", value: ActivityText.result(event)),
+      Field(title: "Time", value: Self.full.string(from: event.ts)),
+    ]
+    if let name {
+      fields.append(Field(title: "Credential", value: name))
+    } else if event.credentialSetID != nil, !describesChange {
+      fields.append(Field(title: "Credential", value: "Name not recorded"))
+    }
+    if let subject {
+      fields.append(
+        Field(
+          title: describesChange ? "What changed" : "Scope", value: subject,
+          monospaced: !describesChange))
+    }
+    if let operation = details?.operation {
+      fields.append(Field(title: "Approved details", value: operation, monospaced: true))
+    }
+    if let approval = ActivityText.approval(event) {
+      fields.append(Field(title: "Approval", value: approval))
+    }
+    if let limits = details?.limits, let uses = ActivityText.uses(limits) {
+      fields.append(Field(title: "Uses", value: uses))
+    }
+    if let expiresAt = details?.expiresAt {
+      fields.append(
+        Field(
+          title: outcome == .ended ? "Time limit" : "Valid until",
+          value: Self.full.string(from: expiresAt)))
+    }
+    fields += Self.caller(event.client)
+    self.fields = fields
+    let recordsOperation = ["exec", "state", "proxy"].contains(event.mode)
+    note =
+      recordsOperation && details?.operation == nil
+      ? "This record has no operation details. Earlier versions did not save them." : nil
+  }
+
+  private static func caller(_ client: ClientIdentity) -> [Field] {
+    [
+      Field(title: "Verified caller", value: ActivityText.verifiedCaller(client)),
+      ActivityText.reportedName(client).map {
+        Field(title: "Name the caller gave (not verified)", value: $0)
+      },
+    ].compactMap { $0 }
+  }
+
+  // The interface is in English, so dates do not follow the system language.
+  private static func formatter(_ format: String) -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = format
+    return formatter
+  }
+  private static let clock = formatter("HH:mm")
+  private static let day = formatter("MMM d")
+  private static let full = formatter("MMM d, yyyy 'at' HH:mm:ss")
+}
+
+final class ActivityRowView: NSTableCellView {
+  init(item: ActivityItem) {
+    super.init(frame: .zero)
+    func line(_ text: String, size: CGFloat, color: NSColor = .labelColor) -> NSTextField {
+      let label = NSTextField(labelWithString: text)
+      label.font = .systemFont(ofSize: size, weight: color == .labelColor ? .medium : .regular)
+      label.textColor = color
+      label.lineBreakMode = .byTruncatingTail
+      return label
+    }
+    let title = line(item.title, size: 13)
+    let subtitle = line(item.subtitle, size: 11, color: .secondaryLabelColor)
+    let trailing = line(item.trailing, size: 11, color: .secondaryLabelColor)
+    let trailingDetail = line(item.trailingDetail, size: 11, color: .secondaryLabelColor)
+    textField = title
+    for label in [title, subtitle] {
+      label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    }
+    let icon = UI.symbol(item.symbol, size: 15, color: .secondaryLabelColor)
+    imageView = icon
+    for label in [trailing, trailingDetail] {
+      label.setContentCompressionResistancePriority(.required, for: .horizontal)
+      label.setContentHuggingPriority(.required, for: .horizontal)
+    }
+    for view in [icon, title, subtitle, trailing, trailingDetail] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      icon.widthAnchor.constraint(equalToConstant: 20),
+      icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+      icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+      title.bottomAnchor.constraint(equalTo: centerYAnchor),
+      subtitle.topAnchor.constraint(equalTo: centerYAnchor, constant: 2),
+    ])
+    for (label, status) in [(title, trailing), (subtitle, trailingDetail)] {
+      NSLayoutConstraint.activate([
+        label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 11),
+        status.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 11),
+        status.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+        status.firstBaselineAnchor.constraint(equalTo: label.firstBaselineAnchor),
+      ])
+    }
+    setAccessibilityLabel(
+      [item.title, item.subtitle, item.trailing, item.trailingDetail]
+        .filter { !$0.isEmpty }.joined(separator: ", "))
+  }
+
+  required init?(coder: NSCoder) { nil }
+}
+
+final class ActivityDetailView: NSView {
+  init(item: ActivityItem, action: NSButton?) {
+    super.init(frame: .zero)
+    let heading = UI.label(item.heading, size: 22, weight: .semibold)
+    heading.lineBreakMode = .byCharWrapping
+    let sections = item.fields.map { field in
+      let title = UI.label(
+        field.title, size: 12, weight: .semibold, color: .secondaryLabelColor)
+      let value = UI.label(field.value)
+      value.lineBreakMode = .byCharWrapping
+      value.isSelectable = true
+      if field.monospaced { value.font = .monospacedSystemFont(ofSize: 12, weight: .regular) }
+      value.setAccessibilityTitleUIElement(title)
+      return UI.verticalStack([title, value], spacing: 4)
+    }
+    let note = item.note.map { UI.label($0, size: 12, color: .secondaryLabelColor) }
+    // The action and its effect stay visible above details of any length.
+    let views =
+      action.map { [heading, note, $0].compactMap { $0 } + sections }
+      ?? ([heading] + sections + [note].compactMap { $0 })
+    let content = UI.verticalStack(views, spacing: 14)
+    if action == nil { content.setCustomSpacing(18, after: heading) }
+
+    let document = FlippedView()
+    let scroll = KeyboardScrollView()
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.documentView = document
+    scroll.setAccessibilityLabel("Details")
+    for (view, parent) in [(content as NSView, document as NSView), (document, scroll.contentView)]
+    {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      if view.superview == nil { parent.addSubview(view) }
+    }
+    scroll.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(scroll)
+    NSLayoutConstraint.activate([
+      scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: topAnchor),
+      scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+      document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+      document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+      document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+      content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 26),
+      content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -26),
+      content.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
+      content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -22),
+    ])
+    for view in content.arrangedSubviews where view !== action {
+      view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+    }
+  }
+
+  required init?(coder: NSCoder) { nil }
+}
+
+private final class FlippedView: NSView {
+  override var isFlipped: Bool { true }
+}

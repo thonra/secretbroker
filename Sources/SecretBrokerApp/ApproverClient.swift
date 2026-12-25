@@ -12,6 +12,7 @@ final class ApproverClient {
   var onCancellation: ((ApprovalCancelled) -> Void)?
   var onProviderLaunch: ((ProviderLaunchRequest) -> Void)?
   var onAuditNotices: (([String]) -> Void)?
+  var onGrantsChanged: ((GrantsChanged) -> Void)?
   var onConnectionChange: ((Bool) -> Void)?
 
   private var fd: Int32 = -1
@@ -94,6 +95,10 @@ final class ApproverClient {
         guard let notice = try? WireJSON.decoder.decode(AuditNotice.self, from: line)
         else { continue }
         DispatchQueue.main.async { [weak self] in self?.onAuditNotices?(notice.notices) }
+      case "grants_changed":
+        guard let change = try? WireJSON.decoder.decode(GrantsChanged.self, from: line)
+        else { continue }
+        DispatchQueue.main.async { [weak self] in self?.onGrantsChanged?(change) }
       default:
         continue
       }

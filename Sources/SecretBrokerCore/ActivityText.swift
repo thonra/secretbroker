@@ -1,0 +1,210 @@
+import Foundation
+
+/// Plain-language descriptions of audit events and grants. Protocol codes
+/// stay in the log and never reach these strings.
+extension AuditOutcome {
+  public var title: String {
+    switch self {
+    case .allowed: return "Allowed"
+    case .denied: return "Denied"
+    case .noAnswer: return "No Answer"
+    case .failed: return "Failed"
+    case .ended: return "Ended"
+    }
+  }
+}
+
+public enum ActivityText {
+  public static func action(mode: String) -> String {
+    switch mode {
+    case "exec": return "Run a command"
+    case "state": return "Create a browser state file"
+    case "proxy": return "Use the local proxy"
+    case "raw": return "Print the credential in Terminal"
+    case "reveal": return "Show or copy the credential in the app"
+    case "acquire", "external-load": return "Get the credential from its source"
+    case "external-refresh", "external-manual", "external-demand": return "Refresh the credential"
+    case "external-startup", "external-scheduled": return "Refresh the credential automatically"
+    case "provider-command-test", "external-test": return "Test a credential source"
+    case "import": return "Import a browser login"
+    case "add": return "Add a credential"
+    case "provider-add": return "Add an on-demand credential"
+    case "external-add": return "Connect an external secret"
+    case "external-update": return "Change an external secret"
+    case "rm": return "Delete a credential"
+    case "scope-add", "provider-scope-add": return "Allow a credential in more places"
+    case "scope-rm", "provider-scope-rm": return "Allow a credential in fewer places"
+    case "policy-set": return "Change an approval policy"
+    case "policy-rm": return "Remove an approval policy"
+    case "external-loader-add": return "Add a loader"
+    case "external-loader-update": return "Change a loader"
+    case "external-loader-rebind": return "Use the changed loader"
+    case "external-loader-rm": return "Delete a loader"
+    case "release", "expire": return "Access ended"
+    case "panic": return "Revoke all grants"
+    case "audit-recovery": return "Audit log interrupted"
+    case "audit-gap": return "Some activity was not recorded"
+    default: return "Other activity"
+    }
+  }
+
+  public static func result(_ event: AuditEvent) -> String {
+    if event.outcome == .ended {
+      switch event.details?.endReason {
+      case "expired": return "The time limit was reached."
+      case "used-up": return "All allowed requests were used."
+      case "ended-by-user": return "You ended this access."
+      default:
+        return event.mode == "panic"
+          ? "All access was withdrawn." : "The requester finished using this access."
+      }
+    }
+    if event.outcome == .noAnswer { return "Nobody answered before the request expired." }
+    if event.decision == "timed-out" { return "It took too long and was stopped." }
+    if event.decision == "cancelled" { return "It was cancelled before it finished." }
+    switch event.result {
+    case "OK":
+      return event.decision == "n/a" ? "Done." : "Allowed."
+    case "STARTED": return "Started."
+    case "TERMINAL_REQUIRED": return "Waiting for sign-in in Terminal."
+    case "APPROVAL_DENIED":
+      return "The request was denied."
+    case "POLICY_FORBIDDEN":
+      return "SecretBroker did not allow this. The app may have been closed or out of date."
+    case "CREDENTIAL_EXPIRED": return "The credential was missing or had expired."
+    case "SCOPE_NOT_FOUND": return "The credential no longer existed."
+    case "CHAIN_INTERRUPTED": return "The damaged log was kept and a new one was started."
+    case "WRITE_FAILED": return "The audit log could not be written at that time."
+    default: return "It could not be completed."
+    }
+  }
+
+  /// How the action was approved, or nil when approval does not apply.
+  public static func approval(_ event: AuditEvent) -> String? {
+    guard ![.ended, .noAnswer, .denied].contains(event.outcome) else { return nil }
+    let reused = event.details?.reusedApproval == true
+    switch event.issuedVia {
+    case nil: return "No approval was needed."
+    case "window":
+      return reused
+        ? "Reused an earlier approval without asking."
+        : "Approved for a limited time."
+    case "session":
+      return reused
+        ? "Reused an earlier approval without asking."
+        : "Approved until SecretBroker quits."
+    case "auto": return "Allowed by a policy without asking."
+    case "app": return "Confirmed in the SecretBroker app."
+    case "daemon": return "SecretBroker did this by itself."
+    default: return "Approved for this request only."
+    }
+  }
+
+  /// The identity the daemon checked. It names a SecretBroker component, not
+  /// the agent that started it.
+  public static func verifiedCaller(_ client: ClientIdentity) -> String {
+    if client.codeSignature == "daemon-internal" { return "SecretBroker" }
+    guard client.trusted == true else { return "Not verified" }
+    let component: String
+    switch client.role {
+    case .app: component = "SecretBroker app"
+    case .cli: component = "SecretBroker command line"
+    case .mcp: component = "SecretBroker MCP server"
+    default: component = sanitizedDisplay(client.codeIdentifier ?? "Known program")
+    }
+    return client.codeSignature.hasPrefix("debug-unsigned")
+      ? "\(component), unsigned development build" : component
+  }
+
+  /// The name the caller gave itself, which nothing verifies.
+  public static func reportedName(_ client: ClientIdentity) -> String? {
+    guard client.codeSignature != "daemon-internal",
+      let label = client.declaredLabel, !label.isEmpty
+    else { return nil }
+    return String(sanitizedDisplay(label).prefix(128))
+  }
+
+  /// Management events describe their subject in `scope`.
+  public static func describesChange(_ event: AuditEvent) -> Bool {
+    ["add", "rm", "audit-recovery", "audit-gap"].contains(event.mode)
+      || event.mode.contains("scope-") || event.mode.hasPrefix("policy-")
+  }
+
+  public static func subject(_ event: AuditEvent) -> String? {
+    guard !["-", "*", ""].contains(event.scope) else { return nil }
+    let scope = sanitizedDisplay(event.scope)
+    guard event.mode.hasPrefix("policy-") else { return scope }
+    // Recorded as "<host> [<client>]: <mode> to <mode>".
+    guard let colon = scope.range(of: "]: ", options: .backwards),
+      let open = scope.range(
+        of: " [", options: .backwards, range: scope.startIndex..<colon.lowerBound)
+    else { return scope }
+    let modes = scope[colon.upperBound...].components(separatedBy: " to ")
+    guard modes.count == 2 else { return scope }
+    let host = scope[..<open.lowerBound]
+    let client = scope[open.upperBound..<colon.lowerBound]
+    return "\(host == "*" ? "All hosts" : String(host)), "
+      + "\(client == "*" ? "any client" : String(client)): "
+      + "from “\(policy(modes[0]))” to “\(policy(modes[1]))”"
+  }
+
+  private static func policy(_ mode: String) -> String {
+    switch mode {
+    case "each-time": return "ask every time"
+    case "session": return "ask once until SecretBroker quits"
+    case "auto": return "do not ask"
+    default:
+      guard mode.hasPrefix("window "), let seconds = Int(mode.dropFirst(7).dropLast()) else {
+        return mode
+      }
+      return "ask again after \(duration(seconds: seconds))"
+    }
+  }
+
+  /// Rounds up, so access never looks ended while it still works.
+  public static func duration(seconds: Int) -> String {
+    func unit(_ count: Int, _ name: String) -> String { "\(count) \(name)\(count == 1 ? "" : "s")" }
+    if seconds < 60 { return unit(max(seconds, 0), "second") }
+    let minutes = (seconds + 59) / 60
+    if minutes < 60 { return unit(minutes, "minute") }
+    let (hours, rest) = (minutes / 60, minutes % 60)
+    if hours < 48 { return unit(hours, "hour") + (rest == 0 ? "" : " " + unit(rest, "minute")) }
+    return unit((hours + 23) / 24, "day")
+  }
+
+  public static func remaining(_ grant: ActiveGrant, now: Date = Date()) -> String {
+    guard let expiresAt = grant.expiresAt else { return "Until SecretBroker quits" }
+    let seconds = Int(expiresAt.timeIntervalSince(now).rounded(.up))
+    return seconds > 0 ? "\(duration(seconds: seconds)) left" : "Ending now"
+  }
+
+  public static func uses(_ limits: [UseLimit]) -> String? {
+    guard !limits.isEmpty else { return nil }
+    return limits.map {
+      "\($0.remaining) of \($0.max) \(sanitizedDisplay($0.operation))\($0.max == 1 ? "" : "s") left"
+    }.joined(separator: ", ")
+  }
+
+  /// Where the history starts, and which records a full log removed.
+  public static func coverage(_ coverage: AuditCoverage) -> String? {
+    guard let complete = coverage.completeSince else {
+      return coverage.recordsSince.map { "Records start \(date($0))." }
+    }
+    func since(_ kind: AuditKept) -> String {
+      coverage[kind].map { " since \(date($0))" } ?? ""
+    }
+    return "Complete since \(date(complete)). Older records were removed to save space, except "
+      + "approvals\(since(.approval)), changes\(since(.change)) and other credential use"
+      + "\(since(.use))."
+  }
+
+  /// The interface is in English, so dates do not follow the system language.
+  public static func date(_ date: Date) -> String { formatter.string(from: date) }
+
+  private static let formatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "MMM d, yyyy 'at' HH:mm"
+    return formatter
+  }()
+}

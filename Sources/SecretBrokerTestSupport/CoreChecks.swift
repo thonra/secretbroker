@@ -57,6 +57,129 @@ public func runCoreChecks() -> [String] {
     }
   }
 
+  // MARK: - Activity
+
+  func activityEvent(
+    mode: String = "exec", decision: String = "approved", result: String = "OK",
+    issuedVia: String? = "each-time", scope: String = "one.example", detail: String? = nil
+  ) -> AuditEvent {
+    AuditEvent(
+      ts: Date(), requestID: "r",
+      client: ClientIdentity(
+        declaredLabel: "agent", uid: 1, pid: 1, exePath: "/x", codeSignature: "team:T",
+        trusted: true, codeIdentifier: "com.secretbroker.mcp", sessionID: nil, role: .mcp),
+      scope: scope, mode: mode, decision: decision, issuedVia: issuedVia, grantID: nil,
+      credentialSetID: nil, rawExposure: false, result: result, prevHash: "", hash: "h",
+      detail: detail)
+  }
+  check("audit events fall into the filter categories") {
+    activityEvent().outcome == .allowed
+      && activityEvent(decision: "denied", result: "POLICY_FORBIDDEN").outcome == .denied
+      && activityEvent(decision: "timeout", result: "APPROVAL_TIMEOUT").outcome == .noAnswer
+      && activityEvent(mode: "acquire", decision: "cancelled", result: "APPROVAL_DENIED").outcome
+        == .failed
+      && activityEvent(mode: "external-scheduled", decision: "completed", result: "FAILED").outcome
+        == .failed
+      && activityEvent(mode: "release", decision: "n/a").outcome == .ended
+      && activityEvent(mode: "exec", result: "INTERNAL").outcome == .failed
+  }
+  check("history text never shows protocol codes") {
+    let modes = [
+      "exec", "state", "proxy", "raw", "reveal", "acquire", "import", "add", "rm", "scope-add",
+      "provider-scope-rm", "policy-set", "external-load", "external-loader-rebind", "release",
+      "expire", "panic", "audit-recovery", "audit-gap", "a-later-mode",
+    ]
+    let results = ["OK", "STARTED", "APPROVAL_DENIED", "POLICY_FORBIDDEN", "INTERNAL", "NEW_CODE"]
+    let texts = modes.flatMap { mode in
+      results.flatMap { result in
+        ["approved", "denied", "timeout", "n/a", "timed-out"].flatMap { decision -> [String] in
+          let event = activityEvent(
+            mode: mode, decision: decision, result: result, issuedVia: "provider-add")
+          return [
+            ActivityText.action(mode: mode), ActivityText.result(event),
+            ActivityText.approval(event) ?? "",
+          ]
+        }
+      }
+    }
+    return texts.allSatisfy { text in
+      !text.contains("_") && !text.contains("-add") && !modes.contains(text)
+    }
+  }
+  check("history separates a reused approval from a new one") {
+    let reused = activityEvent(issuedVia: "window", detail: #"{"reusedApproval":true}"#)
+    return ActivityText.approval(reused) == "Reused an earlier approval without asking."
+      && ActivityText.approval(activityEvent(issuedVia: "window"))
+        == "Approved for a limited time."
+  }
+  check("callers are described by what was verified") {
+    var client = activityEvent().client
+    let verified = ActivityText.verifiedCaller(client)
+    client.trusted = false
+    return verified == "SecretBroker MCP server"
+      && ActivityText.verifiedCaller(client) == "Not verified"
+      && ActivityText.reportedName(client) == "agent"
+  }
+  check("policy changes read as sentences") {
+    func subject(_ scope: String) -> String? {
+      ActivityText.subject(activityEvent(mode: "policy-set", scope: scope))
+    }
+    return subject("* [*]: each-time to window 300s")
+      == "All hosts, any client: from “ask every time” to “ask again after 5 minutes”"
+      && subject("a to b") == "a to b"
+  }
+  check("requests that need no approval cannot displace approvals") {
+    let reused = #"{"reusedApproval":true}"#
+    return activityEvent(issuedVia: "window", detail: "{}").kept == .approval
+      && activityEvent(decision: "denied", result: "APPROVAL_DENIED").kept == .approval
+      && activityEvent(mode: "rm", issuedVia: "app").kept == .approval
+      && activityEvent(mode: "audit-recovery", decision: "n/a", result: "CHAIN_INTERRUPTED").kept
+        == .approval
+      && activityEvent(issuedVia: "window", detail: reused).kept == .use
+      && activityEvent(issuedVia: "window").kept == .use
+      && activityEvent(issuedVia: "auto").kept == .use
+      && activityEvent(mode: "expire", decision: "n/a", issuedVia: nil).kept == .use
+      && activityEvent(mode: "policy-set", decision: "n/a", issuedVia: nil).kept == .change
+      && activityEvent(
+        mode: "policy-set", decision: "n/a", issuedVia: nil, detail: #"{"unchanged":true}"#
+      ).kept == nil
+      && activityEvent(mode: "release", decision: "n/a", issuedVia: nil, scope: "-").kept == nil
+      && activityEvent(decision: "denied", result: "POLICY_FORBIDDEN").kept == nil
+      && activityEvent(mode: "rm", decision: "n/a", result: "SCOPE_NOT_FOUND", issuedVia: nil).kept
+        == nil
+  }
+  check("history says where it starts and what is missing") {
+    let day = Date(timeIntervalSince1970: 1_767_225_600)
+    var coverage = AuditCoverage()
+    let empty = ActivityText.coverage(coverage)
+    coverage.recordsSince = day
+    let whole = ActivityText.coverage(coverage)
+    coverage.completeSince = day
+    let condensed = ActivityText.coverage(coverage)
+    coverage.usesSince = day
+    let date = ActivityText.date(day)
+    return empty == nil && whole == "Records start \(date)."
+      && condensed == "Complete since \(date). Older records were removed to save space, "
+        + "except approvals, changes and other credential use."
+      && ActivityText.coverage(coverage) == "Complete since \(date). Older records were removed "
+        + "to save space, except approvals, changes and other credential use since \(date)."
+  }
+  check("remaining time rounds up and never reads as ended early") {
+    ActivityText.duration(seconds: 1) == "1 second"
+      && ActivityText.duration(seconds: 61) == "2 minutes"
+      && ActivityText.duration(seconds: 3_601) == "1 hour 1 minute"
+      && ActivityText.duration(seconds: 200_000) == "3 days"
+  }
+  check("details from a later version stay readable") {
+    let event = activityEvent(detail: #"{"credentialName":"demo","taskID":"t","limits":[]}"#)
+    return event.details?.credentialName == "demo" && activityEvent(detail: "[]").details == nil
+  }
+  check("masking covers quoted, escaped, encoded, and overlapping values") {
+    let mask = ValueMask(["ab", "ab'c\n", ""])
+    let shown = sanitizedDisplay("ab'c\n").replacingOccurrences(of: "'", with: "'\\''")
+    return mask.apply(to: "x \(shown) ab%27c%0A ab y") == "x [REDACTED] [REDACTED] [REDACTED] y"
+  }
+
   // MARK: - Git
 
   check("git accepts ordinary remote commands") {
@@ -289,6 +412,7 @@ public func runCoreChecks() -> [String] {
     Set(Contract.appCapabilities) == [
       Contract.commandProviderCapability, Contract.externalSecretCapability,
       Contract.externalLoaderLibraryCapability, Contract.managementApprovalCapability,
+      Contract.activeGrantsCapability,
     ]
   }
   check("policy changes that ask less often are reported for every affected lookup") {
