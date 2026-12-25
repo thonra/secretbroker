@@ -15,14 +15,14 @@ final class ApprovalController {
   private final class Presentation {
     let request: ApprovalRequest
     let deadline: Date
-    let panel: ApprovalPanel
+    let dismiss: () -> Void
     var timer: Timer?
     var authentication: LAContext?
 
-    init(request: ApprovalRequest, deadline: Date, panel: ApprovalPanel) {
+    init(request: ApprovalRequest, deadline: Date, dismiss: @escaping () -> Void) {
       self.request = request
       self.deadline = deadline
-      self.panel = panel
+      self.dismiss = dismiss
     }
   }
 
@@ -58,6 +58,13 @@ final class ApprovalController {
       let (request, deadline) = queue.removeFirst()
       guard client.isPending(request.id) else { continue }
       let scope = sanitizedDisplay(request.scope)
+      if ["task-start", "task-push"].contains(request.kind), request.task != nil {
+        let panel = TaskApprovalPanel(request: request, credential: request.credentialName)
+        present(request, deadline: deadline, dismiss: panel.dismiss)
+        panel.onChoice = { [weak self] choice in self?.choose(choice, request: request) }
+        panel.show()
+        return
+      }
       let panel: ApprovalPanel
       let reason: String
       if request.kind == "release" {
@@ -80,19 +87,47 @@ final class ApprovalController {
         continue
       }
 
-      let presentation = Presentation(request: request, deadline: deadline, panel: panel)
-      let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
-        guard let self, self.active?.request.id == request.id else { return }
-        self.finish(notice: "Approval expired")
-      }
-      presentation.timer = timer
-      active = presentation
-      RunLoop.main.add(timer, forMode: .common)
-      RunLoop.main.add(timer, forMode: .modalPanel)
+      present(request, deadline: deadline, dismiss: panel.dismiss)
       panel.show { [weak self] grant in
         self?.choose(grant, requestID: request.id, reason: reason)
       }
       return
+    }
+  }
+
+  private func present(
+    _ request: ApprovalRequest, deadline: Date, dismiss: @escaping () -> Void
+  ) {
+    let presentation = Presentation(request: request, deadline: deadline, dismiss: dismiss)
+    let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+      guard let self, self.active?.request.id == request.id else { return }
+      self.finish(notice: "Approval expired")
+    }
+    presentation.timer = timer
+    active = presentation
+    RunLoop.main.add(timer, forMode: .common)
+    RunLoop.main.add(timer, forMode: .modalPanel)
+  }
+
+  private func choose(_ choice: TaskApprovalPanel.Choice?, request: ApprovalRequest) {
+    guard let presentation = active, presentation.request.id == request.id else { return }
+    guard client.isPending(request.id) else {
+      finish(notice: unavailableMessage(for: presentation))
+      return
+    }
+    guard let choice else {
+      resolve(ApprovalDecision(id: request.id, approved: false))
+      return
+    }
+    let target = sanitizedDisplay(request.task?.target ?? request.scope)
+    let reason =
+      request.kind == "task-start"
+      ? "Allow a task to push to \(target)" : "Allow one push to \(target)"
+    presentation.authentication = UI.authenticate(reason: reason) { [weak self] authorized in
+      self?.resolve(
+        ApprovalDecision(
+          id: request.id, approved: authorized, windowSecs: authorized ? choice.seconds : nil,
+          operations: authorized ? choice.operations : nil))
     }
   }
 
@@ -130,7 +165,7 @@ final class ApprovalController {
     let presentation = active
     active = nil
     presentation?.timer?.invalidate()
-    presentation?.panel.dismiss()
+    presentation?.dismiss()
     presentation?.authentication?.invalidate()
     if let notice { onRequestEnded(notice) }
     presentNext()

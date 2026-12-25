@@ -56,6 +56,10 @@ SecretBroker does not defend against:
 - a user-configured External Loader, Parse command, interpreter, JVM, or
   child process that reads or exfiltrates a remote or cached credential;
 - a same-user process that reads an active state file;
+- the content an agent pushes during an approved task. It can include any file the
+  agent can read, can become public, and can start CI, which runs code the agent
+  wrote and may give it the repository's secrets. SecretBroker does not inspect
+  the content, and ending the task does not undo a push;
 - upstream services that return sensitive data to the caller, including
   credentials echoed in the response;
 - continued access to credentials, files, or responses already copied before
@@ -96,6 +100,47 @@ approval, so any program that runs the signed CLI can use it while it lasts.
 An `exec` request can name several credentials. One approval covers exactly that
 set, the strictest policy among them applies, and the daemon delivers every
 value or none. The command can read all of them.
+
+A task lets one MCP server push to one branch of one GitHub repository several
+times after one approval:
+
+- The daemon sends each push itself. The token is never given to the agent, the
+  MCP server, Git, or a process that Git starts. Git gets a random password that
+  works once, for one commit and one branch, on the loopback interface. Other
+  processes of the user can read it and use it for that same push. An answer from
+  GitHub that repeats the token is not passed on to Git.
+- The daemon receives the complete push before it contacts GitHub. It refuses
+  anything except exactly one update of the approved branch to the announced commit, and so
+  tags, deletions, and additional branches. It sends the push only to
+  `github.com` and does not follow redirects. Branch names are compared byte by
+  byte. Names with invisible characters or stacked marks are refused, but
+  letters of different alphabets can still look the same. The window points out
+  names with such letters.
+- The default branch is asked from GitHub, not from the agent, when the task
+  starts and before each push.
+- The task belongs to the running MCP server, identified by the kernel's audit
+  token, and exists only in memory. Helpers that use the same server share it.
+  The window's description of the program that started the server helps the user
+  recognize it and is not a basis for any decision.
+- Ending a task and admitting a push take the same lock, so no push is admitted
+  afterwards. Ending a task interrupts a push in progress, but GitHub may already have
+  accepted it. It is then recorded as unknown. A push that is being sent when the time
+  runs out may finish. Until it does, the task stays listed and can still be ended.
+- The time limit uses the system clock and one that a changed clock does not
+  affect. Neither stops during sleep or while the screen is locked.
+- A push without its own prompt first needs an audit record. If the record
+  cannot be written, SecretBroker asks for each push.
+- No policy can approve a task, and there is no headless fallback. A changed
+  policy ends every task.
+- The push runs in an empty temporary repository that only borrows the objects, so
+  hooks and settings of the repository and the user have no effect on it. Before
+  that, and only during a task, Git reads the commit ID and the location of the
+  objects in the user's repository. It cannot open connections or fetch missing
+  objects there, which would start programs that the repository names.
+
+A same-user process that takes over the agent or its MCP connection can use the
+task within its limits. A task does not depend on GitHub's branch protection, but
+branch protection and a token limited to one repository remain worthwhile.
 
 An `exec` value lasts for one request. A proxy value remains in broker memory
 until release, expiry, use exhaustion, or panic. **Test Command** follows the

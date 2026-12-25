@@ -50,6 +50,7 @@ do {
     vault: vault, externalStore: externalStore, policies: policies, audit: audit,
     registry: registry, proxyPort: proxy.port, proxyStore: proxyStore,
     acquisitions: acquisitions, externalLoaderManager: externalLoaderManager)
+  proxy.taskPushes = TaskPushServer(broker: broker)
   let server = SocketServer(
     path: Contract.socketPath, broker: broker, registry: registry,
     acquisitions: acquisitions, externalLoaderManager: externalLoaderManager)

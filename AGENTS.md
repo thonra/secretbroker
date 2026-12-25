@@ -77,6 +77,7 @@ python3 scripts/test-edit-credential.py
 python3 scripts/test-multiple-credentials.py
 python3 scripts/test-approval-reuse.py
 python3 scripts/test-proxy-connections.py
+python3 scripts/test-task-push.py
 ```
 
 Lint Swift before finishing:

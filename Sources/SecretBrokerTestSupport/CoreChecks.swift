@@ -72,6 +72,210 @@ public func runCoreChecks() -> [String] {
       credentialSetID: nil, rawExposure: false, result: result, prevHash: "", hash: "h",
       detail: detail)
   }
+  // MARK: - Tasks
+
+  check("a task names one GitHub repository") {
+    try ["acme/web", "github.com/acme/web", "https://github.com/acme/web.git"].allSatisfy {
+      try GitHubRepository($0).name == "acme/web"
+    }
+      && [
+        "", "acme", "acme/", "/web", "acme/web/x", "acme/..", "acme/.", "ac me/web",
+        "gitlab.com/acme/web", "http://github.com/acme/web", "github.com.evil.example/acme/web",
+        "acme/web?x", "acme/web%2f..", "acme/.git", "-a/web", "acme/web.git.git",
+      ].allSatisfy { (try? GitHubRepository($0)) == nil }
+  }
+  check("repository names ignore case, as GitHub does") {
+    try GitHubRepository("Acme/Web") == GitHubRepository("acme/web")
+  }
+  check("only plain branch names are accepted") {
+    try [
+      "fix-login", "feature/a.b", "\u{4FEE}\u{590D}", "release-2", "caf\u{E9}", "cafe\u{301}",
+      "\u{D55C}\u{AE00}", "\u{0438}\u{0306}",
+    ].allSatisfy {
+      try PushRef.branch($0) == $0
+    }
+      && [
+        "", "HEAD", "refs/heads/x", "refs/tags/v1", "-x", "a b", "a..b", "a~1", "a^", "a:b", "a?",
+        "a*", "a[", "a\\b", "/a", "a/", "a//b", ".a", "a/.b", "a.", "a.lock", "a.lock/b", "a@{1}",
+        "@", "a\u{0}b", "a\nb", "a\u{202E}b", "a\u{2028}b", String(repeating: "x", count: 201),
+      ].allSatisfy { (try? PushRef.branch($0)) == nil }
+  }
+
+  check("branch names without a clear appearance are refused") {
+    let hidden: [UInt32] = [
+      0xA0, 0xAD, 0x34F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x200B, 0x2060, 0x2800, 0x3000, 0x3164,
+      0xE000, 0xFE0F, 0xFEFF, 0xFFA0, 0xFFFC, 0xFFFD, 0xFFFF, 0x1D159, 0xE0041, 0xE0100,
+    ]
+    return hidden.allSatisfy {
+      (try? PushRef.branch("fix" + String(UnicodeScalar($0)!) + "login")) == nil
+    }
+      && ["e\u{301}\u{301}", "e\u{323}\u{302}", "\u{301}a", "a/\u{301}b", "a-\u{338}b"]
+        .allSatisfy { (try? PushRef.branch($0)) == nil }
+  }
+
+  let oldCommit = String(repeating: "a", count: 40)
+  let newCommit = String(repeating: "b", count: 40)
+  let none = String(repeating: "0", count: 40)
+  let capabilities = "\0 report-status-v2 side-band-64k object-format=sha1 agent=git/2"
+  func packet(_ text: String) -> Data {
+    Data((String(format: "%04x", text.utf8.count + 4) + text).utf8)
+  }
+  func pushBody(_ lines: [String], tail: String = "0000PACK....") -> Data {
+    lines.reduce(Data()) { $0 + packet($1) } + Data(tail.utf8)
+  }
+  let command = "\(oldCommit) \(newCommit) refs/heads/fix"
+  check("one branch update is read from push data") {
+    try PushUpdate(pushData: pushBody([command + capabilities]))
+      == PushUpdate(old: oldCommit, new: newCommit, ref: "refs/heads/fix", sideBand: true)
+  }
+  check("push data from a shallow clone is accepted") {
+    try PushUpdate(pushData: pushBody(["shallow \(oldCommit)", command + capabilities])).new
+      == newCommit
+  }
+  check("push data that is not exactly one branch update is refused") {
+    let second = "\(none) \(newCommit) refs/heads/other"
+    let refused: [Data] = [
+      Data(), Data("0000".utf8), Data("zzzz".utf8), Data("00".utf8),
+      pushBody([command + capabilities, second]),
+      pushBody([command + capabilities, command]),
+      pushBody(["\(oldCommit) \(none) refs/heads/fix" + capabilities]),
+      pushBody(["\(oldCommit) \(newCommit) refs/tags/v1" + capabilities]),
+      pushBody(["\(oldCommit) \(newCommit) HEAD" + capabilities]),
+      pushBody(["\(oldCommit) \(newCommit)  refs/heads/fix" + capabilities]),
+      pushBody(["\(oldCommit) \(newCommit.uppercased()) refs/heads/fix" + capabilities]),
+      pushBody(["push-cert\0 report-status", command]),
+      pushBody([command]),  // no report requested
+      pushBody([command + "\0 side-band-64k"]),
+      pushBody([command + capabilities + " push-options"]),
+      pushBody([command + "\0 report-status object-format=sha256"]),
+      pushBody([command + capabilities], tail: "0000"),
+      pushBody([command + capabilities], tail: ""),
+      pushBody([command + capabilities], tail: "0000JUNK"),
+      packet(command + capabilities).dropLast(3),
+      Data("0003".utf8) + pushBody([command + capabilities]),
+    ]
+    return refused.allSatisfy { (try? PushUpdate(pushData: $0)) == nil }
+  }
+
+  func band(_ number: UInt8, _ data: Data) -> Data {
+    Data(String(format: "%04x", data.count + 5).utf8) + [number] + data
+  }
+  func report(_ lines: [String]) -> Data {
+    lines.reduce(Data()) { $0 + packet($1) } + Data("0000".utf8)
+  }
+  func outcome(_ body: Data, sideBand: Bool = true) -> PushReport {
+    PushReport(responseData: body, ref: "refs/heads/fix", sideBand: sideBand)
+  }
+  check("only the server's own report counts as pushed") {
+    let ok = report(["unpack ok\n", "ok refs/heads/fix\n"])
+    // Split across packets, as a server may do.
+    let split = band(1, ok.prefix(9)) + band(2, Data("hi\n".utf8)) + band(1, ok.dropFirst(9))
+    return outcome(band(1, ok) + Data("0000".utf8)).result == .pushed
+      && outcome(split + Data("0000".utf8)).result == .pushed
+      && outcome(split).messages == "hi"
+      && outcome(ok, sideBand: false).result == .pushed
+  }
+  check("a refused update is reported with the server's reason") {
+    let refused = outcome(
+      band(2, Data("GH013: rule violations\n".utf8))
+        + band(1, report(["unpack ok\n", "ng refs/heads/fix hook declined\n"])))
+    let broken = outcome(band(1, report(["unpack index-pack failed\n", "ng refs/heads/fix x\n"])))
+    return refused.result == .rejected && refused.reason == "hook declined"
+      && refused.messages == "GH013: rule violations"
+      && broken.result == .rejected && broken.reason == "index-pack failed"
+  }
+  check("an unclear answer is never reported as pushed") {
+    [
+      Data(), Data("0000".utf8), Data("<html>".utf8),
+      band(1, report([])), band(1, report(["unpack ok\n"])),
+      band(1, report(["ok refs/heads/fix\n"])),
+      band(1, report(["unpack ok\n", "ok refs/heads/other\n"])),
+      band(1, report(["unpack ok\n", "ok refs/heads/fix\n", "ok refs/heads/other\n"])),
+      band(1, report(["unpack ok\n", "ok refs/heads/fix\n", "option refname refs/heads/x\n"])),
+      band(3, Data("fatal".utf8)),
+      band(1, report(["unpack ok\n", "ok refs/heads/fix\n"])) + band(3, Data("fatal".utf8)),
+    ].allSatisfy { outcome($0).result == .unknown }
+  }
+  check("the server's current commit is read from its list of branches") {
+    let list =
+      packet("# service=git-receive-pack\n") + Data("0000".utf8)
+      + packet("\(newCommit) refs/heads/fix2\0report-status\n")
+      + packet("\(oldCommit) refs/heads/fix\n") + Data("0000".utf8)
+    let empty =
+      packet("# service=git-receive-pack\n") + Data("0000".utf8)
+      + packet("\(none) capabilities^{}\0report-status\n") + Data("0000".utf8)
+    return try PushRef.commit(of: "refs/heads/fix", inAdvertisement: list) == oldCommit
+      && PushRef.commit(of: "refs/heads/fix2", inAdvertisement: list) == newCommit
+      && PushRef.commit(of: "refs/heads/fix", inAdvertisement: empty) == nil
+      && (try? PushRef.commit(of: "x", inAdvertisement: Data("<html>".utf8))) == nil
+      && (try? PushRef.commit(of: "x", inAdvertisement: list.dropLast(6))) == nil
+  }
+  check("branch names are compared byte by byte") {
+    let (composed, separate) = ("refs/heads/caf\u{E9}", "refs/heads/cafe\u{301}")
+    let list =
+      packet("# service=git-receive-pack\n") + Data("0000".utf8)
+      + packet("\(oldCommit) \(composed)\0report-status\n")
+      + packet("\(newCommit) \(separate)\n") + Data("0000".utf8)
+    func result(_ line: String, _ ref: String) -> PushReport {
+      PushReport(responseData: report(["unpack ok\n", line]), ref: ref, sideBand: false)
+    }
+    // Data that is no text must not match the character that replaces it.
+    let broken =
+      packet("# service=git-receive-pack\n") + Data("0000".utf8) + Data("0035\(oldCommit) x".utf8)
+      + [0xFF] + Data("abcdef".utf8) + Data("0000".utf8)
+    return try !PushRef.same(composed, separate) && PushRef.same(composed, composed)
+      && PushRef.commit(of: composed, inAdvertisement: list) == oldCommit
+      && PushRef.commit(of: separate, inAdvertisement: list) == newCommit
+      && PushRef.commit(of: "x\u{FFFD}abcdef", inAdvertisement: broken) == nil
+      && result("ok \(composed)\n", composed).result == .pushed
+      && result("ok \(composed)\n", separate).result == .unknown
+      && result("ng \(composed) no\n", separate).result == .unknown
+      && result("ng \(separate) no\n", separate).reason == "no"
+  }
+  check("only a push without any data sent counts as not sent") {
+    !PushRef.isUnsent(.secureConnectionFailed, bodyBytes: 0)
+      && !PushRef.isUnsent(.notConnectedToInternet, bodyBytes: 0)
+      && !PushRef.isUnsent(.cancelled, bodyBytes: 0) && !PushRef.isUnsent(nil, bodyBytes: 0)
+      && PushRef.isUnsent(.cannotConnectToHost, bodyBytes: 0)
+      && !PushRef.isUnsent(.cannotConnectToHost, bodyBytes: 1)
+  }
+  check("a task ends when either clock reaches its limit") {
+    let (date, instant) = (Date(), ContinuousClock.now)
+    let lifetime = Lifetime(seconds: 60, date: date, instant: instant)
+    func over(_ wall: TimeInterval, _ elapsed: Int) -> Bool {
+      lifetime.isOver(date: date + wall, instant: instant + .seconds(elapsed))
+    }
+    // The clock was set back, set forward, and left alone.
+    return !over(59, 59) && over(-9_999, 60) && over(60, 1) && over(60, 60)
+  }
+  check("task records without the new fields still decode") {
+    let grant = Data(
+      #"{"id":"a","kind":"grant","credentialName":"n","scope":"s","mode":"exec","client":{"uid":1,"pid":1,"exePath":"","codeSignature":""},"startedAt":"2026-01-01T00:00:00Z","limits":[]}"#
+        .utf8)
+    return try WireJSON.decoder.decode(ActiveGrant.self, from: grant).task == nil
+      && WireJSON.decoder.decode(GrantsChanged.self, from: Data(#"{"op":"x","count":1}"#.utf8))
+        .endedTask == nil
+  }
+  check("task events have readable text and the right category") {
+    var push = activityEvent(mode: "task-push", result: "OK", issuedVia: "task")
+    let texts = ["OK", "UP_TO_DATE", "STARTED", "PUSH_REJECTED", "PUSH_UNKNOWN", "PUSH_NOT_SENT"]
+      .map { result -> String in
+        push.result = result
+        return ActivityText.result(push)
+      }
+    push.result = "OK"
+    let end = activityEvent(mode: "task-end", decision: "n/a", issuedVia: nil)
+    let start = activityEvent(mode: "task-start")
+    push.result = "PUSH_REJECTED"
+    return Set(texts).count == 6 && !texts.contains("It could not be completed.")
+      && push.outcome == .failed && push.kept == .use && end.outcome == .ended && end.kept == .use
+      && start.kept == .approval && ActivityText.action(mode: "task-push") == "Push to GitHub"
+      && ActivityText.uses([UseLimit(operation: "push", max: 10, remaining: 9)])
+        == "9 of 10 pushes left"
+  }
+
+  // MARK: - Activity categories
+
   check("audit events fall into the filter categories") {
     activityEvent().outcome == .allowed
       && activityEvent(decision: "denied", result: "POLICY_FORBIDDEN").outcome == .denied
@@ -545,6 +749,7 @@ public func runCoreChecks() -> [String] {
       Contract.commandProviderCapability, Contract.externalSecretCapability,
       Contract.externalLoaderLibraryCapability, Contract.managementApprovalCapability,
       Contract.activeGrantsCapability, Contract.multipleCredentialsCapability,
+      Contract.taskApprovalCapability,
     ]
   }
   check("a captured command does not wait for one started at the same time") {

@@ -10,12 +10,15 @@ public enum Contract {
   public static let activeGrantsCapability = "active-grants-v1"
   /// One command with several credentials. Also declared by the daemon.
   public static let multipleCredentialsCapability = "multiple-credentials-v1"
-  public static let daemonCapabilities = [multipleCredentialsCapability]
+  /// A window that shows a task before it starts. Also declared by the daemon.
+  public static let taskApprovalCapability = "task-approval-v1"
+  public static let daemonCapabilities = [multipleCredentialsCapability, taskApprovalCapability]
   public static let maxCredentialsPerCommand = 8
   public static let maxEnvironmentNames = 32
   public static let appCapabilities = [
     commandProviderCapability, externalSecretCapability, externalLoaderLibraryCapability,
     managementApprovalCapability, activeGrantsCapability, multipleCredentialsCapability,
+    taskApprovalCapability,
   ]
   public static let externalLoaderProtocol = "secretbroker.external-loader.v1"
   public static let maxCommandOutputBytes = 65_536
@@ -143,6 +146,30 @@ public enum Contract {
         "SECRETBROKER_DEV_ALLOW_UNSIGNED", legacy: "KEYBROKER_DEV_ALLOW_UNSIGNED") == "1"
     #else
       false
+    #endif
+  }
+
+  /// Where tasks push and look up the repository. Only debug builds that accept
+  /// unsigned clients can use a loopback stand-in instead of GitHub.
+  public static var gitHub: (git: String, api: String) {
+    #if DEBUG
+      if devAllowUnsigned, let url = ProcessInfo.processInfo.environment["SECRETBROKER_DEV_GITHUB"],
+        url.hasPrefix("http://127.0.0.1:")
+      {
+        return (url, url + "/api")
+      }
+    #endif
+    return ("https://github.com", "https://api.github.com")
+  }
+
+  /// Debug-only: a shorter life for tasks, so that a test can see one end.
+  public static var devTaskSeconds: Int? {
+    #if DEBUG
+      devAllowUnsigned
+        ? ProcessInfo.processInfo.environment["SECRETBROKER_DEV_TASK_SECONDS"].flatMap(Int.init)
+        : nil
+    #else
+      nil
     #endif
   }
 

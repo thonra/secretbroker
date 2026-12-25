@@ -204,6 +204,12 @@ command does not make it flicker.
   selected one at once. If that fails, the message stays until the next action.
   When the selected grant ends by itself, nothing is selected, so that a click
   cannot end another one.
+- A [task](guide.md#approve-a-task) is one item in Active Grants. Its details add
+  who started it, the unverified purpose, and the latest push. When the time is over
+  but a push is still being sent, it shows **Finishing a push** and can still be
+  ended. After it ends, the
+  menu keeps one line with the reason and the number of pushes until another task
+  starts. There is no notification.
 - History shows events in plain language, loads older pages while scrolling, and
   filters by credential and result.
 - A caller's verified identity and the name it reported are separate fields.
@@ -359,6 +365,27 @@ Command-provider approvals display the requested operation and the complete
 provider summary. They offer one-time approval. The provider runs only after
 the approval succeeds.
 
+### Tasks
+
+**Allow a task to use …?** shows the repository, branch, allowed operations, duration, and
+warnings without scrolling. The user can choose a shorter duration, or
+clear an operation, but cannot allow more than was asked. The longest offered
+duration is preselected, and **Approve…** is disabled while no operation is
+selected. The label of the purpose says that it is not verified, and the text
+cannot close its own quotation marks.
+
+**Allow one push outside the task?** shows the repository, branch, and commit, and
+says why the task does not cover the push. It has no duration, because the approval is
+for one push.
+
+Both windows warn that CI may give the agent's code the repository's secrets. A
+branch name with characters outside the English alphabet adds a warning that some
+letters look alike.
+
+Both windows have the same buttons and keys as other approvals. Neither is replaced
+by a system authentication dialog when the app is missing or older; the
+request then fails.
+
 ### Approval modes
 
 The default is **Once**. The app also offers the configured duration when a
@@ -415,6 +442,7 @@ The tools appear in new sessions after MCP registration:
 - `sb_get_state_file`
 - `sb_grant`
 - `sb_request_scope`
+- `sb_task_start`, `sb_task_push`, `sb_task_end`
 
 Tool errors return `isError: true` with a SecretBroker error code and message.
 
@@ -440,6 +468,10 @@ Tool errors return `isError: true` with a SecretBroker error code and message.
 - Playwright state excludes localStorage.
 - Ad-hoc signing is for local development and does not establish publisher trust.
 - The fallback biometric path may not work in a headless context.
+- A task cannot open pull requests or read CI results yet.
+- A task window appears before GitHub is asked for the default branch, so that the
+  credential is not used without approval. A task for the default branch is
+  therefore refused only after the approval.
 - History does not update while open; choose Reload or press Command-R.
 - History does not record the end of grants that stop because the app quits.
 - The verified caller is a SecretBroker program, not the agent that started it.

@@ -16,6 +16,8 @@ final class ProxyServer {
   private(set) var port: Int = 0
   private let session: URLSession
   private let blocker = RedirectBlocker()
+  /// Handles pushes of tasks. Set before any task can start.
+  var taskPushes: TaskPushServer?
 
   init(store: ProxyGrantStore) {
     self.store = store
@@ -95,13 +97,18 @@ final class ProxyServer {
 
   private func handle(_ fd: Int32) {
     defer { close(fd) }
-    guard let req = readRequest(fd) else { return }
+    guard let head = readHead(fd) else { return }
+    if head.path.hasPrefix(TaskPushServer.pathPrefix), let taskPushes {
+      taskPushes.handle(fd, head)
+      return
+    }
+    let body = readBody(fd, head)
 
-    guard req.path.hasPrefix("/g/") else {
+    guard head.path.hasPrefix("/g/") else {
       writeStatus(fd, 404, "expected /g/<grant_id>/<path>")
       return
     }
-    let afterG = String(req.path.dropFirst(3))
+    let afterG = String(head.path.dropFirst(3))
     let grantID: String
     let rest: String
     if let slash = afterG.firstIndex(of: "/") {
@@ -118,8 +125,7 @@ final class ProxyServer {
     }
 
     let token =
-      header(req.headers, "x-secretbroker-token")
-      ?? header(req.headers, "x-keybroker-token") ?? ""
+      head.value("x-secretbroker-token") ?? head.value("x-keybroker-token") ?? ""
     switch store.consume(grantID: grantID, token: token, requestPath: target.path) {
     case .notFound: writeStatus(fd, 404, "unknown grant")
     case .unauthorized: writeStatus(fd, 401, "missing or invalid X-SecretBroker-Token")
@@ -127,8 +133,8 @@ final class ProxyServer {
     case .gone: writeStatus(fd, 410, "grant expired or uses exhausted")
     case .ok(let g):
       forward(
-        fd, grant: g, method: req.method, rest: target.forwardTarget,
-        headers: req.headers, body: req.body)
+        fd, grant: g, method: head.method, rest: target.forwardTarget,
+        headers: head.headers, body: body)
     }
   }
 
@@ -218,10 +224,7 @@ final class ProxyServer {
 
   // MARK: - HTTP framing
 
-  private func readRequest(_ fd: Int32) -> (
-    method: String, path: String,
-    headers: [(String, String)], body: Data
-  )? {
+  private func readHead(_ fd: Int32) -> HTTPHead? {
     var raw = [UInt8]()
     var byte: UInt8 = 0
     while true {
@@ -251,9 +254,12 @@ final class ProxyServer {
       let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       headers.append((name, value))
     }
+    return HTTPHead(method: method, path: path, headers: headers)
+  }
 
+  private func readBody(_ fd: Int32, _ head: HTTPHead) -> Data {
     var body = Data()
-    if let clStr = header(headers, "content-length"), let cl = Int(clStr), cl > 0 {
+    if let clStr = head.value("content-length"), let cl = Int(clStr), cl > 0 {
       var remaining = cl
       var chunk = [UInt8](repeating: 0, count: 8192)
       while remaining > 0 {
@@ -264,11 +270,7 @@ final class ProxyServer {
         remaining -= n
       }
     }
-    return (method, path, headers, body)
-  }
-
-  private func header(_ headers: [(String, String)], _ name: String) -> String? {
-    headers.first { $0.0.lowercased() == name }?.1
+    return body
   }
 
   private func writeResponse(_ fd: Int32, status: Int, headers: [AnyHashable: Any], body: Data) {
