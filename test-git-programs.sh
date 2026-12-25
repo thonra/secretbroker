@@ -150,6 +150,14 @@ works pull --rebase --autostash origin main
 works pull --no-rebase --no-edit --ff -X theirs origin main
 works pull --ff-only
 works remote show origin
+git tag v2; printf '#!/bin/sh\nenv >"%s"\n' "$TMP/environment" >.git/hooks/pre-push; chmod +x .git/hooks/pre-push
+UNLISTED=1 no_proxy=127.0.0.1 LC_ALL=C TZ=UTC works push origin v2
+grep -q '^SECRETBROKER_TOKEN=' "$TMP/environment" || fail "the hook did not record its environment"
+for setting in no_proxy=127.0.0.1 LC_ALL=C TZ=UTC "HOME=$HOME"; do
+  grep -qx "$setting" "$TMP/environment" || fail "Git did not receive $setting"
+done
+! grep -q '^UNLISTED=\|^SECRETBROKER_HOME=' "$TMP/environment" || fail "Git received an unlisted variable"
+echo "PASS: Git receives only the listed variables"
 cd ../nested; works submodule update --remote --recursive -j 2 -- part
 echo "PASS: everyday clone, fetch, push and pull options work"
 echo; echo "DONE"

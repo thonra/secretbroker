@@ -768,8 +768,12 @@ gets no answer. The wrapper also:
 - limits Git to the HTTPS transport, plus HTTP for a loopback scope;
 - passes `credential.username=x-access-token` and `credential.useHttpPath=true`,
   clears configured credential helpers, and disables terminal prompting;
-- removes inherited `GIT_*` variables except author and committer identity and
-  `GIT_LFS_SKIP_SMUDGE`, along with `DEVELOPER_DIR` and `SSLKEYLOGFILE`;
+- passes only these variables from the caller: `PATH`, `HOME`, `USER`, `LOGNAME`,
+  `TMPDIR`, `XDG_CONFIG_HOME`, `TERM`, `NO_COLOR`, `TZ`, `LANG`, `LANGUAGE`,
+  `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`,
+  `LC_TIME`, `EMAIL`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `GIT_LFS_SKIP_SMUDGE`,
+  `GIT_AUTHOR_*` and `GIT_COMMITTER_*` with `NAME`, `EMAIL`, or `DATE`, and
+  `http_proxy`, `https_proxy`, `all_proxy`, and `no_proxy` in either case;
 - sets `GIT_EDITOR` and `GIT_SEQUENCE_EDITOR` to do nothing and
   `GIT_SSH_COMMAND` to a program that always fails;
 - removes relative directories from `PATH`;

@@ -106,6 +106,26 @@ public func runCoreChecks() -> [String] {
       && environment["GIT_SEQUENCE_EDITOR"] == ":" && environment["GIT_SSH"] == nil
       && environment["GIT_SSH_COMMAND"] == "/usr/bin/false"
   }
+  check("git receives only listed variables from its caller") {
+    let listed = [
+      "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE",
+      "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "TZ", "TERM", "NO_COLOR", "EMAIL",
+      "XDG_CONFIG_HOME", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy",
+      "ALL_PROXY", "no_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_AUTHOR_NAME",
+      "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+      "GIT_COMMITTER_DATE", "GIT_LFS_SKIP_SMUDGE",
+    ]
+    let unlisted = [
+      "UNLISTED", "LC_UNLISTED", "GIT_UNLISTED", "GIT_AUTHOR_UNLISTED", "home", "SHELL", "EDITOR",
+      "DEVELOPER_DIR", "SSLKEYLOGFILE",
+    ]
+    let inherited = Dictionary(uniqueKeysWithValues: (listed + unlisted).map { ($0, "value") })
+    let scope = try Scope("github.com")
+    let environment = try GitInvocation.environment(from: inherited, scope: scope)
+    let own = try GitInvocation.environment(from: [:], scope: scope)
+    return listed.allSatisfy { environment[$0] == "value" }
+      && Set(environment.keys) == Set(listed).union(own.keys)
+  }
   check("git password prompts are answered only inside the scope") {
     let scope = try Scope("github.com/org")
     func answer(_ prompt: String, _ scope: Scope) -> String? {

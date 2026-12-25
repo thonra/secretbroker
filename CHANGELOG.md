@@ -89,6 +89,9 @@ This file records user-visible changes to SecretBroker.
   says so and warns about submodules and about hooks and settings it recognizes.
   It also shows and binds the `git-lfs` program. Editors, interactive rebase,
   signing options, and SSH are not available in `secretbroker git`.
+- `secretbroker git` passes a fixed set of environment variables to Git, covering
+  paths, language, proxies, certificates, and commit identity. Hooks and filters
+  that rely on other variables from the calling shell must set them themselves.
 - Approval warnings stay visible above the request details, with their number,
   when a long command needs scrolling.
 - Changing a policy from `auto` to `session` or `window` needs approval, because

@@ -59,9 +59,20 @@ public struct GitInvocation: Sendable, Equatable {
     "-c", "credential.useHttpPath=true",
   ]
 
-  /// Removes inherited variables that change which programs Git runs, how it
-  /// connects, or what it logs. Rejects variables that select another repository
-  /// because silently ignoring them would run the command somewhere else.
+  /// The caller's variables that Git receives.
+  private static let inheritedVariables: Set<String> = [
+    "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_CONFIG_HOME", "TERM", "NO_COLOR", "TZ",
+    "LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY",
+    "LC_NUMERIC", "LC_TIME",
+    "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY",
+    "no_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "EMAIL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE", "GIT_LFS_SKIP_SMUDGE",
+  ]
+
+  /// Builds Git's environment from `inheritedVariables` and fixed settings.
+  /// Rejects variables that select another repository because silently ignoring
+  /// them would run the command somewhere else.
   public static func environment(
     from inherited: [String: String], scope: Scope
   ) throws -> [String: String] {
@@ -71,14 +82,7 @@ public struct GitInvocation: Sendable, Equatable {
     ] where inherited[name] != nil {
       throw refusal("unset \(name), or select the repository with -C or --git-dir")
     }
-    var environment = inherited.filter { name, _ in
-      if name.hasPrefix("GIT_") {
-        return name.hasPrefix("GIT_AUTHOR_") || name.hasPrefix("GIT_COMMITTER_")
-          || name == "GIT_LFS_SKIP_SMUDGE"
-      }
-      // DEVELOPER_DIR selects the Git behind Apple's /usr/bin/git launcher.
-      return !["DEVELOPER_DIR", "SSLKEYLOGFILE"].contains(name) && !name.hasPrefix("DYLD_")
-    }
+    var environment = inherited.filter { inheritedVariables.contains($0.key) }
     // Git and its helpers start programs from several directories, so a relative
     // entry could select a different program than the one that was reviewed.
     environment["PATH"] = environment["PATH"].map { path in

@@ -671,6 +671,12 @@ whose own hooks and settings it does not check. It cannot detect every program
 that Git might start, so approve Git commands only in repositories you trust.
 Choose **Deny** if you do not recognize an entry.
 
+Git and its hooks receive a fixed set of environment variables: the program path,
+home and temporary directories, terminal, language, time zone, proxy,
+certificate, and commit identity settings. Other variables are not passed on, so
+a hook that needs one, such as `SSH_AUTH_SOCK` or `JAVA_HOME`, must set it itself. The
+[interface contract](interface-contract.md#git) lists the names.
+
 For Git LFS, the panel also shows the path of the `git-lfs` program. LFS transfers
 must use HTTPS; LFS over SSH is not available.
 
