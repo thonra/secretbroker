@@ -183,30 +183,32 @@ func runExec(_ args: inout [String]) -> Never {
   let envNames = popAllValues("--env", &left)
   guard let scope = popValue("--scope", &left) else { die("--scope required") }
 
-  var req = RPCRequest(op: "exec")
-  req.scope = scope
-  req.ttl = ttl
-  req.clientLabel = label
-  req.command = command
-  req.account = account
-  if !envNames.isEmpty { req.envNames = envNames }
-
   var activeGrantID: String?
   do {
+    let environment = ProcessInfo.processInfo.environment
+    let target = try CommandTarget.resolve(command: command, environment: environment)
+    var req = RPCRequest(op: "exec")
+    req.scope = scope
+    req.ttl = ttl
+    req.clientLabel = label
+    req.command = command
+    req.commandTarget = target
+    req.account = account
+    if !envNames.isEmpty { req.envNames = envNames }
     let resp = try CLIClient.send(req, clientLabel: label)
     guard resp.ok else { exit(printResponse(resp, json: json)) }
     activeGrantID = resp.grant?.grantID
 
+    let launch = try target.launch(
+      arguments: (resp.injectArgs ?? []) + command.dropFirst())
     let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    var finalArgs = [command[0]]
-    if let inj = resp.injectArgs { finalArgs += inj }
-    finalArgs += Array(command.dropFirst())
-    proc.arguments = finalArgs
-    var env = ProcessInfo.processInfo.environment
-    for (k, v) in resp.injectEnv ?? [:] { env[k] = v }
-    proc.environment = env
+    proc.executableURL = URL(fileURLWithPath: launch.executable)
+    proc.arguments = launch.arguments
+    proc.currentDirectoryURL = URL(fileURLWithPath: target.workingDirectory)
+    proc.environment = CommandTarget.childEnvironment(
+      environment, adding: resp.injectEnv ?? [:])
 
+    try target.requireUnchanged(command: command, environment: environment)
     try proc.run()
     proc.waitUntilExit()
 
@@ -233,13 +235,17 @@ func releaseGrant(_ grantID: String?, label: String?) {
 // MARK: - git (token via GIT_ASKPASS)
 
 func runGit(scope: String, account: String?, label: String?, gitArgs: [String]) -> Never {
-  var req = RPCRequest(op: "exec")
-  req.scope = scope
-  req.clientLabel = label
-  req.account = account
-  req.command = ["git"]  // just to provision a token for this scope
   var activeGrantID: String?
   do {
+    let git = try GitCommand(arguments: gitArgs, scope: scope)
+    let context = try git.context()
+    var req = RPCRequest(op: "exec")
+    req.scope = scope
+    req.clientLabel = label
+    req.account = account
+    req.command = ["git"] + gitArgs
+    req.commandContext = context
+    req.commandTarget = git.target
     let resp = try CLIClient.send(req, clientLabel: label)
     guard resp.ok else { exit(printResponse(resp, json: false)) }
     activeGrantID = resp.grant?.grantID
@@ -247,39 +253,23 @@ func runGit(scope: String, account: String?, label: String?, gitArgs: [String]) 
       let token = resp.injectEnv?["SECRETBROKER_TOKEN"] ?? resp.injectEnv?["KEYBROKER_TOKEN"],
       !token.isEmpty
     else {
+      releaseGrant(activeGrantID, label: label)
       die(
         "scope '\(scope)' has no Secret credential (add one with `secretbroker add`)",
         code: 12)
     }
-    // Temp askpass that echoes $SECRETBROKER_TOKEN from the environment (the
-    // script holds no secret; the token lives only in this process tree's env).
+    // The prompt can stay open for a while. Run only what the user reviewed.
+    guard try git.context() == context else {
+      throw SBError(.approvalDenied, "the repository settings or hooks changed during approval")
+    }
     let dir = "\(NSTemporaryDirectory())sbgit-\(UUID().uuidString)"
-    try FileManager.default.createDirectory(
-      atPath: dir,
-      withIntermediateDirectories: true,
-      attributes: [.posixPermissions: 0o700]
-    )
-    let askpass = "\(dir)/askpass.sh"
-    try "#!/bin/sh\nprintf '%s' \"$SECRETBROKER_TOKEN\"\n".write(
-      toFile: askpass,
-      atomically: true,
-      encoding: .utf8
-    )
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: askpass)
     defer { try? FileManager.default.removeItem(atPath: dir) }
-
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    proc.arguments =
-      ["git", "-c", "credential.username=x-access-token", "-c", "credential.helper="] + gitArgs
-    var env = ProcessInfo.processInfo.environment
-    env["SECRETBROKER_TOKEN"] = token
-    env["KEYBROKER_TOKEN"] = token
-    env["GIT_ASKPASS"] = askpass
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    proc.environment = env
+    let proc = try git.process(
+      extraEnvironment: git.askpassEnvironment(directory: dir, token: token))
+    try git.target.requireUnchanged(command: req.command ?? [], environment: git.environment)
     try proc.run()
     proc.waitUntilExit()
+    try? FileManager.default.removeItem(atPath: dir)  // exit() skips the deferred removal
     releaseGrant(activeGrantID, label: label)
     exit(proc.terminationStatus)
   } catch let e as SBError {
@@ -306,6 +296,8 @@ func printUsage() {
       grant  --scope <s> [--ttl <d>] [--max-uses N]        mint a proxy endpoint + token (mode A)
       release --grant <id>                                revoke one grant by ID
       git    --scope <host> [--account <n>] -- <git args>  run git with a secret via GIT_ASKPASS
+             (clone, fetch, pull, push, ls-remote, remote, submodule update, lfs;
+              options that run other programs, such as -c and --exec-path, are refused)
              (exec/state/grant/get/git all take --account <name> to pick among same-domain credentials)
       get    --scope <s> --raw                             print plaintext (gated; disabled by default)
 
@@ -605,6 +597,9 @@ case "release":
 
 case "exec":
   runExec(&argv)
+
+case "git-askpass":
+  GitCommand.runAskpass(prompt: argv.first)
 
 case "git":
   guard let dd = argv.firstIndex(of: "--") else {

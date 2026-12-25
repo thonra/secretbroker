@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Headless stand-in for SecretBroker.app's approver channel.
 Usage: mock-approver.py <approve|deny|ignore> [once|window|session]
-(reads $SECRETBROKER_SOCK)"""
+(reads $SECRETBROKER_SOCK; runs $SECRETBROKER_TEST_APPROVER_HOOK, if it exists,
+before each decision so a test can change files while a prompt is open)"""
 import json, os, socket, subprocess, sys
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "approve"
@@ -60,6 +61,9 @@ while True:
     sys.stderr.flush()
     if mode == "ignore":
         continue  # never reply -> daemon should time out
+    hook = os.environ.get("SECRETBROKER_TEST_APPROVER_HOOK")
+    if hook and os.path.exists(hook):
+        subprocess.run(["/bin/sh", hook], check=True)
     dec = {"op": "approval_decision", "id": req["id"],
            "approved": mode == "approve", "grantScope": grant_scope}
     f.write((json.dumps(dec) + "\n").encode())

@@ -56,6 +56,8 @@ swift run secretbroker-check
 ./test-approver.sh
 ./test-mcp.sh
 ./test-proxy.sh
+./test-git.sh
+./test-command-target.sh
 ./test-hardening.sh
 ./test-audit.sh
 ./test-request-scope.sh

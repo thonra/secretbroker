@@ -70,6 +70,17 @@ This file records user-visible changes to SecretBroker.
 - The reverse proxy sends only the selected credential's cookies. Cookies set by
   an upstream response are returned to the caller and are not kept between
   requests or grants.
+- Command approvals show the working directory and resolved program path. They
+  bind the directory, `PATH`, and the content of the program and a recognized
+  interpreter or script, in the CLI and MCP server. A command does not start if
+  any of these change during approval. Requests from older clients need approval
+  every time.
+- `secretbroker git` approvals show and bind the complete arguments, remotes,
+  branch, and repository settings. Passwords are supplied only to servers in the
+  approved scope. Options that run other programs are refused, and hooks or
+  filters that will run are called out in the approval panel. The command now
+  accepts remote operations only, over HTTPS, and requires a matching CLI and
+  daemon version.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,

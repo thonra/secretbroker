@@ -550,6 +550,19 @@ construct an `Authorization` header. For a Secret-backed HTTP request, use
 `grant`, or run a trusted script that reads the injected environment variable
 and constructs the request.
 
+The approval panel shows the working directory and the absolute path of the
+program that will run. When it can identify them, it also shows a script's
+interpreter, the script passed to an interpreter such as `python3`, or the
+program started by `env`. A reusable approval applies only while the command,
+directory, `PATH`, and the content of those files stay the same. SecretBroker
+checks them again after approval and does not start the command if anything
+changed.
+
+SecretBroker does not track libraries, modules, configuration, data files, or
+other programs that the command loads or starts, and it does not check
+environment variables other than `PATH` and `DEVELOPER_DIR`. A small interval
+remains between the final check and the moment macOS opens the program.
+
 The child runs with your macOS user's permissions. The default five-minute
 grant TTL controls cleanup of broker-owned files, with a periodic sweep after
 expiry. It sets no time limit on the process. CLI stdout and stderr go to the
@@ -632,12 +645,24 @@ secretbroker git --scope github.com -- \
   clone https://github.com/owner/repository.git
 ```
 
-Use a Secret containing a token the Git server accepts. The CLI requests
-`exec` approval for the generic command `git`, sets the token in Git's
-environment, and uses a temporary `GIT_ASKPASS` program. The approval panel
-shows `git`; check the remote URL and arguments in the invoking command before
-approving. The scope selects the credential. Git itself handles the remote
-connection.
+Use a Secret containing a token the Git server accepts. The approval panel
+shows the complete Git command, the working directory, the Git program, the
+current branch, and the repository's remotes. A reusable approval applies only to the same arguments and the same
+repository settings, remotes, branch, and hooks.
+
+Git receives the token only for servers inside the approved scope. If a remote,
+redirect, or submodule points to another host, Git gets no password for it.
+Remotes must use HTTPS on the default port.
+
+The command accepts `clone`, `fetch`, `pull`, `push`, `ls-remote`,
+`remote update|show|prune|set-head`, `submodule update`, and
+`lfs fetch|pull|push`. Run local commands such as `git status` without
+SecretBroker. Options that load settings or run other programs, such as `-c` and
+`--exec-path`, are refused.
+
+Repository hooks and configured filters still run, and they can read the token.
+The panel lists them on lines that start with **WARNING**. Check those lines
+before approving, and choose **Deny** if you do not recognize an entry.
 
 ### Select an account
 

@@ -57,6 +57,118 @@ public func runCoreChecks() -> [String] {
     }
   }
 
+  // MARK: - Git
+
+  check("git accepts ordinary remote commands") {
+    for arguments in [
+      ["clone", "-b", "cu", "https://github.com/o/r.git"], ["push", "-u", "origin", "main"],
+      ["-C", "repo", "fetch", "--prune"], ["pull", "-s", "ours", "origin"],
+      ["ls-remote", "origin"], ["remote", "update"], ["submodule", "update", "--init"],
+      ["lfs", "pull"], ["clone", "--", "https://github.com/o/r.git", "-c"],
+    ] { _ = try GitInvocation(arguments) }
+    return true
+  }
+  for arguments in [
+    [], ["-C", "repo"], ["-c", "a.b=c", "fetch"], ["--exec-path=/tmp", "fetch"], ["status"],
+    ["clone", "-c", "a.b=c", "u"], ["clone", "-sca.b=c", "u"], ["clone", "--conf=a.b=c", "u"],
+    ["clone", "--template=/tmp", "u"], ["clone", "-u", "sh", "u"], ["fetch", "--upload-p", "sh"],
+    ["push", "--exec=sh"], ["pull", "-sevil"], ["pull", "--strategy", "evil"], ["remote", "add"],
+    ["submodule", "foreach", "ls"], ["lfs", "env"],
+  ] {
+    checkThrows("git refuses \(arguments)") { _ = try GitInvocation(arguments) }
+  }
+  check("git password prompts are answered only inside the scope") {
+    let scope = try Scope("github.com/org")
+    func answer(_ prompt: String, _ scope: Scope) -> String? {
+      GitInvocation.answer(prompt: prompt, scope: scope, secret: "s")
+    }
+    let host = try Scope("github.com")
+    let loopback = try Scope("127.0.0.1:80")
+    return answer("Password for 'https://x-access-token@github.com/org/r.git': ", scope) == "s"
+      && answer("Password for \"https://x@github.com/a/b\"", host) == "s"
+      && answer("Password for 'https://x@github.com:443': ", host) == "s"
+      && answer("Username for 'https://github.com': ", host) == "x-access-token"
+      && [
+        "Password for 'https://github.com@example.org/org': ",
+        "Password for 'https://x@github.com/other/r.git': ",
+        "Password for 'https://x@github.com/org/../other': ",
+        "Password for 'https://x@github.com/org/%2e%2e/other': ",
+        "Password for 'https://x@github.com': ", "Password for 'http://x@github.com/org': ",
+        "Password for 'https://x@github.com.example.org/org': ",
+        "Password for 'https://x@.github.com/org': ",
+        "Password for 'cert:///github.com/org': ", "github.com/org", "",
+      ].allSatisfy { answer($0, scope) == nil }
+      && answer("Password for 'http://x@127.0.0.1:80/r': ", loopback) == "s"
+  }
+  check("git configuration review reports settings that run programs") {
+    let scope = try Scope("github.com")
+    func warns(_ key: String, _ value: String?) throws -> Bool {
+      try GitInvocation.warning(key: key, value: value, scope: scope) != nil
+    }
+    return try warns("core.hooksPath", "/h") && warns("filter.x.smudge", "sh")
+      && warns("submodule.a.b.update", "!sh") && warns("http.https://github.com/.proxy", "p")
+      && warns("gpg.ssh.program", "p") && warns("core.fsmonitor", "/bin/x")
+      && !warns("filter.lfs.process", "git-lfs filter-process") && !warns("core.fsmonitor", "true")
+      && !warns("submodule.a.update", "rebase") && !warns("core.editor", "vi")
+      && !warns("http.https://example.org/.sslVerify", "false") && !warns("http.sslVerify", nil)
+  }
+  for key in [
+    "http.sslVerify", "http.https://github.com/.sslverify", "http.https://*.com.sslVerify",
+  ] {
+    checkThrows("git refuses \(key)=false") {
+      _ = try GitInvocation.warning(key: key, value: "false", scope: Scope("github.com"))
+    }
+  }
+  check("git URLs are displayed without embedded credentials") {
+    GitInvocation.redactedURL("https://u:p@h.example/r (fetch)") == "https://h.example/r (fetch)"
+      && GitInvocation.redactedURL("https://h.example/a@b") == "https://h.example/a@b"
+  }
+
+  // MARK: - Command target
+
+  check("command target follows PATH order, links, interpreters and env") {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("sb-target-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = root.appendingPathComponent("first")
+    let second = root.appendingPathComponent("second")
+    for directory in [first, second] {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    func write(_ url: URL, _ text: String, mode: Int = 0o700) throws {
+      try Data(text.utf8).write(to: url)
+      try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+    try write(first.appendingPathComponent("tool"), "not executable", mode: 0o600)
+    try write(second.appendingPathComponent("tool"), "#!/usr/bin/env helper\n")
+    try write(second.appendingPathComponent("helper"), "#!/bin/sh\n")
+    try write(root.appendingPathComponent("run.py"), "print()\n", mode: 0o600)
+    let environment = ["PATH": "\(first.path):\(second.path):/bin:/usr/bin"]
+    func target(_ command: [String], _ environment: [String: String]) throws -> CommandTarget {
+      try CommandTarget.resolve(
+        command: command, environment: environment, workingDirectory: root.path)
+    }
+    let tool = try target(["tool"], environment)
+    let viaEnv = try target(["env", "A=b", "tool"], environment)
+    let shell = try target(["sh", "-x", "run.py"], environment)
+    let reordered = try target(["tool"], ["PATH": "\(second.path):/bin"])
+    try write(second.appendingPathComponent("helper"), "#!/bin/sh\n# changed\n")
+    let changed = try target(["tool"], environment)
+    return tool.files.map(\.path)
+      == [second.appendingPathComponent("tool").path, second.appendingPathComponent("helper").path]
+      && tool.files.map(\.role) == ["Program", "Interpreter"]
+      && viaEnv.files.last?.path == second.appendingPathComponent("tool").path
+      && shell.files.last?.role == "Script"
+      && shell.files.last?.path.hasSuffix("/run.py") == true
+      && tool.files == reordered.files && tool != reordered
+      && changed != tool
+      && CommandTarget.childEnvironment(["DYLD_X": "1", "A": "1"], adding: ["A": "2"]) == ["A": "2"]
+  }
+  checkThrows("command target rejects a missing program") {
+    _ = try CommandTarget.resolve(
+      command: ["no-such-program"], environment: ["PATH": "/bin"], workingDirectory: "/")
+  }
+
   // MARK: - Scope
 
   check("exact host matches host + domain cookie") {

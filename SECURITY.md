@@ -73,6 +73,12 @@ flow needs Sign-in commands, the signed CLI helper reruns Credential → Parse
 after Sign-in and sends the final plaintext to the daemon over its authenticated
 provider connection. Neither path returns the value through MCP.
 
+For `exec`, the signed client resolves the working directory, the program, and a
+recognized interpreter or script. The approval displays their paths and binds
+their content and `PATH`. The client verifies them again just before launch.
+This does not cover code the program loads later, other environment variables, or
+a replacement in the brief interval between that check and the launch.
+
 An `exec` value lasts for one request. A proxy value remains in broker memory
 until release, expiry, use exhaustion, or panic. **Test Command** follows the
 same acquisition path, but the daemon validates and discards the candidate

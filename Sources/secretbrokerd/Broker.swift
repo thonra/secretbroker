@@ -1354,6 +1354,8 @@ final class Broker {
     let mode: GrantMode
     let account: String?
     let command: [String]?
+    let commandContext: CommandContext?
+    let commandTarget: CommandTarget?
     let envNames: [String]
     let format: String?
     let ttl: Int
@@ -1366,6 +1368,8 @@ final class Broker {
       self.mode = mode
       self.account = request.account
       self.command = mode == .exec ? request.command : nil
+      self.commandContext = mode == .exec ? request.commandContext : nil
+      self.commandTarget = mode == .exec ? request.commandTarget : nil
       self.envNames = envNames
       self.format = mode == .state ? (request.format ?? "playwright") : nil
       if let value = request.ttl {
@@ -1452,6 +1456,9 @@ final class Broker {
       forceOnce: Bool = false, app: Approval.AppRequirement = .none,
       detail: String = ""
     ) throws -> Approval.Decision {
+      // Without a known program and directory, a later request that looks the
+      // same could run something else.
+      let forceOnce = forceOnce || (mode == .exec && options.commandTarget == nil)
       let decision = try approval.decide(
         context, scopeDisplay: scope.raw, label: label, identityKey: identityKey,
         identityDisplay: identityDisplay, mode: forceOnce ? .eachTime : policy.mode,
@@ -1646,11 +1653,32 @@ final class Broker {
       guard command.utf8.count <= 1_024 else {
         throw SBError(.invalidArgs, "command display exceeds 1024 bytes")
       }
-      let environment = options.envNames
-      if environment.isEmpty {
-        return "Command: \(command)"
+      // Older CLIs report only "git" for every `secretbroker git` operation.
+      guard arguments != ["git"] else {
+        throw SBError(
+          .invalidArgs, "the request does not list its Git arguments; update the SecretBroker CLI")
       }
-      return "Command: \(command)\nEnvironment names: \(environment.joined(separator: ", "))"
+      var lines = ["Command: \(command)"]
+      if let target = options.commandTarget {
+        lines += try targetSummary(target)
+      } else {
+        lines.append(
+          approvalWarningPrefix
+            + "This client did not report the working directory or program. Update SecretBroker.")
+      }
+      if !options.envNames.isEmpty {
+        lines.append("Environment names: \(options.envNames.joined(separator: ", "))")
+      }
+      if let context = options.commandContext {
+        let reported = context.details + context.warnings
+        guard reported.count <= CommandContext.maxLines * 2,
+          reported.allSatisfy({ $0.count <= CommandContext.maxLineLength }),
+          context.digest.utf8.count <= 128
+        else { throw SBError(.invalidArgs, "command context is too large") }
+        lines += context.warnings.map { approvalWarningPrefix + sanitizedDisplay($0) }
+        lines += context.details.map(sanitizedDisplay)
+      }
+      return lines.joined(separator: "\n")
     case .state:
       guard let format = options.format, ["playwright", "netscape", "header"].contains(format)
       else {
@@ -1662,6 +1690,23 @@ final class Broker {
     case .raw:
       return "Reveal the plaintext credential."
     }
+  }
+
+  private func targetSummary(_ target: CommandTarget) throws -> [String] {
+    let paths = [target.workingDirectory] + target.files.flatMap { [$0.path, $0.resolvedPath] }
+    guard (1...CommandTarget.maxFiles).contains(target.files.count),
+      paths.allSatisfy({
+        $0.hasPrefix("/") && $0.utf8.count <= CommandTarget.maxPathBytes && !$0.contains("\0")
+      }),
+      target.files.allSatisfy({ $0.role.utf8.count <= 32 && $0.digest.utf8.count <= 256 }),
+      target.environmentDigest.utf8.count <= 128
+    else { throw SBError(.invalidArgs, "invalid command target") }
+    return ["Directory: \(sanitizedDisplay(target.workingDirectory))"]
+      + target.files.map { file in
+        "\(sanitizedDisplay(file.role)): \(sanitizedDisplay(file.path))"
+          + (file.path == file.resolvedPath
+            ? "" : " (resolves to \(sanitizedDisplay(file.resolvedPath)))")
+      }
   }
 
   private func shellQuoted(_ value: String) -> String {

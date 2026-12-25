@@ -205,16 +205,21 @@ func errText(_ resp: RPCResponse) -> String {
   return "[\(e?.code.rawValue ?? "ERROR")] \(e?.message ?? "unknown error")"
 }
 
+private func errText(_ error: Error) -> String {
+  guard let error = error as? SBError else { return "\(error)" }
+  return "[\(error.code.rawValue)] \(error.message)"
+}
+
 private let maxCapturedBytes = 4 * 1_024 * 1_024
 
 private func runAndCapture(
   executable: String, arguments: [String], environment: [String: String],
-  cancelled: @escaping () -> Bool
+  workingDirectory: String, cancelled: @escaping () -> Bool
 ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
   let cancellation = CommandCancellation()
   let result = try ProcessGroupExecution.run(
     executable: executable, arguments: arguments, environment: environment,
-    captureLimit: maxCapturedBytes, cancellation: cancellation,
+    workingDirectory: workingDirectory, captureLimit: maxCapturedBytes, cancellation: cancellation,
     shouldCancel: cancelled)
   let truncationNotice = "\n[output truncated by secretbroker-mcp]\n"
   return (
@@ -343,6 +348,14 @@ func handleTool(
     }
     req.account = args["account"] as? String
     req.clientLabel = label
+    let environment = ProcessInfo.processInfo.environment
+    let target: CommandTarget
+    do {
+      target = try CommandTarget.resolve(command: command, environment: environment)
+    } catch {
+      return (errText(error), true)
+    }
+    req.commandTarget = target
     guard let resp = daemonSend(req, label: label, cancelled: cancelled) else {
       return (cancelled() ? "request cancelled" : "daemon unavailable", true)
     }
@@ -355,16 +368,17 @@ func handleTool(
       }
     }
 
-    var finalArgs = [command[0]]
-    if let inj = resp.injectArgs { finalArgs += inj }
-    finalArgs += Array(command.dropFirst())
-    var env = ProcessInfo.processInfo.environment
-    for (k, v) in resp.injectEnv ?? [:] { env[k] = v }
     let captured: (exitCode: Int32, stdout: String, stderr: String)
     do {
+      let launch = try target.launch(
+        arguments: (resp.injectArgs ?? []) + command.dropFirst())
+      try target.requireUnchanged(command: command, environment: environment)
       captured = try runAndCapture(
-        executable: "/usr/bin/env", arguments: finalArgs,
-        environment: env, cancelled: cancelled)
+        executable: launch.executable, arguments: launch.arguments,
+        environment: CommandTarget.childEnvironment(environment, adding: resp.injectEnv ?? [:]),
+        workingDirectory: target.workingDirectory, cancelled: cancelled)
+    } catch let error as SBError {
+      return (errText(error), true)
     } catch {
       return ("failed to launch: \(error)", true)
     }
