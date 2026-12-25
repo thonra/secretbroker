@@ -42,6 +42,7 @@ jobs:
           python3 scripts/test-broker-lifecycle.py
           python3 scripts/test-activity.py
           python3 scripts/test-edit-credential.py
+          python3 scripts/test-multiple-credentials.py
           ./test-app-lifecycle.sh
           python3 scripts/test-first-launch.py
       - name: Rehearse universal macOS packaging

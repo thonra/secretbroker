@@ -544,8 +544,49 @@ public func runCoreChecks() -> [String] {
     Set(Contract.appCapabilities) == [
       Contract.commandProviderCapability, Contract.externalSecretCapability,
       Contract.externalLoaderLibraryCapability, Contract.managementApprovalCapability,
-      Contract.activeGrantsCapability,
+      Contract.activeGrantsCapability, Contract.multipleCredentialsCapability,
     ]
+  }
+  check("a captured command does not wait for one started at the same time") {
+    final class Slowest: @unchecked Sendable {
+      private let lock = NSLock()
+      private var seconds = 0.0
+      func record(_ value: Double) { lock.withLock { seconds = max(seconds, value) } }
+      var value: Double { lock.withLock { seconds } }
+    }
+    let slowest = Slowest()
+    for _ in 0..<4 {
+      DispatchQueue.concurrentPerform(iterations: 8) { index in
+        let started = Date()
+        _ = try? ProcessGroupExecution.run(
+          executable: index % 2 == 0 ? "/bin/sleep" : "/usr/bin/true",
+          arguments: index % 2 == 0 ? ["1"] : [], environment: [:], captureLimit: 16,
+          cancellation: CommandCancellation())
+        if index % 2 == 1 { slowest.record(Date().timeIntervalSince(started)) }
+      }
+    }
+    return slowest.value < 0.8
+  }
+  check("several credentials follow the strictest policy") {
+    func strictest(_ entries: [(PolicyMode, Int?, Bool)]) -> Policy {
+      PolicyRules.strictest(
+        entries.enumerated().map { index, entry in
+          let policy = Policy(
+            scope: "\(index)", clientLabel: "*", mode: entry.0, window: entry.1,
+            defaultTTL: 100 - index, defaultMaxUses: 5 - index)
+          return (policy, entry.2)
+        }, scope: "joined")
+    }
+    let mixed = strictest([(.session, nil, true), (.window, 600, true), (.window, 60, true)])
+    return mixed.mode == .window && mixed.window == 60 && mixed.defaultTTL == 98
+      && mixed.defaultMaxUses == 3
+      && strictest([(.session, nil, true), (.session, nil, true)]).mode == .session
+      && strictest([(.session, nil, true), (.eachTime, nil, true)]).mode == .eachTime
+      && strictest([(.session, nil, true), (.auto, nil, true)]).mode == .eachTime
+      && strictest([(.session, nil, true), (.auto, nil, false)]).mode == .session
+      && strictest([(.auto, nil, false), (.auto, nil, false)]).mode == .auto
+      && strictest([(.session, nil, true), (.window, 0, true)]).mode == .eachTime
+      && strictest([]).mode == .eachTime
   }
   check("policy changes that ask less often are reported for every affected lookup") {
     func policy(_ scope: String, _ client: String, _ mode: PolicyMode, _ window: Int? = nil)

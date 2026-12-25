@@ -78,11 +78,16 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     let isProxy = isRelease && request.mode == "proxy"
     let name = sanitizedDisplay(request.credentialName)
     let header: NSStackView
+    let several = isRelease ? request.credentials : nil
     if isRelease, !request.credentialName.isEmpty {
       let kind = UI.label(title, size: 12, weight: .medium, color: .secondaryLabelColor)
-      let headline = UI.label("Use \(Self.shortened(name))?", size: 26, weight: .semibold)
+      let headline = UI.label(
+        several.map { "Use \($0.count) credentials?" } ?? "Use \(Self.shortened(name))?",
+        size: 26, weight: .semibold)
       // Word wrapping would clip a long unbroken part at the panel's edge.
-      if name.split(whereSeparator: \.isWhitespace).contains(where: { $0.count > 20 }) {
+      if several == nil,
+        name.split(whereSeparator: \.isWhitespace).contains(where: { $0.count > 20 })
+      {
         headline.lineBreakMode = .byCharWrapping
       }
       headline.preferredMaxLayoutWidth = width
@@ -114,8 +119,9 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       value: sanitizedDisplay(request.clientIdentity ?? "Unverified caller"),
       width: width, weight: .semibold)
     let grant = isProxy ? proxyGrant(request, destination: destination, width: width) : destination
-    var fields: [NSView] = [caller, grant]
-    if isRelease, Self.shortened(name) != name {
+    var fields: [NSView] =
+      several.map { [credentialList($0, width: width), caller] } ?? [caller, grant]
+    if several == nil, isRelease, Self.shortened(name) != name {
       fields.insert(field("Credential", value: name, width: width), at: 0)
     }
     if let label = request.clientLabel, !label.isEmpty {
@@ -128,7 +134,7 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       fields.append(field("Delivery", value: sanitizedDisplay(request.mode), width: width))
     }
     let details = UI.verticalStack(fields, spacing: 10)
-    details.setCustomSpacing(13, after: caller)
+    details.setCustomSpacing(13, after: several == nil ? caller : fields[0])
 
     // Warnings stay outside the scroll area, so a long command cannot hide them.
     let warnings = Warnings(summary: summary ?? "")
@@ -149,7 +155,9 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
         field("Material lifetime", value: Grant.window.title(windowSeconds: seconds), width: width))
     }
     details.frame.size = details.fittingSize
-    let detailsLimit = max(340 - (pinned?.fittingSize.height ?? 0), 180)
+    // The list of credentials needs more room, and its headline is one line.
+    let detailsLimit = max(
+      (several == nil ? 340 : 420) - (pinned?.fittingSize.height ?? 0), 180)
     let detailsHeight = min(details.fittingSize.height, detailsLimit)
 
     var body = [header as NSView]
@@ -177,7 +185,8 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
       let warning =
         executesCode
         ? "Approved code runs as your macOS user without a sandbox."
-        : "Sensitive credential. Approve only if you initiated this request."
+        : "\(several == nil ? "Sensitive credential" : "Sensitive credentials"). "
+          + "Approve only if you initiated this request."
       let caution = NSStackView(views: [
         UI.symbol("exclamationmark.triangle.fill", size: 14, color: .systemOrange),
         UI.label(warning, size: 12, weight: .medium),
@@ -284,6 +293,38 @@ final class ApprovalPanel: NSObject, NSWindowDelegate {
     row.alignment = .firstBaseline
     row.spacing = 12
     return row
+  }
+
+  /// Every credential with its full name, its scope, and how the command gets it.
+  private func credentialList(_ uses: [CredentialUse], width: CGFloat) -> NSView {
+    let textWidth = width - 24 - 26
+    let rows = uses.enumerated().map { index, use -> NSView in
+      let number = UI.label("\(index + 1)", weight: .semibold, color: .secondaryLabelColor)
+      number.widthAnchor.constraint(equalToConstant: 16).isActive = true
+      let name = UI.label(sanitizedDisplay(use.name), weight: .semibold)
+      let scope = UI.label(sanitizedDisplay(use.scope), size: 12)
+      scope.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+      let delivery = UI.label(
+        ActivityText.delivery(use), size: 12, color: .secondaryLabelColor)
+      for label in [name, scope, delivery] {
+        // Word wrapping would clip a long unbroken part at the panel's edge.
+        let words = label.stringValue.split(whereSeparator: \.isWhitespace)
+        label.lineBreakMode =
+          words.contains { $0.count > 30 } ? .byCharWrapping : .byWordWrapping
+        label.isSelectable = true
+        label.preferredMaxLayoutWidth = textWidth
+        label.widthAnchor.constraint(equalToConstant: textWidth).isActive = true
+      }
+      let row = NSStackView(views: [number, UI.verticalStack([name, scope, delivery], spacing: 2)])
+      row.orientation = .horizontal
+      row.alignment = .top
+      row.spacing = 10
+      row.setAccessibilityElement(true)
+      row.setAccessibilityRole(.group)
+      row.setAccessibilityLabel("Credential \(index + 1) of \(uses.count)")
+      return row
+    }
+    return surface(UI.verticalStack(rows, spacing: 11), width: width)
   }
 
   /// The warning lines of a summary, reduced to what fits above the details.

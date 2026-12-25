@@ -16,7 +16,7 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
   private(set) var window: NSWindow!
   private var tabs: NSSegmentedControl!
   private var filters: NSStackView!
-  private var credentialFilter: NSPopUpButton!
+  private(set) var credentialFilter: NSPopUpButton!
   private var outcomeFilter: NSPopUpButton!
   private var banner: NSView!
   private var bannerText: NSTextField!
@@ -373,6 +373,9 @@ final class ActivityWindowController: NSObject, NSTableViewDataSource, NSTableVi
           let name = event.details?.credentialName
         {
           self.credentialNames[id] = name
+        }
+        for use in event.details?.credentials ?? [] where self.credentialNames[use.id] == nil {
+          self.credentialNames[use.id] = use.name
         }
       }
       if self.credentialNames.count != known { self.updateCredentialFilter() }

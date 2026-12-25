@@ -13,6 +13,22 @@ public struct UseLimit: Codable, Sendable, Equatable {
   }
 }
 
+/// One credential of a request that uses several, and how it is delivered.
+public struct CredentialUse: Codable, Sendable, Equatable {
+  public var id: String
+  public var name: String
+  public var scope: String
+  /// Environment variables that receive the value.
+  public var envNames: [String]
+
+  public init(id: String, name: String, scope: String, envNames: [String]) {
+    self.id = id
+    self.name = name
+    self.scope = scope
+    self.envNames = envNames
+  }
+}
+
 /// Facts recorded beside an audit event. Every field is optional so that a
 /// later version can add more and this one can still read what it knows.
 public struct AuditDetails: Codable, Sendable, Equatable {
@@ -31,11 +47,14 @@ public struct AuditDetails: Codable, Sendable, Equatable {
   public var unchanged: Bool?
   /// True when a request that needed approval ended before the user saw it.
   public var notShown: Bool?
+  /// Every credential of a request that used several. `credentialName` then
+  /// joins their names, and the event has no `credentialSetID`.
+  public var credentials: [CredentialUse]?
 
   public init(
     credentialName: String? = nil, operation: String? = nil, reusedApproval: Bool? = nil,
     expiresAt: Date? = nil, limits: [UseLimit]? = nil, endReason: String? = nil,
-    unchanged: Bool? = nil, notShown: Bool? = nil
+    unchanged: Bool? = nil, notShown: Bool? = nil, credentials: [CredentialUse]? = nil
   ) {
     self.credentialName = credentialName
     self.operation = operation
@@ -45,6 +64,7 @@ public struct AuditDetails: Codable, Sendable, Equatable {
     self.endReason = endReason
     self.unchanged = unchanged
     self.notShown = notShown
+    self.credentials = credentials
   }
 }
 
@@ -98,11 +118,13 @@ public struct ActiveGrant: Codable, Sendable, Equatable {
   /// Absent when access lasts until the daemon stops.
   public var expiresAt: Date?
   public var limits: [UseLimit]
+  /// Every credential of access that covers several.
+  public var credentials: [CredentialUse]?
 
   public init(
     id: String, kind: String, credentialName: String, scope: String, mode: String,
     operation: String?, client: ClientIdentity, startedAt: Date, expiresAt: Date?,
-    limits: [UseLimit] = []
+    limits: [UseLimit] = [], credentials: [CredentialUse]? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -114,6 +136,7 @@ public struct ActiveGrant: Codable, Sendable, Equatable {
     self.startedAt = startedAt
     self.expiresAt = expiresAt
     self.limits = limits
+    self.credentials = credentials
   }
 }
 
@@ -228,6 +251,13 @@ extension AuditEvent {
 
   public var details: AuditDetails? {
     detail.flatMap { try? WireJSON.decoder.decode(AuditDetails.self, from: Data($0.utf8)) }
+  }
+
+  /// Whether the event concerns this credential, alone or with others.
+  public func uses(credentialID: String) -> Bool {
+    if credentialSetID == credentialID { return true }
+    guard credentialSetID == nil, detail?.contains(credentialID) == true else { return false }
+    return details?.credentials?.contains { $0.id == credentialID } == true
   }
 
   /// Nil for requests that had no effect; they go when their log is retired.

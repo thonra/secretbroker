@@ -245,6 +245,11 @@ Git wrapper asks for an exec grant with the command `git`, so review the actual
 Git arguments in the invoking command. See [command delivery](guide.md#run-a-command)
 and [Git over HTTPS](guide.md#run-git-over-https).
 
+For a command with several credentials, the headline gives their number. A
+numbered list shows the name, scope, and environment variables of each. One
+approval covers all of them. See
+[several credentials](guide.md#several-credentials-for-one-command).
+
 ### State file
 
 **Create a Plaintext State File** shows the requested format and material

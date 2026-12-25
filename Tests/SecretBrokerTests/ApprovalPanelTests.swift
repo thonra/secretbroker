@@ -234,6 +234,67 @@ final class ApprovalPanelTests: XCTestCase {
     XCTAssertLessThan(approval.panel.frame.height, 760)
   }
 
+  @MainActor
+  func testSeveralCredentialsAreCountedAndListedInFull() throws {
+    let long = String(repeating: "production-deployment-token-", count: 8) + "east"
+    let uses = [
+      CredentialUse(id: "1", name: long, scope: "api.example.test", envNames: ["DEPLOY_TOKEN"]),
+      CredentialUse(id: "2", name: "npm\u{202E}", scope: "npm.example.test", envNames: ["A", "B"]),
+      CredentialUse(id: "3", name: "aws", scope: "aws.example.test/path", envNames: ["AWS_TOKEN"]),
+    ]
+    let views = try severalPanel(uses)
+    let labels = views.compactMap { $0 as? NSTextField }
+    let headline = try XCTUnwrap(labels.first { $0.stringValue == "Use 3 credentials?" })
+    XCTAssertNil(headline.enclosingScrollView)
+    let warning = try XCTUnwrap(labels.first { $0.stringValue == "Fixture warning" })
+    XCTAssertNil(warning.enclosingScrollView)
+    for text in [
+      long, "api.example.test", "Environment variable DEPLOY_TOKEN", "npm\\u{202E}",
+      "Environment variables A, B", "aws.example.test/path", "Environment variable AWS_TOKEN",
+    ] {
+      let label = try XCTUnwrap(labels.first { $0.stringValue == text }, text)
+      assertFits(label)
+      // Three credentials are visible before any scrolling, even with a long name.
+      if let scroll = label.enclosingScrollView {
+        let position = label.convert(label.bounds, to: scroll.documentView)
+        XCTAssertTrue(scroll.documentVisibleRect.insetBy(dx: -4, dy: -1).contains(position), text)
+      }
+    }
+  }
+
+  @MainActor
+  func testTheLargestListKeepsThePanelOnScreen() throws {
+    let uses = (1...Contract.maxCredentialsPerCommand).map {
+      CredentialUse(
+        id: "\($0)", name: String(repeating: "long name \($0) ", count: 16),
+        scope: "host-\($0).example.test", envNames: ["TOKEN_\($0)"])
+    }
+    let views = try severalPanel(uses)
+    XCTAssertTrue(
+      views.contains { ($0 as? NSTextField)?.stringValue == "Use 8 credentials?" })
+    XCTAssertTrue(views.contains { $0 is NSScrollView })
+    XCTAssertLessThan(views[0].window?.frame.height ?? .infinity, 760)
+  }
+
+  /// Every view of a laid-out panel. The window stays alive with the test.
+  @MainActor
+  private func severalPanel(_ uses: [CredentialUse]) throws -> [NSView] {
+    _ = NSApplication.shared
+    var request = request(["once", "session"])
+    request.credentials = uses
+    request.summary = "Command: ./deploy.sh production\nWARNING: Fixture warning\nDirectory: /tmp"
+    request.clientIdentity = "com.example.fixture"
+    request.deadline = Date()
+    let approval = ApprovalPanel(
+      request: request, title: "Run a Command", approveTitle: "Approve…",
+      summary: request.summary, executesCode: false)
+    addTeardownBlock { @MainActor in approval.panel.close() }
+    let content = try XCTUnwrap(approval.panel.contentView)
+    content.layoutSubtreeIfNeeded()
+    func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    return views(content)
+  }
+
   private func request(
     _ allowedGrants: [String], kind: String = "release", mode: String = "exec",
     windowSeconds: Int = 30, credentialName: String = "Fixture"

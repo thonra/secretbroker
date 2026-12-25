@@ -112,6 +112,19 @@ public enum ActivityText {
     }
   }
 
+  /// Several credentials in one line. The number comes first, so that it stays
+  /// visible when the names are cut off.
+  public static func names(_ credentials: [CredentialUse]) -> String {
+    "\(credentials.count) credentials: "
+      + credentials.map { sanitizedDisplay($0.name) }.joined(separator: ", ")
+  }
+
+  /// How a command receives a credential.
+  public static func delivery(_ use: CredentialUse) -> String {
+    let names = use.envNames.map(sanitizedDisplay).joined(separator: ", ")
+    return "\(use.envNames.count == 1 ? "Environment variable" : "Environment variables") \(names)"
+  }
+
   /// The identity the daemon checked. It names a SecretBroker component, not
   /// the agent that started it.
   public static func verifiedCaller(_ client: ClientIdentity) -> String {

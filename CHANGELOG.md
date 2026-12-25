@@ -14,6 +14,12 @@ This file records user-visible changes to SecretBroker.
 - Audit records include the credential name, the approved operation with known
   credential values masked, expiry, use limits, and why access ended. Grants that
   expire or run out of uses are recorded, as are failed starts and their cause.
+- One command can use up to eight Secrets after a single approval. Write
+  `--credential` for each in `secretbroker exec`, or pass `credentials` to `sb_exec`. The
+  approval lists each credential, and the command runs only if all of them are
+  available. Browser logins cannot be combined. The app, its service, and the
+  command-line tool must all be updated. See
+  [several credentials for one command](docs/guide.md#several-credentials-for-one-command).
 
 ### Changed
 
@@ -30,6 +36,12 @@ This file records user-visible changes to SecretBroker.
   output is unchanged.
 - Ending a grant in the app also forgets the approval that issued it.
 - `secretbroker audit` includes older logs.
+
+### Fixed
+
+- `secretbroker exec` refuses a second `--scope` instead of ignoring it.
+- Credential commands and Loaders that run at the same time no longer wait for
+  each other to finish.
 
 ## 0.1.3
 

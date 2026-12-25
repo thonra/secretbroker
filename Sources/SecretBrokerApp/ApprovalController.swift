@@ -66,7 +66,9 @@ final class ApprovalController {
           title: ApprovalPanel.releaseTitle(for: request.mode) ?? "Credential Access Request",
           approveTitle: "Approve…",
           summary: request.summary, executesCode: false)
-        reason = "Approve access to \(scope)"
+        reason =
+          request.credentials.map { "Approve the use of \($0.count) credentials" }
+          ?? "Approve access to \(scope)"
       } else if let descriptor = Self.provisioningDescriptor(for: request) {
         panel = ApprovalPanel(
           request: request, title: descriptor.title, approveTitle: descriptor.approveTitle,

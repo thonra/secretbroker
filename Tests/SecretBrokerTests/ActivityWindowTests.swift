@@ -149,6 +149,45 @@ final class ActivityWindowTests: XCTestCase {
     activity.window.close()
   }
 
+  func testSeveralCredentialsAreOneItemThatListsEachOfThem() {
+    let uses = [
+      CredentialUse(id: "1", name: "git", scope: "git.example", envNames: ["GIT_TOKEN"]),
+      CredentialUse(id: "2", name: "npm", scope: "npm.example", envNames: ["A", "B"]),
+    ]
+    let listed = [
+      "git\ngit.example\nEnvironment variable GIT_TOKEN",
+      "npm\nnpm.example\nEnvironment variables A, B",
+    ]
+    func credentials(_ item: ActivityItem) -> [String] {
+      item.fields.filter { $0.title.hasPrefix("Credential ") }.map(\.value)
+    }
+    let grant = ActivityItem(
+      grant: ActiveGrant(
+        id: "gr", kind: ActiveGrant.grantKind, credentialName: "git, npm",
+        scope: "git.example, npm.example", mode: "exec", operation: nil,
+        client: StubDaemon.client, startedAt: Date(), expiresAt: nil, credentials: uses))
+    XCTAssertEqual(grant.title, "2 credentials: git, npm")
+    XCTAssertEqual(credentials(grant), listed)
+
+    let item = ActivityItem(event: StubDaemon.several(uses), credentialName: nil)
+    XCTAssertEqual(item.subtitle, "2 credentials: git, npm, one.example")
+    XCTAssertEqual(credentials(item), listed)
+  }
+
+  @MainActor
+  func testHistoryCanBeFilteredByEachOfSeveralCredentials() {
+    let daemon = StubDaemon()
+    daemon.uses = [
+      CredentialUse(id: "a", name: "first", scope: "a.example", envNames: ["A"]),
+      CredentialUse(id: "b", name: "second", scope: "b.example", envNames: ["B"]),
+    ]
+    let activity = ActivityWindowController(send: daemon.respond)
+    activity.select(.history)
+    wait { activity.items.count == 100 }
+    XCTAssertEqual(
+      activity.credentialFilter.itemTitles, ["All Credentials", "first", "second"])
+  }
+
   func testDetailsKeepVerifiedAndReportedCallersApart() {
     let item = ActivityItem(event: StubDaemon.event(0), credentialName: nil)
     XCTAssertEqual(
@@ -176,6 +215,8 @@ private final class StubDaemon: @unchecked Sendable {
   private var pageCount = 0
 
   private var isStopped = false
+  /// Set before the first request.
+  var uses: [CredentialUse]?
   private var refuses = false
   private var expiredIDs: [String] = []
 
@@ -217,7 +258,9 @@ private final class StubDaemon: @unchecked Sendable {
         pageCount += 1
         let start = request.cursor.flatMap { Int($0) } ?? 0
         response.auditPage = AuditPage(
-          events: (start..<start + 100).map(Self.event), nextCursor: "\(start + 100)")
+          events: (start..<start + 100).map { number in
+            uses.map { Self.several($0, number) } ?? Self.event(number)
+          }, nextCursor: "\(start + 100)")
       default: response.credentials = []
       }
       return response
@@ -227,6 +270,16 @@ private final class StubDaemon: @unchecked Sendable {
   static let client = ClientIdentity(
     declaredLabel: "claude", uid: 1, pid: 1, exePath: "/x", codeSignature: "team:T",
     trusted: true, codeIdentifier: "com.secretbroker.mcp", sessionID: nil, role: .mcp)
+
+  static func several(_ uses: [CredentialUse], _ number: Int = 0) -> AuditEvent {
+    var event = event(number)
+    event.credentialSetID = nil
+    let details = AuditDetails(credentialName: "joined", credentials: uses)
+    event.detail = (try? WireJSON.encoder.encode(details)).map {
+      String(decoding: $0, as: UTF8.self)
+    }
+    return event
+  }
 
   static func event(_ number: Int) -> AuditEvent {
     AuditEvent(

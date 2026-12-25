@@ -74,6 +74,7 @@ Run the integration tests relevant to the change:
 python3 scripts/test-activity.py
 ./test-app-lifecycle.sh
 python3 scripts/test-edit-credential.py
+python3 scripts/test-multiple-credentials.py
 ```
 
 Lint Swift before finishing:

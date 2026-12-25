@@ -190,7 +190,7 @@ See [proxy usage](docs/guide.md#use-the-reverse-proxy) for request syntax.
 | Entry point | What the recipient gets |
 |---|---|
 | [`grant` / `sb_grant`](docs/guide.md#use-the-reverse-proxy) | The caller gets a loopback endpoint and token. The proxy sends the stored cookies, Bearer credential, or configured API-key header to the approved upstream. |
-| [`exec` / `sb_exec`](docs/guide.md#run-a-command) | The child process gets credential environment variables or a private cookie jar. MCP returns captured output with best-effort redaction of known values. |
+| [`exec` / `sb_exec`](docs/guide.md#run-a-command) | The child process gets credential environment variables or a private cookie jar. One command can use several Secrets after one approval. MCP returns captured output with best-effort redaction of known values. |
 | [`state` / `sb_get_state_file`](docs/guide.md#create-browser-state) | The caller gets a path to an owner-only file. A browser or other same-user reader can read the plaintext cookies while the file is available. |
 | [`git`](docs/guide.md#run-git-over-https) | The CLI runs a remote Git command and answers its HTTPS password prompts only for servers in the approved scope. Git and the programs it starts, such as hooks and filters, can read the Secret; the approval panel warns about those it finds. |
 | [`get --raw`](docs/guide.md#manage-credentials) | The CLI writes plaintext to stdout after daemon opt-in and fresh authentication. Disabled by default. |

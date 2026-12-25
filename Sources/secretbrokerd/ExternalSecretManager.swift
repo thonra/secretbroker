@@ -62,7 +62,7 @@ final class ExternalSecretManager {
     let purpose: ExternalSecretJobPurpose
     let trigger: ExternalLoaderTrigger
     let createdAt = Date()
-    let deadline: Date
+    var deadline: Date
     let helperWriteLock = NSLock()
     var state: AcquisitionState = .capturing
     var message: String? = "Loading external secret"
@@ -285,7 +285,11 @@ final class ExternalSecretManager {
     }
   }
 
-  func status(id: String, client: ClientIdentity) throws -> AcquisitionInfo {
+  /// `keepUntil` holds a finished load longer than its own time limit, while
+  /// other credentials for the same command load.
+  func status(
+    id: String, client: ClientIdentity, keepUntil: Date? = nil
+  ) throws -> AcquisitionInfo {
     let job = try authorizedJob(id: id, client: client)
     expireIfNeeded(job)
     lock.lock()
@@ -294,6 +298,7 @@ final class ExternalSecretManager {
     if client.role != .app || job.purpose != .provision {
       job.lastClientActivity = Date()
     }
+    if let keepUntil, job.state == .ready { job.deadline = max(job.deadline, keepUntil) }
     return job.info
   }
 
@@ -853,7 +858,9 @@ final class ExternalSecretManager {
         for job in current { self.expireIfNeeded(job) }
         self.lock.lock()
         let cutoff = Date().addingTimeInterval(-TimeInterval(Contract.acquisitionTombstoneSecs))
-        for (id, job) in self.jobs where job.terminalAt.map({ $0 < cutoff }) == true {
+        // A ready load lasts while its client asks for it, up to its deadline.
+        for (id, job) in self.jobs
+        where job.state != .ready && job.terminalAt.map({ $0 < cutoff }) == true {
           self.jobs[id] = nil
         }
         self.lock.unlock()

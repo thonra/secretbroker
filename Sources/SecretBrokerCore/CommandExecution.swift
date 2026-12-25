@@ -271,7 +271,10 @@ public enum ProcessGroupExecution {
       posix_spawnattr_destroy(&attributes)
     }
 
-    let flags = Int16(POSIX_SPAWN_SETPGROUP)
+    // Commands can start at the same time. Without the second flag, one could
+    // inherit another's pipes, read its output, and keep it from ending.
+    // Capturing sets up all three standard descriptors below.
+    let flags = Int16(POSIX_SPAWN_SETPGROUP | (capturing ? POSIX_SPAWN_CLOEXEC_DEFAULT : 0))
     guard posix_spawnattr_setflags(&attributes, flags) == 0,
       posix_spawnattr_setpgroup(&attributes, 0) == 0
     else {

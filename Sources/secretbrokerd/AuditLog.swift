@@ -277,7 +277,7 @@ final class AuditLog {
           event.mode != AuditEvent.retentionMode,
           cutoff.map({ event.ts >= $0 }) ?? true,
           resumeAt.map({ event.ts <= $0 }) ?? true,
-          credentialID == nil || event.credentialSetID == credentialID,
+          credentialID == nil || event.uses(credentialID: credentialID!),
           outcome == nil || event.outcome == outcome
         else { return true }
         if line.count > Self.maxPageLineBytes { event = Self.shortened(event) }

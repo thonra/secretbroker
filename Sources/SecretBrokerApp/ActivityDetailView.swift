@@ -23,7 +23,7 @@ struct ActivityItem: Equatable {
 
   init(grant: ActiveGrant, now: Date = Date()) {
     let remembered = grant.kind == ActiveGrant.rememberedKind
-    let name = sanitizedDisplay(grant.credentialName)
+    let name = grant.credentials.map(ActivityText.names) ?? sanitizedDisplay(grant.credentialName)
     let scope = sanitizedDisplay(grant.scope)
     let action = ActivityText.action(mode: grant.mode)
     let uses = ActivityText.uses(grant.limits)
@@ -33,14 +33,17 @@ struct ActivityItem: Equatable {
     subtitle = "\(remembered ? "Remembered approval" : action), \(scope)"
     trailing = ActivityText.remaining(grant, now: now)
     trailingDetail = uses ?? ""
-    heading = name
+    heading = grant.credentials.map { "\($0.count) credentials" } ?? name
 
-    var fields = [
-      Field(title: "Access", value: action), Field(title: "Scope", value: scope, monospaced: true),
+    var fields =
+      [Field(title: "Access", value: action)]
+      + (grant.credentials.map(Self.credentials)
+        ?? [Field(title: "Scope", value: scope, monospaced: true)])
+    fields += [
       Field(
         title: "Time left",
         value: ActivityText.remaining(grant, now: now)
-          + (grant.expiresAt.map { ", ends at \(Self.clock.string(from: $0))" } ?? "")),
+          + (grant.expiresAt.map { ", ends at \(Self.clock.string(from: $0))" } ?? ""))
     ]
     if let uses { fields.append(Field(title: "Uses", value: uses)) }
     if let operation = grant.operation { fields += Self.request(operation) }
@@ -59,6 +62,8 @@ struct ActivityItem: Equatable {
       case "state":
         note =
           "Ending this deletes the file. A program that already read it keeps the login session."
+      case _ where grant.credentials != nil:
+        note = "A running command keeps the values it already received."
       default:
         note =
           "Ending this deletes the temporary files. A running command keeps the values it "
@@ -69,7 +74,10 @@ struct ActivityItem: Equatable {
 
   init(event: AuditEvent, credentialName: String?, now: Date = Date()) {
     let details = event.details
-    let name = (details?.credentialName ?? credentialName).map(sanitizedDisplay)
+    let several = details?.credentials
+    let name =
+      several.map(ActivityText.names)
+      ?? (details?.credentialName ?? credentialName).map(sanitizedDisplay)
     let subject = ActivityText.subject(event)
     let describesChange = ActivityText.describesChange(event)
     let outcome = event.outcome
@@ -96,12 +104,14 @@ struct ActivityItem: Equatable {
       Field(title: "Result", value: ActivityText.result(event)),
       Field(title: "Time", value: Self.full.string(from: event.ts)),
     ]
-    if let name {
+    if let several {
+      fields += Self.credentials(several)
+    } else if let name {
       fields.append(Field(title: "Credential", value: name))
     } else if event.credentialSetID != nil, !describesChange {
       fields.append(Field(title: "Credential", value: "Name not recorded"))
     }
-    if let subject {
+    if let subject, several == nil {
       fields.append(
         Field(
           title: describesChange ? "What changed" : "Scope", value: subject,
@@ -130,6 +140,16 @@ struct ActivityItem: Equatable {
     note =
       recordsOperation && details?.operation == nil
       ? "This record has no operation details. Earlier versions did not save them." : nil
+  }
+
+  private static func credentials(_ uses: [CredentialUse]) -> [Field] {
+    uses.enumerated().map { index, use in
+      Field(
+        title: "Credential \(index + 1) of \(uses.count)",
+        value: [
+          sanitizedDisplay(use.name), sanitizedDisplay(use.scope), ActivityText.delivery(use),
+        ].joined(separator: "\n"))
+    }
   }
 
   /// Separates the warnings, as the approval prompt does.
