@@ -286,7 +286,9 @@ open as sheets on the originating window. **Loaders** manages reusable External
 Loaders and **Policies** opens approval settings.
 
 The Secret form stays open until the save succeeds. It names a missing field or a
-failed save below the fields and keeps everything entered. When a Loader, External Secret, or on-demand command fails to save, the editor
+failed save below the fields and keeps everything entered. Line breaks at the end
+of a value are removed. A value with a line break elsewhere is not saved, and the
+form asks for a single line. When a Loader, External Secret, or on-demand command fails to save, the editor
 reopens with the draft in memory. Cancel closes the editor and discards the draft.
 
 ## Approval dialog

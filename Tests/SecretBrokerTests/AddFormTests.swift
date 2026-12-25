@@ -171,6 +171,45 @@ final class AddFormTests: XCTestCase {
   }
 
   @MainActor
+  func testNewValuesLoseTrailingLineBreaksAndMustBeOneLine() async throws {
+    let stored = CredentialMeta(
+      from: CredentialSet(
+        id: "fixture", name: "before", type: .token, scopes: [], source: "manual",
+        sensitive: true, createdAt: Date(), tokenValue: "fictional-2026"))
+    for (editing, label, action) in [(nil, "Value", "Add"), (stored, "New value", "Save")] {
+      var saved: [String] = []
+      let save: @MainActor (AddForm.Draft) async -> String? = { draft in
+        saved.append(draft.value)
+        return nil
+      }
+      let draft = try await useSheet(editing: editing, save: save) { sheet in
+        let fields = inputs(in: sheet)
+        fields["Name"]?.stringValue = "fixture"
+        let submit = try XCTUnwrap(button(action, in: sheet))
+        for entered in ["first\nsecond", "first\r\nsecond\n", "\nfirst", "first\u{2028}second"] {
+          fields[label]?.stringValue = entered
+          submit.performClick(nil)
+          XCTAssertEqual(
+            message(in: sheet), "The value contains a line break. Enter it as a single line.")
+          XCTAssertEqual(fields[label]?.stringValue, entered)
+          try await settle { submit.isEnabled }
+        }
+        // A blank field keeps the current value, but a pasted line break is not blank.
+        fields[label]?.stringValue = "\n"
+        submit.performClick(nil)
+        XCTAssertEqual(message(in: sheet), "Enter a value.")
+        try await settle { submit.isEnabled }
+        XCTAssertEqual(saved, [])
+        guard sheet.sheetParent != nil else { return }
+        fields[label]?.stringValue = " synthetic value \r\n\n"
+        submit.performClick(nil)
+      }
+      XCTAssertEqual(draft?.value, " synthetic value ")
+      XCTAssertEqual(saved, [" synthetic value "])
+    }
+  }
+
+  @MainActor
   func testFocusingAFieldInAFormWindowScrollsItFullyIntoView() async {
     _ = NSApplication.shared
     let size = NSSize(width: 380, height: 140)

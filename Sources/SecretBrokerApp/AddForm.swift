@@ -199,7 +199,12 @@ final class AddForm: NSObject {
     guard add.isEnabled, window.makeFirstResponder(window) else { return }
     let draft = draft
     if draft.name.isEmpty { return show("Enter a name.", focus: name) }
-    if draft.value.isEmpty, !isEditing { return show("Enter a value.", focus: value) }
+    if draft.value.isEmpty, !isEditing || !value.stringValue.isEmpty {
+      return show("Enter a value.", focus: value)
+    }
+    if draft.value.rangeOfCharacter(from: .newlines) != nil {
+      return show("The value contains a line break. Enter it as a single line.", focus: value)
+    }
     show(nil)
     setSaving(true)
     Task {
@@ -232,11 +237,16 @@ final class AddForm: NSObject {
   private var draft: Draft {
     // Trimming an untouched name would turn a value change into a rename.
     let enteredName = name.stringValue
+    // Copied text often ends with a line break that is not part of the Secret.
+    var enteredValue = value.stringValue
+    while let last = enteredValue.unicodeScalars.last, CharacterSet.newlines.contains(last) {
+      enteredValue.unicodeScalars.removeLast()
+    }
     return Draft(
       name: enteredName == storedName
         ? enteredName : enteredName.trimmingCharacters(in: .whitespaces),
       scopes: splitList(scope.stringValue), envNames: splitList(env.stringValue),
-      header: header.stringValue.trimmingCharacters(in: .whitespaces), value: value.stringValue)
+      header: header.stringValue.trimmingCharacters(in: .whitespaces), value: enteredValue)
   }
 
   private func splitList(_ value: String) -> [String] {

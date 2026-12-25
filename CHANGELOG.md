@@ -63,6 +63,9 @@ This file records user-visible changes to SecretBroker.
   an explicit Quit remains quit.
 - The Add Secret sheet checks required fields before it closes and keeps the
   draft when a save fails.
+- The Add Secret and Edit Secret forms remove line breaks at the end of a value.
+  They explain that a value must be a single line instead of saving one that
+  contains a line break elsewhere.
 - A failed vault write leaves the credential list unchanged, both in the running
   daemon and on disk.
 - A damaged audit log no longer prevents startup. SecretBroker keeps the damaged

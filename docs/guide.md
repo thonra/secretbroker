@@ -700,7 +700,9 @@ secretbroker exec --scope api.github.com --account github -- gh api user
 Use the menu-bar app to add, edit, reveal, copy, delete, and refresh credentials. Revealing or copying requires Touch ID or the account password. SecretBroker clears a copied value after 30 seconds if the clipboard still contains it.
 
 To rotate a stored Secret, select it, choose **Edit…**, and enter the new value.
-Leave **New value** blank to keep the current one. The same form changes the
+Leave **New value** blank to keep the current one. When you add or edit a Secret
+in the app, line breaks at the end of the value are removed, and a value with a
+line break elsewhere is not saved. The same form changes the
 name, environment variables, and proxy header. The app never shows the current
 value there. Scopes stay as they are; change them with `secretbroker scope`.
 
