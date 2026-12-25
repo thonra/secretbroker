@@ -190,7 +190,7 @@ See [proxy usage](docs/guide.md#use-the-reverse-proxy) for request syntax.
 | [`grant` / `sb_grant`](docs/guide.md#use-the-reverse-proxy) | The caller gets a loopback endpoint and token. The proxy sends the stored cookies, Bearer credential, or configured API-key header to the approved upstream. |
 | [`exec` / `sb_exec`](docs/guide.md#run-a-command) | The child process gets credential environment variables or a private cookie jar. MCP returns captured output with best-effort redaction of known values. |
 | [`state` / `sb_get_state_file`](docs/guide.md#create-browser-state) | The caller gets a path to an owner-only file. A browser or other same-user reader can read the plaintext cookies while the file is available. |
-| [`git`](docs/guide.md#run-git-over-https) | The CLI gives Git a Secret through its environment and a temporary `GIT_ASKPASS` helper for HTTPS authentication. |
+| [`git`](docs/guide.md#run-git-over-https) | The CLI runs a remote Git command and answers its HTTPS password prompts only for servers in the approved scope. Hooks and filters configured in the repository can read the Secret; the approval panel lists them. |
 | [`get --raw`](docs/guide.md#manage-credentials) | The CLI writes plaintext to stdout after daemon opt-in and fresh authentication. Disabled by default. |
 
 Use the guide to [import browser cookies](docs/guide.md#browser-cookies),
@@ -201,7 +201,12 @@ limits of built-in delivery.
 
 ## AI agent and MCP setup
 
-Install SecretBroker first, then register its MCP server with your host.
+Install SecretBroker first. Then choose **Connect Agents** from the menu bar to
+connect Claude Code or Codex. SecretBroker shows the exact command and runs it
+only after you confirm. The window also finds outdated entries and checks that
+the MCP program works. See [Connect an MCP host](docs/guide.md#connect-an-mcp-host).
+
+You can also register the server yourself.
 
 ### Codex CLI
 

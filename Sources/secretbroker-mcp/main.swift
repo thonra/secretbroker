@@ -177,19 +177,27 @@ let authoringGuide = """
 
 // MARK: - daemon client
 
+/// Warnings for the tool call on this thread. Each call runs on one thread.
+var callWarnings: [String] {
+  get { Thread.current.threadDictionary["warnings"] as? [String] ?? [] }
+  set { Thread.current.threadDictionary["warnings"] = newValue }
+}
+
 func daemonSend(_ req: RPCRequest, label: String?) -> RPCResponse? {
-  try? BrokerRPCClient.sendResolvingAcquisition(
-    req, clientLabel: label,
-    progress: { info in logErr("acquisition \(info.id): \(info.state.rawValue)") })
+  daemonSend(req, label: label, cancelled: { false })
 }
 
 func daemonSend(
   _ req: RPCRequest, label: String?, cancelled: @escaping () -> Bool
 ) -> RPCResponse? {
-  try? BrokerRPCClient.sendResolvingAcquisition(
+  let response = try? BrokerRPCClient.sendResolvingAcquisition(
     req, clientLabel: label,
     progress: { info in logErr("acquisition \(info.id): \(info.state.rawValue)") },
     cancelled: cancelled)
+  for warning in response?.warnings ?? [] where !callWarnings.contains(warning) {
+    callWarnings.append(warning)
+  }
+  return response
 }
 
 func errText(_ resp: RPCResponse) -> String {
@@ -197,16 +205,21 @@ func errText(_ resp: RPCResponse) -> String {
   return "[\(e?.code.rawValue ?? "ERROR")] \(e?.message ?? "unknown error")"
 }
 
+private func errText(_ error: Error) -> String {
+  guard let error = error as? SBError else { return "\(error)" }
+  return "[\(error.code.rawValue)] \(error.message)"
+}
+
 private let maxCapturedBytes = 4 * 1_024 * 1_024
 
 private func runAndCapture(
   executable: String, arguments: [String], environment: [String: String],
-  cancelled: @escaping () -> Bool
+  workingDirectory: String, cancelled: @escaping () -> Bool
 ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
   let cancellation = CommandCancellation()
   let result = try ProcessGroupExecution.run(
     executable: executable, arguments: arguments, environment: environment,
-    captureLimit: maxCapturedBytes, cancellation: cancellation,
+    workingDirectory: workingDirectory, captureLimit: maxCapturedBytes, cancellation: cancellation,
     shouldCancel: cancelled)
   let truncationNotice = "\n[output truncated by secretbroker-mcp]\n"
   return (
@@ -335,6 +348,14 @@ func handleTool(
     }
     req.account = args["account"] as? String
     req.clientLabel = label
+    let environment = ProcessInfo.processInfo.environment
+    let target: CommandTarget
+    do {
+      target = try CommandTarget.resolve(command: command, environment: environment)
+    } catch {
+      return (errText(error), true)
+    }
+    req.commandTarget = target
     guard let resp = daemonSend(req, label: label, cancelled: cancelled) else {
       return (cancelled() ? "request cancelled" : "daemon unavailable", true)
     }
@@ -347,16 +368,17 @@ func handleTool(
       }
     }
 
-    var finalArgs = [command[0]]
-    if let inj = resp.injectArgs { finalArgs += inj }
-    finalArgs += Array(command.dropFirst())
-    var env = ProcessInfo.processInfo.environment
-    for (k, v) in resp.injectEnv ?? [:] { env[k] = v }
     let captured: (exitCode: Int32, stdout: String, stderr: String)
     do {
+      let launch = try target.launch(
+        arguments: (resp.injectArgs ?? []) + command.dropFirst())
+      try target.requireUnchanged(command: command, environment: environment)
       captured = try runAndCapture(
-        executable: "/usr/bin/env", arguments: finalArgs,
-        environment: env, cancelled: cancelled)
+        executable: launch.executable, arguments: launch.arguments,
+        environment: CommandTarget.childEnvironment(environment, adding: resp.injectEnv ?? [:]),
+        workingDirectory: target.workingDirectory, cancelled: cancelled)
+    } catch let error as SBError {
+      return (errText(error), true)
     } catch {
       return ("failed to launch: \(error)", true)
     }
@@ -519,11 +541,16 @@ while let line = readLine(strippingNewline: true) {
         cancellations.finish(key)
         toolCalls.leave()
       }
+      callWarnings = []
       let (text, isError) = handleTool(
         name, args, cancelled: { cancellations.isCancelled(key) })
       respond(
         id: id,
-        result: ["content": [["type": "text", "text": text]], "isError": isError])
+        result: [
+          "content": ([text] + callWarnings.map { "WARNING: \($0)" }).map {
+            ["type": "text", "text": $0]
+          }, "isError": isError,
+        ])
     }
 
   case "notifications/cancelled", "$/cancelRequest":

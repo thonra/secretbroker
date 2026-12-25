@@ -35,12 +35,26 @@ Quitting the app is the intentional way to stop both processes.
 
 1. Build, sign, and install SecretBroker.
 2. Open the menu-bar app; it starts the signed daemon and passes its verified Team ID.
-3. Register the MCP server if needed.
+3. If neither Claude Code nor Codex is connected, the **Connect Agents** window opens once. Connect an agent or choose **Skip for Now**. The menu keeps the same entry.
 4. Import a browser session or add a secret.
 
 The menu shows a green indicator when the app can reach the daemon and a red indicator when it cannot.
 
 The first browser import may ask for access to the browser's Safe Storage Keychain item. The user should verify the requester before approving it.
+
+## Connecting agents
+
+**Connect Agents** reports on Claude Code and Codex separately. It shows
+**Ready** only when the registered path is the installed MCP program and that
+program has just completed a handshake and reached the daemon. The text states
+what was checked and asks the user to start a new agent session.
+
+SecretBroker never repairs an entry by itself. **Connect** and **Repair** open a
+confirmation with the exact commands and the settings file. If the agent's setup
+changed after the check, the commands do not run. If the agent's command cannot
+be found, the window offers the command to copy. Entries that do not belong to
+SecretBroker are neither shown nor logged, and neither are environment values
+or command output.
 
 ## Credential management
 
@@ -373,6 +387,7 @@ Tool errors return `isError: true` with a SecretBroker error code and message.
 - Ad-hoc signing is for local development and does not establish publisher trust.
 - The fallback biometric path may not work in a headless context.
 - Audit records are available through the CLI; the app has no live audit browser.
+  It does show a warning icon and menu item for an interrupted log or failed writes.
 - Command providers run as the current user and are not a process sandbox.
 - Swift strings cannot guarantee physical memory zeroization; provider values
   are discarded after the exec request or proxy-grant lifetime, but same-user

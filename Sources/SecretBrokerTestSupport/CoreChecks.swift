@@ -57,6 +57,118 @@ public func runCoreChecks() -> [String] {
     }
   }
 
+  // MARK: - Git
+
+  check("git accepts ordinary remote commands") {
+    for arguments in [
+      ["clone", "-b", "cu", "https://github.com/o/r.git"], ["push", "-u", "origin", "main"],
+      ["-C", "repo", "fetch", "--prune"], ["pull", "-s", "ours", "origin"],
+      ["ls-remote", "origin"], ["remote", "update"], ["submodule", "update", "--init"],
+      ["lfs", "pull"], ["clone", "--", "https://github.com/o/r.git", "-c"],
+    ] { _ = try GitInvocation(arguments) }
+    return true
+  }
+  for arguments in [
+    [], ["-C", "repo"], ["-c", "a.b=c", "fetch"], ["--exec-path=/tmp", "fetch"], ["status"],
+    ["clone", "-c", "a.b=c", "u"], ["clone", "-sca.b=c", "u"], ["clone", "--conf=a.b=c", "u"],
+    ["clone", "--template=/tmp", "u"], ["clone", "-u", "sh", "u"], ["fetch", "--upload-p", "sh"],
+    ["push", "--exec=sh"], ["pull", "-sevil"], ["pull", "--strategy", "evil"], ["remote", "add"],
+    ["submodule", "foreach", "ls"], ["lfs", "env"],
+  ] {
+    checkThrows("git refuses \(arguments)") { _ = try GitInvocation(arguments) }
+  }
+  check("git password prompts are answered only inside the scope") {
+    let scope = try Scope("github.com/org")
+    func answer(_ prompt: String, _ scope: Scope) -> String? {
+      GitInvocation.answer(prompt: prompt, scope: scope, secret: "s")
+    }
+    let host = try Scope("github.com")
+    let loopback = try Scope("127.0.0.1:80")
+    return answer("Password for 'https://x-access-token@github.com/org/r.git': ", scope) == "s"
+      && answer("Password for \"https://x@github.com/a/b\"", host) == "s"
+      && answer("Password for 'https://x@github.com:443': ", host) == "s"
+      && answer("Username for 'https://github.com': ", host) == "x-access-token"
+      && [
+        "Password for 'https://github.com@example.org/org': ",
+        "Password for 'https://x@github.com/other/r.git': ",
+        "Password for 'https://x@github.com/org/../other': ",
+        "Password for 'https://x@github.com/org/%2e%2e/other': ",
+        "Password for 'https://x@github.com': ", "Password for 'http://x@github.com/org': ",
+        "Password for 'https://x@github.com.example.org/org': ",
+        "Password for 'https://x@.github.com/org': ",
+        "Password for 'cert:///github.com/org': ", "github.com/org", "",
+      ].allSatisfy { answer($0, scope) == nil }
+      && answer("Password for 'http://x@127.0.0.1:80/r': ", loopback) == "s"
+  }
+  check("git configuration review reports settings that run programs") {
+    let scope = try Scope("github.com")
+    func warns(_ key: String, _ value: String?) throws -> Bool {
+      try GitInvocation.warning(key: key, value: value, scope: scope) != nil
+    }
+    return try warns("core.hooksPath", "/h") && warns("filter.x.smudge", "sh")
+      && warns("submodule.a.b.update", "!sh") && warns("http.https://github.com/.proxy", "p")
+      && warns("gpg.ssh.program", "p") && warns("core.fsmonitor", "/bin/x")
+      && !warns("filter.lfs.process", "git-lfs filter-process") && !warns("core.fsmonitor", "true")
+      && !warns("submodule.a.update", "rebase") && !warns("core.editor", "vi")
+      && !warns("http.https://example.org/.sslVerify", "false") && !warns("http.sslVerify", nil)
+  }
+  for key in [
+    "http.sslVerify", "http.https://github.com/.sslverify", "http.https://*.com.sslVerify",
+  ] {
+    checkThrows("git refuses \(key)=false") {
+      _ = try GitInvocation.warning(key: key, value: "false", scope: Scope("github.com"))
+    }
+  }
+  check("git URLs are displayed without embedded credentials") {
+    GitInvocation.redactedURL("https://u:p@h.example/r (fetch)") == "https://h.example/r (fetch)"
+      && GitInvocation.redactedURL("https://h.example/a@b") == "https://h.example/a@b"
+  }
+
+  // MARK: - Command target
+
+  check("command target follows PATH order, links, interpreters and env") {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("sb-target-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = root.appendingPathComponent("first")
+    let second = root.appendingPathComponent("second")
+    for directory in [first, second] {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    func write(_ url: URL, _ text: String, mode: Int = 0o700) throws {
+      try Data(text.utf8).write(to: url)
+      try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+    try write(first.appendingPathComponent("tool"), "not executable", mode: 0o600)
+    try write(second.appendingPathComponent("tool"), "#!/usr/bin/env helper\n")
+    try write(second.appendingPathComponent("helper"), "#!/bin/sh\n")
+    try write(root.appendingPathComponent("run.py"), "print()\n", mode: 0o600)
+    let environment = ["PATH": "\(first.path):\(second.path):/bin:/usr/bin"]
+    func target(_ command: [String], _ environment: [String: String]) throws -> CommandTarget {
+      try CommandTarget.resolve(
+        command: command, environment: environment, workingDirectory: root.path)
+    }
+    let tool = try target(["tool"], environment)
+    let viaEnv = try target(["env", "A=b", "tool"], environment)
+    let shell = try target(["sh", "-x", "run.py"], environment)
+    let reordered = try target(["tool"], ["PATH": "\(second.path):/bin"])
+    try write(second.appendingPathComponent("helper"), "#!/bin/sh\n# changed\n")
+    let changed = try target(["tool"], environment)
+    return tool.files.map(\.path)
+      == [second.appendingPathComponent("tool").path, second.appendingPathComponent("helper").path]
+      && tool.files.map(\.role) == ["Program", "Interpreter"]
+      && viaEnv.files.last?.path == second.appendingPathComponent("tool").path
+      && shell.files.last?.role == "Script"
+      && shell.files.last?.path.hasSuffix("/run.py") == true
+      && tool.files == reordered.files && tool != reordered
+      && changed != tool
+      && CommandTarget.childEnvironment(["DYLD_X": "1", "A": "1"], adding: ["A": "2"]) == ["A": "2"]
+  }
+  checkThrows("command target rejects a missing program") {
+    _ = try CommandTarget.resolve(
+      command: ["no-such-program"], environment: ["PATH": "/bin"], workingDirectory: "/")
+  }
+
   // MARK: - Scope
 
   check("exact host matches host + domain cookie") {
@@ -810,6 +922,169 @@ public func runCoreChecks() -> [String] {
     return after.contains("api.deepseek.com") && !final.contains("oai.azure.com")
   }
   try? FileManager.default.removeItem(atPath: mHome)
+
+  // MARK: - Agent connection
+
+  let agentHome = NSTemporaryDirectory() + "sbcheck-agent-\(getpid())"
+  let mcpPath = agentHome + "/Library/Application Support/SecretBroker/bin/secretbroker-mcp"
+  let localBin = agentHome + "/.local/bin"
+  let otherEntry = "\"other\":{\"command\":\"/bin/other\",\"env\":{\"KEY\":\"unrelated-secret\"}}"
+
+  func writeScript(_ path: String, _ body: String) throws {
+    try FileManager.default.createDirectory(
+      atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    try ("#!/bin/sh\n" + body).write(toFile: path, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+  }
+  func claudeConfig(_ entries: String) throws {
+    try "{\"mcpServers\":{\(entries)}}".write(
+      toFile: agentHome + "/.claude.json", atomically: true, encoding: .utf8)
+  }
+  func claudeEntry(_ name: String, _ command: String) -> String {
+    "\"\(name)\":{\"type\":\"stdio\",\"command\":\"\(command)\",\"args\":[],\"env\":{}}"
+  }
+  func recordedCalls() -> String {
+    (try? String(contentsOfFile: agentHome + "/calls", encoding: .utf8)) ?? ""
+  }
+  func agentConnector(timeout: TimeInterval = 20) -> AgentConnector {
+    // The search path is empty on purpose: a Finder-launched App has a short one.
+    AgentConnector(
+      home: agentHome, mcpPath: mcpPath, environment: ["PATH": "/usr/bin:/bin"],
+      systemDirectories: [], timeout: timeout)
+  }
+  func mcpStub(name: String, listFails: Bool) -> String {
+    """
+    cat >/dev/null
+    echo '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"\(name)"}}}'
+    echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"sb_list_scopes"},{"name":"sb_exec"}]}}'
+    echo '{"jsonrpc":"2.0","id":3,"result":{"content":[],"isError":\(listFails)}}'
+    """
+  }
+
+  check("an agent without its command offers copyable commands") {
+    try writeScript(mcpPath, mcpStub(name: "secretbroker", listFails: false))
+    return Agent.allCases.allSatisfy { agent in
+      let status = agentConnector().inspect(agent)
+      return status.state == .commandNotFound && status.executable == nil
+        && status.commandLines.count == 1
+        && status.commandLines[0].hasPrefix("\(agent.command) mcp add ")
+        && status.commandLines[0].hasSuffix("'\(mcpPath)'")
+    }
+  }
+  check("connecting Claude Code runs its own command and keeps other entries private") {
+    try claudeConfig(otherEntry)
+    try writeScript(
+      localBin + "/claude",
+      """
+      echo "$*" >>"$HOME/calls"
+      printf '%s' '{"mcpServers":{\(claudeEntry("secretbroker", mcpPath))}}' >"$HOME/.claude.json"
+      """)
+    let connector = agentConnector()
+    let before = connector.inspect(.claudeCode)
+    let untouched = recordedCalls().isEmpty
+    try connector.apply(before)
+    return before.state == .notConnected && before.executable == localBin + "/claude" && untouched
+      && !String(describing: before).contains("unrelated-secret")
+      && !String(describing: before).contains("/bin/other")
+      && recordedCalls() == "mcp add -s user secretbroker -- \(mcpPath)\n"
+      && connector.inspect(.claudeCode).state == .registered
+  }
+  check("a pre-rename Claude Code entry is explained and replaced") {
+    let old = agentHome + "/Library/Application Support/KeyBroker/bin/keybroker-mcp"
+    try claudeConfig(claudeEntry("keybroker", old) + "," + otherEntry)
+    let status = agentConnector().inspect(.claudeCode)
+    return status.state == .needsRepair && status.problems.count == 1
+      && status.problems[0].contains(old) && status.problems[0].contains("renamed")
+      && status.steps == [
+        ["mcp", "add", "-s", "user", "secretbroker", "--", mcpPath],
+        ["mcp", "remove", "-s", "user", "keybroker"],
+      ]
+  }
+  check("a leftover old entry is removed without touching a working one") {
+    try claudeConfig(
+      claudeEntry("secretbroker", mcpPath) + ","
+        + claudeEntry("keybroker", "/missing/keybroker-mcp"))
+    let status = agentConnector().inspect(.claudeCode)
+    return status.state == .needsRepair
+      && status.steps == [["mcp", "remove", "-s", "user", "keybroker"]]
+  }
+  check("a wrong Claude Code path is removed before it is added again") {
+    try claudeConfig(claudeEntry("secretbroker", "/missing/secretbroker-mcp"))
+    let status = agentConnector().inspect(.claudeCode)
+    return status.state == .needsRepair && status.steps.map { $0[1] } == ["remove", "add"]
+  }
+  check("a confirmed change is refused when the agent setup changed meanwhile") {
+    let confirmed = agentConnector().inspect(.claudeCode)
+    try claudeConfig(claudeEntry("secretbroker", mcpPath))
+    let before = recordedCalls()
+    do {
+      try agentConnector().apply(confirmed)
+      return false
+    } catch {
+      return recordedCalls() == before
+    }
+  }
+  check("an unreadable Claude Code configuration is reported and offers no change") {
+    try "{ unrelated-secret".write(
+      toFile: agentHome + "/.claude.json", atomically: true, encoding: .utf8)
+    let status = agentConnector().inspect(.claudeCode)
+    return status.state == .unreadable && status.steps.isEmpty
+      && !String(describing: status).contains("unrelated-secret")
+  }
+  check("Codex entries are read through its own command") {
+    try writeScript(
+      localBin + "/codex",
+      """
+      if [ "$2 $3" = "get secretbroker" ]; then
+        echo '{"name":"secretbroker","enabled":false,"transport":{"type":"stdio","command":"\(mcpPath)","args":[],"env":{"KEY":"unrelated-secret"}}}'
+        exit 0
+      fi
+      echo "Error: No MCP server named '$3' found." >&2
+      exit 1
+      """)
+    let status = agentConnector().inspect(.codex)
+    return status.state == .needsRepair && status.problems[0].contains("turned off")
+      && status.steps == [["mcp", "add", "secretbroker", "--", mcpPath]]
+      && status.notes.count == 1 && !String(describing: status).contains("unrelated-secret")
+  }
+  check("a Codex failure is not mistaken for a missing entry") {
+    try writeScript(localBin + "/codex", "echo 'bad line: unrelated-secret' >&2\nexit 1")
+    let status = agentConnector().inspect(.codex)
+    return status.state == .unreadable && status.steps.isEmpty
+      && !String(describing: status).contains("unrelated-secret")
+  }
+  check("a failed agent command stops the change without echoing its output") {
+    try writeScript(
+      localBin + "/codex",
+      """
+      if [ "$2" = get ]; then echo "Error: No MCP server named 'x' found." >&2; exit 1; fi
+      echo unrelated-secret >&2
+      exit 3
+      """)
+    let connector = agentConnector()
+    do {
+      try connector.apply(connector.inspect(.codex))
+      return false
+    } catch {
+      return "\(error)".contains("status 3") && !"\(error)".contains("unrelated-secret")
+    }
+  }
+  check("the MCP program must complete a handshake and reach the service") {
+    let ready = agentConnector().checkServer()
+    try writeScript(mcpPath, mcpStub(name: "secretbroker", listFails: true))
+    let noService = agentConnector().checkServer()
+    try writeScript(mcpPath, mcpStub(name: "something-else", listFails: false))
+    let wrongServer = agentConnector().checkServer()
+    try writeScript(mcpPath, "exit 1")
+    let crashed = agentConnector().checkServer()
+    try writeScript(mcpPath, "exec sleep 30")
+    let silent = agentConnector(timeout: 0.3).checkServer()
+    try FileManager.default.removeItem(atPath: mcpPath)
+    return ready == .ready(toolCount: 2) && noService == .serviceUnavailable
+      && wrongServer == .failed(.unexpectedReply) && crashed == .failed(.unexpectedReply)
+      && silent == .failed(.timedOut) && agentConnector().checkServer() == .failed(.missing)
+  }
+  try? FileManager.default.removeItem(atPath: agentHome)
 
   return failures
 }

@@ -276,7 +276,8 @@ deadline and grant limits.
 The UI marks `clientLabel` as self-reported and displays `clientIdentity`
 separately. Control characters in command arguments and labels are escaped
 before display. For `exec`, the summary contains the complete requested
-executable, arguments, and requested environment-variable names. Commands whose
+executable, arguments, and requested environment-variable names, followed by any
+[`commandTarget`](#exec) and [`commandContext`](#git) lines. Commands whose
 displayed form exceeds 1,024 UTF-8 bytes are rejected. Other release modes
 describe the state file or proxy operation. Session and window approvals are
 cached for the exact requested scope, validated code signature/CDHash,
@@ -561,6 +562,40 @@ same path. When the executable's basename is `curl`, `injectArgs` contains
 `SECRETBROKER_TOKEN`, its compatibility alias `KEYBROKER_TOKEN`, and the union
 of validated names configured on the credential or requested for this call.
 
+Before the request, the client resolves the program the way `execvp` does and
+sends the optional `commandTarget` field:
+
+```json
+{
+  "workingDirectory": "/Users/me/project",
+  "files": [
+    {"role": "Program", "path": "/Users/me/project/deploy.sh",
+     "resolvedPath": "/Users/me/project/deploy.sh", "digest": "<SHA-256>"},
+    {"role": "Interpreter", "path": "/bin/sh", "resolvedPath": "/bin/sh", "digest": "<SHA-256>"}
+  ],
+  "environmentDigest": "<SHA-256 of PATH and DEVELOPER_DIR>"
+}
+```
+
+The first file is the program named by the command. Up to three more identify
+the interpreter of a script, the first script file passed to a known
+interpreter, or the program started by `env`. The approval summary shows every
+path, and the whole object is part of the reuse key. The daemon relies on the
+signed client for these values and does not open the files itself.
+
+After approval the client resolves the target again. If it differs, the client
+releases the grant and returns `APPROVAL_DENIED`. Otherwise it starts the
+resolved path directly, in the approved directory, without `DYLD_*` variables.
+macOS has no call that executes an already opened file, so a replacement between
+this check and the launch is not detected. Libraries, imported modules, data
+files, other environment variables, and programs that the command starts are not
+covered. The program behind an Apple launcher such as `/usr/bin/git` is covered
+only through `DEVELOPER_DIR`.
+
+A daemon that receives `exec` without `commandTarget`, as older clients send it,
+adds a `WARNING:` line and allows one-time approval only. Older daemons ignore
+the field; the new client still refuses to run a target that changed.
+
 `--` separates CLI options from child argv. Exec never converts a Secret into
 an HTTP authentication header. A bare curl command therefore authenticates
 automatically only when the selected credential supplies cookies. Header
@@ -707,13 +742,53 @@ for request semantics.
 secretbroker git --scope <host> [--account <name>] [--as <label>] -- <git arguments...>
 ```
 
-The CLI asks the daemon for an exec grant with command `["git"]`. The real
-Git arguments and remote URL stay in the CLI and are outside the broker's
-approval summary and scope enforcement. The CLI puts the Secret in Git's
-environment and a temporary `GIT_ASKPASS` script reads it from there. The
-wrapper passes `credential.username=x-access-token`, clears configured
-credential helpers, and disables terminal prompting. There is no MCP Git
-wrapper.
+The CLI asks the daemon for an `exec` grant with the complete argument list,
+`["git", ...]`, and a `commandContext` that describes the repository. Both are
+displayed and bound to a reusable approval. The CLI inspects the repository
+again after approval and stops if its settings, remotes, branch, or hooks
+changed.
+
+`<git arguments>` must be one of `clone`, `fetch`, `pull`, `push`, `ls-remote`,
+`remote update|show|prune|set-head`, `submodule update`, or
+`lfs fetch|pull|push`. Before the command only `-C`, `--git-dir`, `--work-tree`,
+and `--no-pager` are accepted. Options that name a program or load settings,
+including `-c`, `--config-env`, `--exec-path`, `--upload-pack`,
+`--receive-pack`, `--exec`, and `clone --config` or `--template`, return
+`INVALID_ARGS` before any prompt.
+
+A temporary `GIT_ASKPASS` helper answers Git's password prompts. It compares the
+URL in each prompt with the approved scope, including its path, and answers only
+for HTTPS on the default port, or HTTP for a loopback scope. Any other server
+gets no answer. The wrapper also:
+
+- limits Git to the HTTPS transport, plus HTTP for a loopback scope;
+- passes `credential.username=x-access-token` and `credential.useHttpPath=true`,
+  clears configured credential helpers, and disables terminal prompting;
+- removes inherited `GIT_*` variables except author and committer identity and
+  `GIT_LFS_SKIP_SMUDGE`, along with `DEVELOPER_DIR` and `SSLKEYLOGFILE`;
+- runs Git without trace2 output, including targets from Git configuration;
+- refuses inherited variables that select another repository, such as `GIT_DIR`;
+- refuses `http.sslVerify=false` when it applies to the approved host.
+
+Repository hooks, filters, merge drivers, and other configured programs still
+run and can read the Secret from the environment. The prompt lists them on
+lines that start with `WARNING:`. Settings inside submodules are not inspected.
+There is no MCP Git wrapper.
+
+`commandContext` is an optional `exec` field:
+
+```json
+{
+  "details": ["Branch: main", "Remote: origin https://github.com/owner/repo.git (push)"],
+  "warnings": ["Repository hooks can run programs that read the credential: pre-push"],
+  "digest": "<SHA-256 of all inspected state>"
+}
+```
+
+The two lists hold at most 48 lines together, each up to 400 characters. Older
+daemons ignore the field but still display and bind the arguments. A daemon that
+supports it rejects the command `["git"]` with no arguments, which older CLIs
+send for every Git operation. Update the CLI and daemon together.
 
 ### Raw
 
@@ -924,6 +999,10 @@ caller-supplied Host, proxy token, Cookie, Authorization, the configured
 credential header if any, and the relevant connection and framing headers.
 It injects the selected cookies, a Bearer credential, or the configured
 credential header.
+An upstream `Set-Cookie` header is returned to the caller. The proxy does not
+store it or add it to later requests, for the same grant or any other. Because
+caller-supplied `Cookie` headers are stripped, a flow that depends on cookies
+set during the exchange needs another delivery mode.
 Only exact `localhost` and `127.x.x.x` loopback hosts use plaintext HTTP
 upstream; lookalike DNS names such as `localhost.example.com` use HTTPS.
 
@@ -968,6 +1047,52 @@ changes. For `add`, scope, policy, credential edit, and `rm` events, `scope`
 holds a description that names the credential or policy and the change. `issuedVia` is the approval kind, `app` for a change made in the App,
 or absent when no approval was needed; `decision` is then `n/a`. The record
 format is unchanged, so older daemons can still verify the log.
+
+### Damaged log
+
+At startup the daemon verifies `audit.log`. If verification fails, it renames
+the file without changing its contents and starts a new chain:
+
+| New name | Finding |
+|---|---|
+| `audit.log.incomplete-<time>` | Only the last record is malformed, and it has no line ending |
+| `audit.log.invalid-<time>` | Any other failure, including an unreadable file or a hash mismatch |
+
+An interrupted write leaves an incomplete last record, but so can an edit. The
+daemon reports both findings as an interrupted chain and never calls either one
+harmless. The first event of the new chain has mode `audit-recovery` and result
+`CHAIN_INTERRUPTED`. Its `scope` holds the new file name, the number of valid
+events before the damage, and the SHA-256 of the kept file. If the rename
+fails, the daemon does not start.
+
+The notice remains, including after a restart, until the kept file is moved
+out of the support directory. Older daemons refuse to start on a damaged log
+and ignore kept files.
+
+### Failed writes
+
+Operations continue when an audit record cannot be written. While writes fail,
+every response to a trusted client carries a top-level `warnings` array of
+strings. The CLI prints each warning to standard error. MCP adds a separate
+text item that starts with `WARNING:` after the tool result. Exit codes and
+`isError` do not change. Older clients ignore the field.
+
+A record is written completely or removed again, and a lost event does not
+advance the chain. When writes work again, an event with mode `audit-gap` and
+result `WRITE_FAILED` records how many events were lost, before the next event.
+The count covers the current daemon process.
+
+### Notices
+
+`status` returns current problems in `auditNotices`, and `audit --verify`
+prints them after its result. The daemon also sends the full list to the App on
+connection and whenever it changes. An empty list clears earlier notices:
+
+```json
+{"op":"audit_notice","notices":["The audit log failed verification. ..."]}
+```
+
+Older Apps ignore this frame.
 
 This design is tamper-evident within a retained file, not tamper-proof against the same user.
 

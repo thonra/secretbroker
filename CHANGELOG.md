@@ -27,6 +27,11 @@ This file records user-visible changes to SecretBroker.
   deleting it. The form never shows the current value.
 - A reusable External Loader library with Add, Edit, Duplicate, dependency-aware
   Delete, Loader defaults, and per-Secret Parse overrides.
+- **Connect Agents** in the menu bar connects Claude Code and Codex, finds
+  outdated entries such as those left from KeyBroker, and checks that the MCP
+  program starts and reaches SecretBroker. It opens once on first launch when
+  neither agent is connected, and it changes an agent's settings only through
+  that agent's own command after confirmation.
 
 ### Changed
 
@@ -60,6 +65,9 @@ This file records user-visible changes to SecretBroker.
   draft when a save fails.
 - A failed vault write leaves the credential list unchanged, both in the running
   daemon and on disk.
+- A damaged audit log no longer prevents startup. SecretBroker keeps the damaged
+  file, starts a new log, and shows in the app and CLI that the record chain is
+  interrupted.
 - Adding a credential scope, relaxing a policy, importing a login session, and
   deleting a credential now need approval in the menu-bar app when requested
   outside it. These commands fail when the app is not running, so scripts that
@@ -68,6 +76,22 @@ This file records user-visible changes to SecretBroker.
 
 ### Security
 
+- Failed audit writes now produce a warning in the app, CLI, and MCP results. A
+  gap in the log is recorded when writing resumes.
+- The reverse proxy sends only the selected credential's cookies. Cookies set by
+  an upstream response are returned to the caller and are not kept between
+  requests or grants.
+- Command approvals show the working directory and resolved program path. They
+  bind the directory, `PATH`, and the content of the program and a recognized
+  interpreter or script, in the CLI and MCP server. A command does not start if
+  any of these change during approval. Requests from older clients need approval
+  every time.
+- `secretbroker git` approvals show and bind the complete arguments, remotes,
+  branch, and repository settings. Passwords are supplied only to servers in the
+  approved scope. Options that run other programs are refused, and hooks or
+  filters that will run are called out in the approval panel. The command now
+  accepts remote operations only, over HTTPS, and requires a matching CLI and
+  daemon version.
 - The audit log now records credential additions, scope and policy changes, and
   releases, including changes that were denied.
 - Replacing a stored Secret's value or changing how it is delivered clears reusable

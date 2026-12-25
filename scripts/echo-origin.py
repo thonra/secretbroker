@@ -11,6 +11,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if self.path.startswith("/set-cookie"):
+            self.send_header("Set-Cookie", "origin_session=from-origin; Path=/")
         self.end_headers()
         self.wfile.write(body)
 

@@ -104,6 +104,8 @@ intentionally.
 The installer refuses ad-hoc signing. If it finds `dev-master.key`, it stops
 without copying the plaintext key or its vault into a backup.
 It does not change Codex, Claude Code, or another MCP host configuration.
+The App changes an agent's configuration only from **Connect Agents**, after you
+confirm the exact commands.
 
 ## Development startup
 
@@ -134,6 +136,34 @@ The smoke test creates an isolated temporary support directory.
 their debug behavior with real credentials.
 
 ## Connect an MCP host
+
+### From the app
+
+Choose **Connect Agents** from the menu bar. The window also opens once by
+itself if neither Claude Code nor Codex is connected; choose **Skip for Now** to
+continue without connecting.
+
+For each agent, the window shows one of these results:
+
+| Result | Meaning |
+| --- | --- |
+| Ready | The entry points to the installed MCP program. The program started, completed the MCP handshake, listed its tools, and reached SecretBroker. |
+| Not connected | The agent has no SecretBroker entry. Choose **Connect**. |
+| Needs repair | An entry is outdated, turned off, or points to the wrong program. The window gives the reason. Choose **Repair**. |
+| Registered, but… | The entry is correct, but the program or the SecretBroker service did not respond. |
+| Command not found | SecretBroker could not find `claude` or `codex`. Copy the command shown and run it in Terminal. |
+| Settings could not be read | The agent's settings are damaged or its command failed. SecretBroker offers no change. |
+
+**Connect** and **Repair** show the exact commands and the settings file they
+change. Nothing runs until you confirm. SecretBroker uses the agent's own
+`mcp add` and `mcp remove` commands and does not edit the file itself.
+
+The check covers only user-level entries named `secretbroker` or `keybroker`,
+the name used before the rename. It ignores other entries and does not inspect
+project-level settings or sessions that are already open. Start a new agent
+session after a change.
+
+To register the server yourself, use the commands below.
 
 ### Codex CLI
 
@@ -521,6 +551,19 @@ construct an `Authorization` header. For a Secret-backed HTTP request, use
 `grant`, or run a trusted script that reads the injected environment variable
 and constructs the request.
 
+The approval panel shows the working directory and the absolute path of the
+program that will run. When it can identify them, it also shows a script's
+interpreter, the script passed to an interpreter such as `python3`, or the
+program started by `env`. A reusable approval applies only while the command,
+directory, `PATH`, and the content of those files stay the same. SecretBroker
+checks them again after approval and does not start the command if anything
+changed.
+
+SecretBroker does not track libraries, modules, configuration, data files, or
+other programs that the command loads or starts, and it does not check
+environment variables other than `PATH` and `DEVELOPER_DIR`. A small interval
+remains between the final check and the moment macOS opens the program.
+
 The child runs with your macOS user's permissions. The default five-minute
 grant TTL controls cleanup of broker-owned files, with a periodic sweep after
 expiry. It sets no time limit on the process. CLI stdout and stderr go to the
@@ -577,6 +620,10 @@ agent's HTTP tool as data that can enter the model context. Redirects return to
 the caller for handling. The proxy handles HTTP requests. WebSockets are
 unsupported.
 
+The proxy sends only the cookies stored in the selected credential. It returns
+an upstream `Set-Cookie` header to the caller but does not remember it for later
+requests.
+
 The defaults are five minutes and one request per grant. The proxy consumes
 one use when it admits a request, before it contacts the upstream. The limit
 counts requests even if the upstream fails. One request can perform any
@@ -599,12 +646,24 @@ secretbroker git --scope github.com -- \
   clone https://github.com/owner/repository.git
 ```
 
-Use a Secret containing a token the Git server accepts. The CLI requests
-`exec` approval for the generic command `git`, sets the token in Git's
-environment, and uses a temporary `GIT_ASKPASS` program. The approval panel
-shows `git`; check the remote URL and arguments in the invoking command before
-approving. The scope selects the credential. Git itself handles the remote
-connection.
+Use a Secret containing a token the Git server accepts. The approval panel
+shows the complete Git command, the working directory, the Git program, the
+current branch, and the repository's remotes. A reusable approval applies only to the same arguments and the same
+repository settings, remotes, branch, and hooks.
+
+Git receives the token only for servers inside the approved scope. If a remote,
+redirect, or submodule points to another host, Git gets no password for it.
+Remotes must use HTTPS on the default port.
+
+The command accepts `clone`, `fetch`, `pull`, `push`, `ls-remote`,
+`remote update|show|prune|set-head`, `submodule update`, and
+`lfs fetch|pull|push`. Run local commands such as `git status` without
+SecretBroker. Options that load settings or run other programs, such as `-c` and
+`--exec-path`, are refused.
+
+Repository hooks and configured filters still run, and they can read the token.
+The panel lists them on lines that start with **WARNING**. Check those lines
+before approving, and choose **Deny** if you do not recognize an entry.
 
 ### Select an account
 
@@ -686,6 +745,17 @@ secretbroker audit --since 1h
 secretbroker audit --verify
 secretbroker panic
 ```
+
+If the audit log is damaged when the app starts, SecretBroker keeps it under a
+new name in `~/Library/Application Support/SecretBroker` and starts a new log.
+The menu-bar icon changes to a warning triangle, and the menu shows **Audit Log
+Needs Attention**. The record chain is interrupted at that point. A power loss
+or full disk can leave an incomplete last record, but so can an edit, so review
+the kept file. Move it elsewhere to dismiss the notice after the next restart.
+
+If a record cannot be written, for example because the disk is full, the
+operation still completes. The app, the CLI, and MCP results show a warning.
+Free up space or fix the file's permissions to resume recording.
 
 The log records credential, scope, and policy changes, including denied ones,
 as well as credential use.

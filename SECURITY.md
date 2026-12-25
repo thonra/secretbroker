@@ -61,7 +61,10 @@ SecretBroker does not defend against:
 - continued access to credentials, files, or responses already copied before
   [revocation](docs/guide.md#audit-and-emergency-revocation);
 - compromise of the browser profile, login Keychain, daemon process, or signing identity;
-- deletion or wholesale replacement of the audit log by a process with filesystem access.
+- deletion or wholesale replacement of the audit log by a process with filesystem access,
+  or removal of a kept damaged log and its notice;
+- operations that complete while the audit log cannot be written. They produce a
+  warning but no record.
 
 Command-provider recipes are user-approved code that runs with the current
 macOS user's permissions. When Parse is configured, SecretBroker pipes at most
@@ -71,6 +74,12 @@ attempt in child processes and receives the final plaintext directly. If the
 flow needs Sign-in commands, the signed CLI helper reruns Credential → Parse
 after Sign-in and sends the final plaintext to the daemon over its authenticated
 provider connection. Neither path returns the value through MCP.
+
+For `exec`, the signed client resolves the working directory, the program, and a
+recognized interpreter or script. The approval displays their paths and binds
+their content and `PATH`. The client verifies them again just before launch.
+This does not cover code the program loads later, other environment variables, or
+a replacement in the brief interval between that check and the launch.
 
 An `exec` value lasts for one request. A proxy value remains in broker memory
 until release, expiry, use exhaustion, or panic. **Test Command** follows the

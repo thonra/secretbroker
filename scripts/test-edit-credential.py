@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise App-only edits to a stored Secret with synthetic data."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -137,7 +138,18 @@ def run(directory):
                 envNames=["OLD_TOKEN"],
             ))["credentials"][0]["id"]
             prompted("once", op="policy_set", scope=scope, policyMode="session")
-            execute = {"op": "exec", "scope": scope, "command": ["/usr/bin/true"]}
+            # Reusable approvals require the client to bind the program and directory.
+            program = "/usr/bin/true"
+            digest = hashlib.sha256(Path(program).read_bytes()).hexdigest()
+            target = {
+                "workingDirectory": "/", "environmentDigest": hashlib.sha256().hexdigest(),
+                "files": [{
+                    "role": "Program", "path": program, "resolvedPath": program, "digest": digest,
+                }],
+            }
+            execute = {
+                "op": "exec", "scope": scope, "command": [program], "commandTarget": target
+            }
             grant = {"op": "grant", "scope": scope, "maxUses": 5}
 
             fails_with(
@@ -267,8 +279,21 @@ def run(directory):
             succeeds(edit(name="distinct"))
             succeeds(edit(name="Distinct"))
             assert stored()["name"] == "Distinct"
-            approver.close()
             print("PASS: an existing duplicate can change its value or take an unused name")
+
+            audit = home / "audit.log"
+            audit.chmod(0o400)
+            response = succeeds(edit(value="unrecorded-value"))
+            assert "audit log could not be written" in response["warnings"][0], response
+            notice = approver.read()
+            assert notice["op"] == "audit_notice" and "not recorded" in notice["notices"][0], notice
+            audit.chmod(0o600)
+            edit(header="X-Recorded")
+            assert "warnings" not in succeeds(edit(header=""))
+            modes = [e["mode"] for e in succeeds(rpc(op="audit"))["audit"]]
+            assert modes[-3:] == ["audit-gap", "credential-update", "credential-update"], modes
+            approver.close()
+            print("PASS: an edit that cannot be audited warns the caller and the App")
         finally:
             daemon.terminate()
             daemon.wait(timeout=5)

@@ -107,7 +107,7 @@ for item in "scope-add demo" "policy-set each-time" "import login.example" "rm d
     audited "$1" denied APPROVAL_DENIED "$2"
 done
 grep -q 'be used for: two.example' "$LOG"
-grep -q 'Host any other, client any other: each-time to session' "$LOG"
+grep -q 'Any other host, any other client: each-time to session' "$LOG"
 grep -q 'Permanently delete credential “demo” (one.example)' "$LOG"
 echo "PASS: four prompts, four audited denials, no change"
 

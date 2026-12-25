@@ -22,6 +22,11 @@ final class ProxyServer {
     let cfg = URLSessionConfiguration.ephemeral
     cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
     cfg.timeoutIntervalForRequest = 30
+    // One session serves every grant. An ephemeral session still keeps an
+    // in-memory jar, so origin cookies must be neither stored nor replayed.
+    cfg.httpCookieStorage = nil
+    cfg.httpCookieAcceptPolicy = .never
+    cfg.httpShouldSetCookies = false
     self.session = URLSession(configuration: cfg, delegate: blocker, delegateQueue: nil)
   }
 
