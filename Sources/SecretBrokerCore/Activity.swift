@@ -42,6 +42,8 @@ public struct AuditDetails: Codable, Sendable, Equatable {
   public var expiresAt: Date?
   public var limits: [UseLimit]?
   /// Why access ended: `released`, `ended-by-user`, `expired`, or `used-up`.
+  /// A task can also be `replaced`, `agent-exited`, `credential-changed`, or
+  /// `revoked`.
   public var endReason: String?
   /// True when the request changed nothing, such as ending an unknown grant.
   public var unchanged: Bool?
@@ -50,11 +52,14 @@ public struct AuditDetails: Codable, Sendable, Equatable {
   /// Every credential of a request that used several. `credentialName` then
   /// joins their names, and the event has no `credentialSetID`.
   public var credentials: [CredentialUse]?
+  /// The task that an event belongs to, and the push it describes.
+  public var task: TaskInfo?
 
   public init(
     credentialName: String? = nil, operation: String? = nil, reusedApproval: Bool? = nil,
     expiresAt: Date? = nil, limits: [UseLimit]? = nil, endReason: String? = nil,
-    unchanged: Bool? = nil, notShown: Bool? = nil, credentials: [CredentialUse]? = nil
+    unchanged: Bool? = nil, notShown: Bool? = nil, credentials: [CredentialUse]? = nil,
+    task: TaskInfo? = nil
   ) {
     self.credentialName = credentialName
     self.operation = operation
@@ -65,6 +70,7 @@ public struct AuditDetails: Codable, Sendable, Equatable {
     self.unchanged = unchanged
     self.notShown = notShown
     self.credentials = credentials
+    self.task = task
   }
 }
 
@@ -104,6 +110,8 @@ public struct ActiveGrant: Codable, Sendable, Equatable {
   public static let grantKind = "grant"
   /// A remembered approval that lets an identical request proceed.
   public static let rememberedKind = "remembered-approval"
+  /// An approved task, which `task` describes.
+  public static let taskKind = "task"
 
   /// Passed to `release` as `grantID` to end this item.
   public var id: String
@@ -120,11 +128,12 @@ public struct ActiveGrant: Codable, Sendable, Equatable {
   public var limits: [UseLimit]
   /// Every credential of access that covers several.
   public var credentials: [CredentialUse]?
+  public var task: TaskInfo?
 
   public init(
     id: String, kind: String, credentialName: String, scope: String, mode: String,
     operation: String?, client: ClientIdentity, startedAt: Date, expiresAt: Date?,
-    limits: [UseLimit] = [], credentials: [CredentialUse]? = nil
+    limits: [UseLimit] = [], credentials: [CredentialUse]? = nil, task: TaskInfo? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -137,6 +146,7 @@ public struct ActiveGrant: Codable, Sendable, Equatable {
     self.expiresAt = expiresAt
     self.limits = limits
     self.credentials = credentials
+    self.task = task
   }
 }
 
@@ -159,10 +169,13 @@ public struct GrantsChanged: Codable, Sendable, Equatable {
   public var count: Int
   /// When the count next drops without another message.
   public var nextExpiry: Date?
+  /// One line about the task that ended last.
+  public var endedTask: String?
 
-  public init(count: Int, nextExpiry: Date?) {
+  public init(count: Int, nextExpiry: Date?, endedTask: String? = nil) {
     self.count = count
     self.nextExpiry = nextExpiry
+    self.endedTask = endedTask
   }
 }
 
@@ -269,7 +282,7 @@ extension AuditEvent {
       return details?.notShown == true ? nil : .refusal
     case "approved":
       switch issuedVia {
-      case nil, "auto", "daemon": return .use
+      case nil, "auto", "daemon", "task": return .use
       case "session", "window":
         // Without the detail, a reused approval looks like a new one.
         return ["exec", "state", "proxy"].contains(mode)
@@ -282,7 +295,7 @@ extension AuditEvent {
     if mode == "start-failed" { return .change }
     guard result == "OK", details?.unchanged != true else { return nil }
     if mode == "release" { return scope == "-" ? nil : .use }
-    if ["expire", "panic"].contains(mode) || decision == "completed" { return .use }
+    if ["expire", "panic", "task-end"].contains(mode) || decision == "completed" { return .use }
     return ["add", "rm"].contains(mode) || mode.contains("scope-")
       || mode.hasPrefix("credential-") ? .credential : .change
   }
@@ -294,7 +307,8 @@ extension AuditEvent {
     case "timed-out", "cancelled", "failed": return .failed
     default: break
     }
-    if ["release", "expire", "panic"].contains(mode) { return .ended }
-    return ["OK", "STARTED", "TERMINAL_REQUIRED"].contains(result) ? .allowed : .failed
+    if ["release", "expire", "panic", "task-end"].contains(mode) { return .ended }
+    return ["OK", "STARTED", "TERMINAL_REQUIRED", "UP_TO_DATE"].contains(result)
+      ? .allowed : .failed
   }
 }

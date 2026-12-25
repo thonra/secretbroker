@@ -44,6 +44,9 @@ public enum ActivityText {
     case "external-loader-rm": return "Delete a loader"
     case "release", "expire": return "Access ended"
     case "panic": return "Revoke all grants"
+    case "task-start": return "Start a task"
+    case "task-push": return "Push to GitHub"
+    case "task-end": return "Task ended"
     case "audit-recovery": return "Audit log interrupted"
     case "audit-gap": return "Some activity was not recorded"
     case "start-failed": return "SecretBroker could not start"
@@ -57,6 +60,10 @@ public enum ActivityText {
       case "expired": return "The time limit was reached."
       case "used-up": return "All allowed requests were used."
       case "ended-by-user": return "You ended this access."
+      case "replaced": return "The agent started a new task."
+      case "agent-exited": return "The agent quit or reconnected."
+      case "credential-changed": return "The credential was changed or deleted."
+      case "revoked": return "All access was withdrawn."
       default:
         return event.mode == "panic"
           ? "All access was withdrawn." : "The requester finished using this access."
@@ -71,6 +78,9 @@ public enum ActivityText {
     if event.decision == "timed-out" { return "It took too long and was stopped." }
     if event.decision == "cancelled" { return "It was cancelled before it finished." }
     switch event.result {
+    case "STARTED" where event.mode == "task-push": return "The push was about to start."
+    case _ where event.mode == "task-push" && TaskPushResult(rawValue: event.result) != nil:
+      return push(TaskPushResult(rawValue: event.result)!)
     case "OK" where event.mode == "credential-update":
       return "Saved. Earlier access to this credential ended."
     case "OK":
@@ -87,6 +97,17 @@ public enum ActivityText {
     case "START_FAILED": return "The service stopped before it could answer requests."
     case "WRITE_FAILED": return "The audit log could not be written at that time."
     default: return "It could not be completed."
+    }
+  }
+
+  public static func push(_ result: TaskPushResult) -> String {
+    switch result {
+    case .pushed: return "The branch was updated."
+    case .upToDate: return "The branch already had this commit."
+    case .rejected: return "GitHub refused the push. The branch did not change."
+    case .unknown:
+      return "The push was sent, but GitHub's answer did not arrive. Check the branch on GitHub."
+    case .notSent: return "Nothing was sent to GitHub."
     }
   }
 
@@ -107,6 +128,7 @@ public enum ActivityText {
         : "Approved until SecretBroker quits."
     case "auto": return "Allowed by a policy without asking."
     case "app": return "Confirmed in the SecretBroker app."
+    case "task": return "Allowed by the task you approved."
     case "daemon": return "SecretBroker did this by itself."
     default: return "Approved for this request only."
     }
@@ -210,7 +232,8 @@ public enum ActivityText {
   public static func uses(_ limits: [UseLimit]) -> String? {
     guard !limits.isEmpty else { return nil }
     return limits.map {
-      "\($0.remaining) of \($0.max) \(sanitizedDisplay($0.operation))\($0.max == 1 ? "" : "s") left"
+      let plural = $0.max == 1 ? "" : $0.operation == TaskLimits.pushOperation ? "es" : "s"
+      return "\($0.remaining) of \($0.max) \(sanitizedDisplay($0.operation))\(plural) left"
     }.joined(separator: ", ")
   }
 

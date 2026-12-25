@@ -9,9 +9,10 @@ public enum BrokerRPCClient {
 
   public static func send(
     _ request: RPCRequest, clientLabel: String?,
-    capabilities: [String] = acquisitionCapabilities
+    capabilities: [String] = acquisitionCapabilities, cancelled: (() -> Bool)? = nil
   ) throws -> RPCResponse {
-    try exchange(request, clientLabel: clientLabel, capabilities: capabilities)
+    try exchange(
+      request, clientLabel: clientLabel, capabilities: capabilities, cancelled: cancelled)
   }
 
   private static func exchange(
@@ -56,6 +57,17 @@ public enum BrokerRPCClient {
           requestID: "-")
       }
     }
+    if request.op.hasPrefix("task_") {
+      let daemon = try? WireJSON.decoder.decode(HelloOK.self, from: greeting)
+      guard daemon?.capabilities?.contains(Contract.taskApprovalCapability) == true else {
+        return .failure(
+          SBError(
+            .invalidArgs,
+            "the running SecretBroker service does not support tasks. Update SecretBroker and "
+              + "reopen the app. Single operations still work."),
+          requestID: "-")
+      }
+    }
     guard sbWriteLine(fd, try WireJSON.encoder.encode(request)) else {
       if cancelled?() == true { throw cancellationError }
       throw SBError(.daemonUnavailable, "daemon handshake failed")
@@ -76,6 +88,15 @@ public enum BrokerRPCClient {
         var release = RPCRequest(op: "release")
         release.grantID = grant.grantID
         _ = try? exchange(release, clientLabel: clientLabel, capabilities: capabilities, timeout: 2)
+      } else if request.op == "task_start", result.task != nil {
+        // The agent no longer expects this task.
+        _ = try? exchange(
+          RPCRequest(op: "task_end"), clientLabel: clientLabel, capabilities: capabilities,
+          timeout: 2)
+      } else if let ticket = result.pushTicket {
+        var end = RPCRequest(op: "task_push_result")
+        end.pushID = ticket.id
+        _ = try? exchange(end, clientLabel: clientLabel, capabilities: capabilities, timeout: 2)
       } else if let acquisition = result.acquisition, request.op != "acquisition_status" {
         cancelAcquisition(acquisition.id, clientLabel: clientLabel, capabilities: capabilities)
       }

@@ -167,13 +167,22 @@ public struct ApprovalRequest: Codable, Sendable {
   /// Every credential of a request that uses several. `scope` and
   /// `credentialName` then join them for display.
   public var credentials: [CredentialUse]?
+  /// What a `task-start` or `task-push` window describes.
+  public var task: TaskInfo?
+  /// `task-start`: times in seconds the user can choose, longest last. It is
+  /// also the preselected one.
+  public var taskDurations: [Int]?
+  /// `task-start`: the running task that this one ends.
+  public var taskReplaces: String?
+
   public init(
     id: String, scope: String, clientLabel: String?, mode: String,
     sensitive: Bool, credentialName: String,
     allowedGrants: [String], defaultWindowSecs: Int, reuseShared: Bool? = nil,
     kind: String = "release", summary: String? = nil, clientIdentity: String? = nil,
     deadline: Date? = nil, grantTTLSeconds: Int? = nil, grantMaxUses: Int? = nil,
-    credentials: [CredentialUse]? = nil
+    credentials: [CredentialUse]? = nil, task: TaskInfo? = nil, taskDurations: [Int]? = nil,
+    taskReplaces: String? = nil
   ) {
     self.id = id
     self.scope = scope
@@ -191,6 +200,9 @@ public struct ApprovalRequest: Codable, Sendable {
     self.grantTTLSeconds = grantTTLSeconds
     self.grantMaxUses = grantMaxUses
     self.credentials = credentials
+    self.task = task
+    self.taskDurations = taskDurations
+    self.taskReplaces = taskReplaces
   }
 }
 
@@ -213,7 +225,13 @@ public struct ApprovalDecision: Codable, Sendable {
   public var approved: Bool
   public var grantScope: String
   public var windowSecs: Int?
-  public init(id: String, approved: Bool, grantScope: String = "once", windowSecs: Int? = nil) {
+  /// `task-start`: the operations the user left checked.
+  public var operations: [String]?
+  public init(
+    id: String, approved: Bool, grantScope: String = "once", windowSecs: Int? = nil,
+    operations: [String]? = nil
+  ) {
+    self.operations = operations
     self.id = id
     self.approved = approved
     self.grantScope = grantScope
@@ -324,6 +342,10 @@ public struct RPCRequest: Codable, Sendable {
   public var expectedRevision: String?
   public var acquisitionID: String?
   public var acquisitionMessage: String?
+  // MCP only: tasks
+  public var task: TaskStart?  // task_start
+  public var push: TaskPushStart?  // task_push
+  public var pushID: String?  // task_push_result
 
   public init(op: String) { self.op = op }
 }
@@ -369,6 +391,11 @@ public struct RPCResponse: Codable, Sendable {
   public var externalLoaders: [ExternalLoaderMeta]?
   public var externalRecordRevision: String?
   public var panic: PanicResult?
+  /// Tasks: the task, with the push that the request was about.
+  public var task: TaskInfo?
+  public var taskExpiresAt: Date?
+  public var taskLimits: [UseLimit]?
+  public var pushTicket: TaskPushTicket?
 
   public var message: String?  // human-friendly note for management ops
   /// Problems that did not stop the operation, such as a failed audit write.
