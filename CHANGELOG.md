@@ -67,6 +67,9 @@ This file records user-visible changes to SecretBroker.
 
 - Failed audit writes now produce a warning in the app, CLI, and MCP results. A
   gap in the log is recorded when writing resumes.
+- The reverse proxy sends only the selected credential's cookies. Cookies set by
+  an upstream response are returned to the caller and are not kept between
+  requests or grants.
 - Oversized protocol frames are rejected.
 - Vault corruption, socket write failures, and malformed requests fail closed.
 - Provider executables are resolved to absolute paths, permission-checked,
