@@ -37,6 +37,7 @@ final class Broker {
   private let externalLoaderManager: ExternalSecretManager
   private let proxyPort: Int
   private let proxyStore: ProxyGrantStore
+  private let registry: ApproverRegistry
 
   init(
     vault: Vault, externalStore: ExternalSecretStore, policies: PolicyStore,
@@ -53,6 +54,11 @@ final class Broker {
     self.externalLoaderManager = externalLoaderManager
     self.proxyPort = proxyPort
     self.proxyStore = proxyStore
+    self.registry = registry
+    proxyStore.onUsedUp = { [weak self] in
+      guard let self else { return }
+      self.brokerState.withLock { self.sweepGrants() }
+    }
     startReaper()
   }
 
@@ -64,11 +70,140 @@ final class Broker {
       while true {
         Thread.sleep(forTimeInterval: TimeInterval(interval))
         guard let self else { return }
-        self.brokerState.withLock {
-          self.discardGrantMaterials(self.grants.expireStale())
-        }
+        self.brokerState.withLock { self.sweepGrants() }
       }
     }
+  }
+
+  /// Ends and records grants and remembered approvals that expired or ran out
+  /// of uses.
+  private func sweepGrants() {
+    let now = Date()
+    let remaining = proxyStore.remainingUses
+    let ended = grants.remove { issued in
+      issued.grant.expiresAt <= now
+        || (issued.grant.mode == GrantMode.proxy.rawValue
+          && remaining[issued.grant.grantID] == nil)
+    }
+    for issued in ended {
+      let grant = issued.grant
+      let expired = grant.expiresAt <= now
+      // A used-up proxy grant holds nothing, and its ID must keep answering 410.
+      if expired { discardGrantMaterials([grant.grantID]) }
+      audit.append(
+        client: issued.client, scope: grant.scope, mode: "expire", decision: "n/a",
+        issuedVia: grant.issuedVia, grantID: grant.grantID,
+        credentialSetID: grant.credentialSetID, rawExposure: false, result: "OK",
+        requestID: shortID(),
+        details: AuditDetails(
+          credentialName: issued.credentialName, operation: issued.operation,
+          expiresAt: grant.expiresAt,
+          limits: issued.limits(remaining: remaining[grant.grantID]),
+          endReason: expired ? "expired" : "used-up"))
+    }
+    for approval in approval.removeExpired(now: now) {
+      auditRemembered(
+        approval, client: approval.client, mode: "expire", reason: "expired", rid: shortID())
+    }
+    publishGrants()
+  }
+
+  private func auditRemembered(
+    _ approval: Approval.Remembered, client: ClientIdentity, mode: String, reason: String,
+    rid: String
+  ) {
+    audit.append(
+      client: client, scope: approval.scope, mode: mode, decision: "n/a",
+      issuedVia: approval.issuedVia, grantID: approval.id,
+      credentialSetID: approval.credentialID, rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(
+        credentialName: approval.credentialName, operation: approval.operation,
+        expiresAt: approval.expiresAt, endReason: reason))
+  }
+
+  /// Everything that currently works without another approval, newest first.
+  private func activeGrants() -> [ActiveGrant] {
+    let now = Date()
+    let remaining = proxyStore.remainingUses
+    let issued = grants.all.compactMap { issued -> ActiveGrant? in
+      let grant = issued.grant
+      let uses = remaining[grant.grantID]
+      guard grant.expiresAt > now, grant.mode != GrantMode.proxy.rawValue || uses != nil
+      else { return nil }
+      return ActiveGrant(
+        id: grant.grantID, kind: ActiveGrant.grantKind, credentialName: issued.credentialName,
+        scope: grant.scope, mode: grant.mode, operation: issued.operation, client: issued.client,
+        startedAt: issued.startedAt, expiresAt: grant.expiresAt,
+        limits: issued.limits(remaining: uses))
+    }
+    let remembered = approval.remembered.filter { $0.expiresAt.map { $0 > now } ?? true }.map {
+      ActiveGrant(
+        id: $0.id, kind: ActiveGrant.rememberedKind, credentialName: $0.credentialName,
+        scope: $0.scope, mode: $0.mode, operation: $0.operation, client: $0.client,
+        startedAt: $0.startedAt, expiresAt: $0.expiresAt)
+    }
+    return (issued + remembered).sorted {
+      ($0.startedAt, $0.id) > ($1.startedAt, $1.id)
+    }
+  }
+
+  private func publishGrants() {
+    let active = activeGrants()
+    registry.publish(
+      GrantsChanged(count: active.count, nextExpiry: active.compactMap(\.expiresAt).min()))
+  }
+
+  private func listGrants(_ rid: String) -> RPCResponse {
+    let active = activeGrants()
+    var bytes = 0
+    // Stay below the wire frame limit; `count` still covers every grant.
+    let listed = active.prefix { (grant: ActiveGrant) -> Bool in
+      let operationBytes: Int = grant.operation?.utf8.count ?? 0
+      let labelBytes: Int = grant.client.declaredLabel?.utf8.count ?? 0
+      bytes += 2_048 + grant.scope.utf8.count
+      bytes += operationBytes + labelBytes
+      return bytes < 500_000
+    }.map { grant in
+      var grant = grant
+      grant.client.capabilities = nil
+      return grant
+    }
+    var r = RPCResponse(ok: true, requestID: rid)
+    r.activeGrants = ActiveGrantList(
+      grants: listed, count: active.count, nextExpiry: active.compactMap(\.expiresAt).min())
+    return r
+  }
+
+  /// The approved text with every credential value the daemon knows masked.
+  /// Values of on-demand credentials are known only after they are loaded.
+  private func maskedOperation(_ summary: String, token: String?, cookies: [Cookie]) -> String {
+    let masked = valueMask(token: token, cookies: cookies).apply(to: summary)
+    guard masked.utf8.count > AuditDetails.maxOperationBytes else { return masked }
+    return String(decoding: masked.utf8.prefix(AuditDetails.maxOperationBytes), as: UTF8.self) + "…"
+  }
+
+  /// The caller with the same values masked in the name it gave. Shortened only
+  /// afterwards, so that no part of a value remains.
+  private func maskedClient(
+    _ client: ClientIdentity, token: String? = nil, cookies: [Cookie] = []
+  ) -> ClientIdentity {
+    guard let label = client.declaredLabel, !label.isEmpty else { return client }
+    var client = client
+    client.declaredLabel = shortenedText(
+      valueMask(token: token, cookies: cookies).apply(to: label),
+      bytes: ActivityText.maxNameBytes)
+    return client
+  }
+
+  private func valueMask(token: String?, cookies: [Cookie]) -> ValueMask {
+    let stored = vault.all
+    let secrets =
+      stored.compactMap(\.tokenValue) + [token].compactMap { $0 }
+      + externalStore.all.compactMap(externalLoaderManager.cachedValue(for:))
+    // Very short cookies are settings such as "1", and masking them would
+    // make every record unreadable.
+    let cookieValues = (stored.flatMap(\.cookies) + cookies).map(\.value).filter { $0.count >= 4 }
+    return ValueMask(secrets + cookieValues)
   }
 
   func startExternalSecretLifecycle() {
@@ -156,10 +291,19 @@ final class Broker {
       if req.op == "acquisition_status" {
         return try acquisitionStatus(req, client, rid)
       }
-      let context = brokerState.withLock { brokerState.request(disconnected: disconnected) }
+      // Reading a long log must not delay other requests, such as panic.
+      if req.op == "audit" { return try auditList(req, rid) }
+      let (context, client) = brokerState.withLock {
+        // `whoami` answers anyone, so it must not reveal whether a value matches.
+        (
+          brokerState.request(disconnected: disconnected),
+          req.op == "whoami" ? client : maskedClient(client)
+        )
+      }
       let prepared = try prepare(req, client: client)
       return try brokerState.withLock {
         try context.check()
+        defer { publishGrants() }
         switch prepared {
         case .addCommand(let value): return try addCommandCredential(value, client, rid, context)
         case .testCommand(let value): return try startCommandTest(value, client, rid, context)
@@ -191,7 +335,7 @@ final class Broker {
     case "whoami": return whoami(client, rid)
     case "scopes": return scopes(rid)
     case "list": return list(rid)
-    case "audit": return auditList(req, rid)
+    case "list_grants": return listGrants(rid)
     case "panic": return panic(client, rid)
     case "import_chrome": return try importChrome(req, client, rid, context)
     case "request_scope": return try requestScope(req, client, rid, context)
@@ -223,7 +367,10 @@ final class Broker {
 
   func abandon(_ request: RPCRequest, response: RPCResponse, client: ClientIdentity) {
     if let grant = response.grant {
-      brokerState.withLock { discardGrant(grant.grantID) }
+      brokerState.withLock {
+        discardGrant(grant.grantID)
+        publishGrants()
+      }
     }
     if let acquisition = response.acquisition,
       request.op != "acquisition_status", request.op != "acquisition_cancel"
@@ -248,7 +395,7 @@ final class Broker {
     r.status = StatusInfo(
       server: Contract.serverName, contract: Contract.version,
       vaultState: "unlocked", credentialCount: vault.count + externalStore.count,
-      activeGrants: grants.activeCount,
+      activeGrants: activeGrants().filter { $0.kind == ActiveGrant.grantKind }.count,
       activeAcquisitions: acquisitions.activeCount + externalLoaderManager.activeCount)
     let notices = audit.notices
     r.status?.auditNotices = notices.isEmpty ? nil : notices
@@ -300,18 +447,38 @@ final class Broker {
     return r
   }
 
-  private func auditList(_ req: RPCRequest, _ rid: String) -> RPCResponse {
+  private func auditList(_ req: RPCRequest, _ rid: String) throws -> RPCResponse {
     var r = RPCResponse(ok: true, requestID: rid)
     if req.verify == true {
       let v = audit.verify()
+      let older = audit.verifyOlder()
+      r.auditChain = AuditChain(
+        intact: v.ok && older.allSatisfy(\.ok),
+        verifiedEvents: older.reduce(v.count) { $0 + $1.count })
       r.message =
         v.ok
         ? "audit chain OK (\(v.count) event(s))"
         : "TAMPER DETECTED at event #\(v.brokenAt ?? -1) (\(v.count) valid before it)"
+      for log in older where !log.ok {
+        r.message! += "\nTAMPER DETECTED in the older log \(log.name) at event #\(log.count)"
+      }
       for notice in audit.notices { r.message! += "\nWARNING: \(notice)" }
       return r
     }
-    r.audit = audit.read(sinceSeconds: req.since.flatMap(parseDuration))
+    let since = req.since.flatMap(parseDuration)
+    guard let limit = req.limit else {
+      r.audit = audit.read(sinceSeconds: since)
+      return r
+    }
+    let outcome = try req.outcome.map { value in
+      guard let outcome = AuditOutcome(rawValue: value) else {
+        throw SBError(.invalidArgs, "unknown audit outcome '\(sanitizedDisplay(value))'")
+      }
+      return outcome
+    }
+    r.auditPage = try audit.page(
+      limit: min(max(limit, 1), 200), cursor: req.cursor, sinceSeconds: since,
+      credentialID: req.credentialSetID, outcome: outcome)
     return r
   }
 
@@ -336,11 +503,16 @@ final class Broker {
   // MARK: - management ops
 
   private func panic(_ client: ClientIdentity, _ rid: String) -> RPCResponse {
+    let hadAccess = !approval.remembered.isEmpty
     let result = revokeAll(message: "cancelled by panic", shuttingDown: false).result
+    let unchanged =
+      !hadAccess && result.revokedGrants == 0 && result.revokedProxyGrants == 0
+      && result.cancelledAcquisitions == 0 && result.clearedExternalSecrets == 0
     audit.append(
       client: client, scope: "*", mode: "panic", decision: "n/a",
       issuedVia: nil, grantID: nil, credentialSetID: nil,
-      rawExposure: false, result: "OK", requestID: rid)
+      rawExposure: false, result: "OK", requestID: rid,
+      details: unchanged ? AuditDetails(unchanged: true) : nil)
     var r = RPCResponse(ok: true, requestID: rid)
     r.panic = result
     r.message =
@@ -418,9 +590,11 @@ final class Broker {
     }
     try vault.add(cs)
     audit.append(
-      client: client, scope: scopeStr, mode: "import", decision: "approved",
+      client: maskedClient(client, cookies: cookies), scope: scopeStr, mode: "import",
+      decision: "approved",
       issuedVia: issuedVia, grantID: nil, credentialSetID: cs.id,
-      rawExposure: false, result: "OK", requestID: rid)
+      rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: cs.name))
     var r = RPCResponse(ok: true, requestID: rid)
     r.credentials = [CredentialMeta(from: cs)]
     r.message =
@@ -470,9 +644,11 @@ final class Broker {
       live: LiveCookieSource(browser: browser.rawValue, profile: profile))
     try vault.add(cs)
     audit.append(
-      client: client, scope: scopeStr, mode: "import", decision: "approved",
+      client: maskedClient(client, cookies: cookies), scope: scopeStr, mode: "import",
+      decision: "approved",
       issuedVia: issuedVia, grantID: nil, credentialSetID: cs.id,
-      rawExposure: false, result: "OK", requestID: rid)
+      rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: cs.name))
     var r = RPCResponse(ok: true, requestID: rid)
     r.credentials = [CredentialMeta(from: cs)]
     r.importedCookies = names
@@ -502,8 +678,9 @@ final class Broker {
       injectHeader: header)
     try vault.add(cs)
     auditManagement(
-      client: client, rid: rid, subject: credentialSubject(validatedName, scopes), mode: "add",
-      credentialID: cs.id, issuedVia: nil)
+      client: maskedClient(client), rid: rid,
+      subject: credentialSubject(validatedName, scopes), mode: "add",
+      credentialID: cs.id, name: validatedName, issuedVia: nil)
     var r = RPCResponse(ok: true, requestID: rid)
     r.credentials = [CredentialMeta(from: cs)]
     r.message =
@@ -559,11 +736,11 @@ final class Broker {
     if header != existing.injectHeader { changes.append("change proxy header") }
     func record(_ result: String) {
       auditManagement(
-        client: client, rid: rid,
+        client: maskedClient(client, token: value), rid: rid,
         subject: credentialSubject(existing.name, existing.scopes) + " "
           + changes.joined(separator: ", "),
         mode: deliveryChanged ? "credential-update" : "credential-rename", credentialID: id,
-        issuedVia: "app", result: result)
+        name: existing.name, issuedVia: "app", result: result)
     }
     do {
       try vault.update(id: id) { credential in
@@ -579,7 +756,11 @@ final class Broker {
     // Prompts and cached approvals describe the old credential, including its name.
     storedRevisions[id] = UUID()
     approval.reset()
-    if deliveryChanged { revokeCredentialGrants(id) }
+    if deliveryChanged {
+      revokeCredentialGrants(id)
+    } else {
+      grants.rename(credentialSetID: id, to: name)
+    }
     record("OK")
 
     var r = RPCResponse(ok: true, requestID: rid)
@@ -669,7 +850,9 @@ final class Broker {
         client: client, scope: firstScope, mode: "provider-add",
         decision: timedOut ? "timeout" : "denied", issuedVia: "provider-add",
         grantID: nil, credentialSetID: nil, rawExposure: false,
-        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid)
+        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid,
+        details: AuditDetails(
+          credentialName: credential.name, notShown: context.wasShown ? nil : true))
       throw SBError(
         timedOut ? .approvalTimeout : .approvalDenied,
         timedOut ? "provider approval timed out" : "provider approval denied")
@@ -679,7 +862,8 @@ final class Broker {
     audit.append(
       client: client, scope: firstScope, mode: "provider-add", decision: "approved",
       issuedVia: "provider-add", grantID: nil, credentialSetID: credential.id,
-      rawExposure: false, result: "OK", requestID: rid)
+      rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: credential.name))
     var response = RPCResponse(ok: true, requestID: rid)
     response.credentials = [CredentialMeta(from: credential)]
     response.message = "added command provider '\(credential.name)'"
@@ -713,7 +897,9 @@ final class Broker {
         client: client, scope: scope, mode: "provider-command-test",
         decision: timedOut ? "timeout" : "denied", issuedVia: "provider-test", grantID: nil,
         credentialSetID: nil, rawExposure: false,
-        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid)
+        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid,
+        details: AuditDetails(
+          credentialName: prepared.credential.name, notShown: context.wasShown ? nil : true))
       throw SBError(
         timedOut ? .approvalTimeout : .approvalDenied,
         timedOut ? "command test approval timed out" : "command test approval denied")
@@ -795,13 +981,14 @@ final class Broker {
       reason: "Add the \(loader.name) external loader", app: .externalLoader)
     try requireManagementApproval(
       decision, client: client, scope: "-", mode: "external-loader-add",
-      credentialID: loader.id, rid: rid)
+      credentialID: loader.id, name: loader.name, rid: rid, context)
     try externalStore.addLoader(loader)
     approval.reset()
     audit.append(
       client: client, scope: "-", mode: "external-loader-add", decision: "approved",
       issuedVia: decision.issuedVia, grantID: nil, credentialSetID: loader.id,
-      rawExposure: false, result: "OK", requestID: rid)
+      rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: loader.name))
     var response = RPCResponse(ok: true, requestID: rid)
     response.externalLoader = loader
     response.message = "added external loader '\(loader.name)'"
@@ -852,7 +1039,7 @@ final class Broker {
       validate: validateUpdate)
     try requireManagementApproval(
       decision, client: client, scope: "-", mode: "external-loader-update",
-      credentialID: prepared.loader.id, rid: rid)
+      credentialID: prepared.loader.id, name: prepared.loader.name, rid: rid, context)
 
     // Revoke runtime authority before the atomic registry mutation. If the
     // write fails, the old configuration remains stored but no old plaintext
@@ -868,14 +1055,16 @@ final class Broker {
       client: client, scope: "-", mode: "external-loader-update",
       decision: "approved", issuedVia: decision.issuedVia, grantID: nil,
       credentialSetID: prepared.loader.id, rawExposure: false, result: "OK",
-      requestID: rid)
+      requestID: rid,
+      details: AuditDetails(credentialName: prepared.loader.name))
     for record in affected {
       audit.append(
         client: client, scope: record.scopes.first ?? "-",
         mode: "external-loader-rebind", decision: "approved",
         issuedVia: decision.issuedVia, grantID: nil,
         credentialSetID: record.id, rawExposure: false, result: "OK",
-        requestID: rid)
+        requestID: rid,
+        details: AuditDetails(credentialName: record.name))
       if record.source.refresh.loadOnStart,
         let recipe = try? resolveExternalRecord(record)
       {
@@ -940,7 +1129,8 @@ final class Broker {
       client: client, scope: "-", mode: "external-loader-rm",
       decision: removed ? "approved" : "n/a", issuedVia: "app", grantID: nil,
       credentialSetID: id, rawExposure: false,
-      result: removed ? "OK" : "SCOPE_NOT_FOUND", requestID: rid)
+      result: removed ? "OK" : "SCOPE_NOT_FOUND", requestID: rid,
+      details: AuditDetails(credentialName: loader.name))
     var response = RPCResponse(ok: true, requestID: rid)
     response.message = removed ? "removed external loader '\(loader.name)'" : "no such loader"
     return response
@@ -1031,7 +1221,7 @@ final class Broker {
       validate: validateUpdate)
     try requireManagementApproval(
       decision, client: client, scope: prepared.firstScope, mode: "external-update",
-      credentialID: record.id, rid: rid)
+      credentialID: record.id, name: record.name, rid: rid, context)
     externalLoaderManager.clear(id: record.id)
     revokeCredentialGrants(record.id)
     try externalStore.updateRecord(record, expectedRevision: expectedRevision)
@@ -1039,7 +1229,8 @@ final class Broker {
     audit.append(
       client: client, scope: prepared.firstScope, mode: "external-update",
       decision: "approved", issuedVia: decision.issuedVia, grantID: nil,
-      credentialSetID: record.id, rawExposure: false, result: "OK", requestID: rid)
+      credentialSetID: record.id, rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: record.name))
     if record.source.refresh.loadOnStart {
       externalLoaderManager.refreshInBackground(recipe: prepared.recipe, trigger: .manual)
     }
@@ -1098,13 +1289,14 @@ final class Broker {
       })
     try requireManagementApproval(
       decision, client: client, scope: prepared.firstScope, mode: "external-add",
-      credentialID: record.id, rid: rid)
+      credentialID: record.id, name: record.name, rid: rid, context)
     try externalStore.upsert(record)
     approval.reset()
     audit.append(
       client: client, scope: prepared.firstScope, mode: "external-add",
       decision: "approved", issuedVia: decision.issuedVia, grantID: nil,
-      credentialSetID: record.id, rawExposure: false, result: "OK", requestID: rid)
+      credentialSetID: record.id, rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: record.name))
     if record.source.refresh.loadOnStart {
       externalLoaderManager.refreshInBackground(recipe: prepared.recipe, trigger: .startup)
     }
@@ -1133,7 +1325,7 @@ final class Broker {
       validate: { try requireLoaderBinding(prepared.record) })
     try requireManagementApproval(
       decision, client: client, scope: "-", mode: "external-test",
-      credentialID: prepared.record.id, rid: rid)
+      credentialID: prepared.record.id, name: prepared.record.name, rid: rid, context)
     var response = RPCResponse(ok: true, requestID: rid)
     response.acquisition = externalLoaderManager.start(
       recipe: prepared.recipe, scope: "-",
@@ -1164,7 +1356,7 @@ final class Broker {
       validate: { try requireExternalRevision(record) })
     try requireManagementApproval(
       decision, client: client, scope: record.scopes.first ?? "-",
-      mode: "external-refresh", credentialID: record.id, rid: rid)
+      mode: "external-refresh", credentialID: record.id, name: record.name, rid: rid, context)
     var response = RPCResponse(ok: true, requestID: rid)
     response.acquisition = externalLoaderManager.start(
       recipe: recipe, scope: record.scopes.first ?? "-",
@@ -1264,7 +1456,7 @@ final class Broker {
 
   private func requireManagementApproval(
     _ decision: Approval.Decision, client: ClientIdentity, scope: String,
-    mode: String, credentialID: String?, rid: String
+    mode: String, credentialID: String?, name: String, rid: String, _ context: BrokerState.Request
   ) throws {
     guard decision.outcome == "approved" else {
       let timedOut = decision.outcome == "timeout"
@@ -1273,7 +1465,8 @@ final class Broker {
         decision: timedOut ? "timeout" : "denied",
         issuedVia: decision.issuedVia, grantID: nil, credentialSetID: credentialID,
         rawExposure: false,
-        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid)
+        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid,
+        details: AuditDetails(credentialName: name, notShown: context.wasShown ? nil : true))
       throw SBError(
         timedOut ? .approvalTimeout : .approvalDenied,
         timedOut ? "approval timed out" : "approval denied")
@@ -1302,23 +1495,28 @@ final class Broker {
       audit.append(
         client: client, scope: subject, mode: mode, decision: "denied", issuedVia: kind,
         grantID: nil, credentialSetID: credentialID, rawExposure: false,
-        result: ((error as? SBError)?.code ?? .internal).rawValue, requestID: rid)
+        result: ((error as? SBError)?.code ?? .internal).rawValue, requestID: rid,
+        details: AuditDetails(
+          credentialName: credentialName, notShown: context.wasShown ? nil : true))
       throw error
     }
     try requireManagementApproval(
-      decision, client: client, scope: subject, mode: mode, credentialID: credentialID, rid: rid)
+      decision, client: client, scope: subject, mode: mode, credentialID: credentialID,
+      name: credentialName, rid: rid, context)
     return decision.issuedVia
   }
 
   /// `issuedVia` is nil for changes that need no approval.
   private func auditManagement(
     client: ClientIdentity, rid: String, subject: String, mode: String,
-    credentialID: String?, issuedVia: String?, result: String = "OK"
+    credentialID: String?, name: String?, issuedVia: String?, result: String = "OK",
+    unchanged: Bool = false
   ) {
     audit.append(
       client: client, scope: subject, mode: mode,
       decision: issuedVia == nil ? "n/a" : "approved", issuedVia: issuedVia, grantID: nil,
-      credentialSetID: credentialID, rawExposure: false, result: result, requestID: rid)
+      credentialSetID: credentialID, rawExposure: false, result: result, requestID: rid,
+      details: AuditDetails(credentialName: name, unchanged: unchanged ? true : nil))
   }
 
   private func credentialSubject(_ name: String, _ scopes: [String]) -> String {
@@ -1446,7 +1644,7 @@ final class Broker {
     }
     auditManagement(
       client: client, rid: rid, subject: subject, mode: mode, credentialID: id,
-      issuedVia: issuedVia)
+      name: existing.name, issuedVia: issuedVia, unchanged: cred?.scopes == existing.scopes)
     var r = RPCResponse(ok: true, requestID: rid)
     if let cred { r.credentials = [CredentialMeta(from: cred)] }
     r.message = "scopes: " + ((cred?.scopes ?? []).joined(separator: ", "))
@@ -1463,7 +1661,11 @@ final class Broker {
     var updated = current
     updated.removeAll { $0.scope == scope && $0.clientLabel == clientLabel }
     if let policy { updated.append(policy) }
-    let key = "\(sanitizedDisplay(scope)) [\(sanitizedDisplay(clientLabel))]"
+    // Shortened one by one, so that the modes stay readable.
+    let key =
+      [scope, clientLabel].map {
+        shortenedText(sanitizedDisplay($0), bytes: ActivityText.maxNameBytes)
+      }.joined(separator: " [") + "]"
     let before = PolicyRules.resolve(current, scope: scope, clientLabel: clientLabel)
     let after = PolicyRules.resolve(updated, scope: scope, clientLabel: clientLabel)
     let subject = "\(key): \(before.modeDescription) to \(after.modeDescription)"
@@ -1495,7 +1697,7 @@ final class Broker {
     approval.reset()
     auditManagement(
       client: client, rid: rid, subject: subject, mode: mode, credentialID: nil,
-      issuedVia: issuedVia)
+      name: nil, issuedVia: issuedVia, unchanged: updated == current)
   }
 
   private func policySet(
@@ -1632,6 +1834,9 @@ final class Broker {
     let cookies: [Cookie]
     let credential: CredentialSet
     let token: String?
+    let decision: Approval.Decision
+    /// The approved text, safe to record and show later.
+    let operation: String
   }
 
   private enum ProvisionResult {
@@ -1675,13 +1880,29 @@ final class Broker {
       else { throw SBError(.approvalDenied, "selected credential changed during approval") }
     }
 
+    func ready(_ resolved: ResolvedCredential, _ decision: Approval.Decision) -> ProvisionResult {
+      let grant = grants.prepare(
+        scope: options.scope, mode: options.mode.rawValue,
+        credentialSetID: resolved.credential.id,
+        ttl: options.ttl, maxUses: options.maxUses, issuedVia: decision.issuedVia)
+      return .ready(
+        Provisioned(
+          grant: grant, options: options, cookies: resolved.cookies,
+          credential: resolved.credential, token: resolved.token, decision: decision,
+          operation: maskedOperation(summary, token: resolved.token, cookies: resolved.cookies)))
+    }
+
     func decide(
-      sourceFingerprint: String, requestFingerprint: String, sensitive: Bool,
+      _ resolved: ResolvedCredential? = nil, sourceFingerprint: String,
+      requestFingerprint: String, sensitive: Bool,
       forceOnce: Bool = false, app: Approval.AppRequirement = .none,
       detail: String = ""
     ) throws -> Approval.Decision {
       // Without a known program and directory, a later request that looks the
       // same could run something else.
+      let operation = maskedOperation(
+        summary, token: resolved?.token, cookies: resolved?.cookies ?? [])
+      let client = maskedClient(client, token: resolved?.token, cookies: resolved?.cookies ?? [])
       let forceOnce = forceOnce || (mode == .exec && options.commandTarget == nil)
       let decision = try approval.decide(
         context, scopeDisplay: scope.raw, label: label, identityKey: identityKey,
@@ -1693,11 +1914,14 @@ final class Broker {
         reason:
           "Release '\(scope.raw)' to \(identityDisplay) (self-reported label: \(label), \(mode.rawValue))",
         grantTTLSeconds: options.ttl, proxyMaxUses: mode == .proxy ? options.maxUses : nil,
-        app: app,
+        app: app, client: client, credentialID: selected.id, operation: operation,
         validate: validate)
       try requireApproval(
         decision, client: client, scope: scope.raw, mode: mode,
-        credentialID: selected.id, rid: rid)
+        credentialID: selected.id, rid: rid,
+        details: AuditDetails(
+          credentialName: selected.name, operation: operation,
+          notShown: context.wasShown ? nil : true))
       return decision
     }
 
@@ -1727,8 +1951,7 @@ final class Broker {
           {
           case .pending(let info): return .acquisition(info)
           case .ready(let secret, let issuedVia):
-            return .ready(
-              prepareProvision(options, resolver.withToken(recipe, token: secret), issuedVia))
+            return ready(resolver.withToken(recipe, token: secret), .approved(issuedVia))
           }
         }
         let decision = try decide(
@@ -1744,12 +1967,12 @@ final class Broker {
           throw SBError(.policyForbidden, "acquisition is not bound to this credential")
         }
         let decision = try decide(
-          sourceFingerprint: resolved.fingerprint, requestFingerprint: fingerprint,
+          resolved, sourceFingerprint: resolved.fingerprint, requestFingerprint: fingerprint,
           sensitive: credential.sensitive)
         guard resolved.cookies.allSatisfy({ !$0.isExpired }) else {
           throw SBError(.credentialExpired, "cookies expired during approval")
         }
-        return .ready(prepareProvision(options, resolved, decision.issuedVia))
+        return ready(resolved, decision)
       }
     case .external(let record):
       guard mode == .exec || mode == .proxy else {
@@ -1772,19 +1995,19 @@ final class Broker {
         {
         case .pending(let info): return .acquisition(info)
         case .ready(let secret, let issuedVia):
-          return .ready(
-            prepareProvision(options, resolver.withToken(recipe, token: secret), issuedVia))
+          return ready(resolver.withToken(recipe, token: secret), .approved(issuedVia))
         }
       }
       if let secret = externalLoaderManager.cachedValue(for: record) {
         let resolved = resolver.withToken(recipe, token: secret)
         let decision = try decide(
-          sourceFingerprint: resolved.fingerprint, requestFingerprint: fingerprint, sensitive: true,
+          resolved, sourceFingerprint: resolved.fingerprint, requestFingerprint: fingerprint,
+          sensitive: true,
           app: .externalSecret)
         guard externalLoaderManager.cachedValue(for: record) == secret else {
           throw SBError(.credentialExpired, "external secret changed or expired during approval")
         }
-        return .ready(prepareProvision(options, resolved, decision.issuedVia))
+        return ready(resolved, decision)
       }
       guard record.source.refresh.loadOnDemand else {
         throw SBError(
@@ -1801,19 +2024,13 @@ final class Broker {
     }
   }
 
-  private func prepareProvision(
-    _ options: ProvisionOptions, _ resolved: ResolvedCredential, _ issuedVia: String
-  ) -> Provisioned {
-    let grant = grants.prepare(
-      scope: options.scope, mode: options.mode.rawValue, credentialSetID: resolved.credential.id,
-      ttl: options.ttl, maxUses: options.maxUses, issuedVia: issuedVia)
-    return Provisioned(
-      grant: grant, options: options, cookies: resolved.cookies,
-      credential: resolved.credential, token: resolved.token)
-  }
-
-  private func commitProvision(_ grant: Grant, client: ClientIdentity, rid: String) {
-    grants.commit(grant)
+  private func commitProvision(_ p: Provisioned, client: ClientIdentity, rid: String) {
+    let grant = p.grant
+    let client = maskedClient(client, token: p.token, cookies: p.cookies)
+    let issued = IssuedGrant(
+      grant: grant, client: client, credentialName: p.credential.name, operation: p.operation,
+      approvalID: p.decision.approvalID, startedAt: Date())
+    grants.commit(issued)
     if externalStore.record(id: grant.credentialSetID) != nil {
       externalStore.touchUsed(id: grant.credentialSetID)
     } else {
@@ -1822,13 +2039,18 @@ final class Broker {
     audit.append(
       client: client, scope: grant.scope, mode: grant.mode, decision: "approved",
       issuedVia: grant.issuedVia, grantID: grant.grantID, credentialSetID: grant.credentialSetID,
-      rawExposure: false, result: "OK", requestID: rid)
+      rawExposure: false, result: "OK", requestID: rid,
+      details: AuditDetails(
+        credentialName: p.credential.name, operation: p.operation,
+        reusedApproval: p.decision.reused ? true : nil, expiresAt: grant.expiresAt,
+        limits: issued.limits(remaining: grant.maxUses)))
   }
 
   private func createMaterial(
-    for grant: Grant, _ context: BrokerState.Request, client: ClientIdentity, rid: String,
+    for p: Provisioned, _ context: BrokerState.Request, client: ClientIdentity, rid: String,
     write: (String) throws -> String
   ) throws -> String {
+    let grant = p.grant
     do {
       let directory = try MaterialWriter.prepareDir(grant.grantID)
       let path = try write(directory)
@@ -1837,11 +2059,13 @@ final class Broker {
     } catch {
       MaterialWriter.shred(grantID: grant.grantID)
       audit.append(
-        client: client, scope: grant.scope, mode: grant.mode, decision: "approved",
-        issuedVia: grant.issuedVia, grantID: nil, credentialSetID: grant.credentialSetID,
+        client: maskedClient(client, token: p.token, cookies: p.cookies), scope: grant.scope,
+        mode: grant.mode, decision: "approved", issuedVia: grant.issuedVia, grantID: nil,
+        credentialSetID: grant.credentialSetID,
         rawExposure: false,
         result: (error as? SBError)?.code.rawValue ?? SBErrorCode.internal.rawValue,
-        requestID: rid)
+        requestID: rid,
+        details: AuditDetails(credentialName: p.credential.name, operation: p.operation))
       if let error = error as? SBError { throw error }
       throw SBError(.internal, "could not write grant material")
     }
@@ -1849,7 +2073,7 @@ final class Broker {
 
   private func requireApproval(
     _ decision: Approval.Decision, client: ClientIdentity, scope: String,
-    mode: GrantMode, credentialID: String, rid: String
+    mode: GrantMode, credentialID: String, rid: String, details: AuditDetails
   ) throws {
     guard decision.outcome == "approved" else {
       let timedOut = decision.outcome == "timeout"
@@ -1858,7 +2082,8 @@ final class Broker {
         decision: timedOut ? "timeout" : "denied",
         issuedVia: decision.issuedVia, grantID: nil, credentialSetID: credentialID,
         rawExposure: mode == .raw,
-        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid)
+        result: timedOut ? "APPROVAL_TIMEOUT" : "APPROVAL_DENIED", requestID: rid,
+        details: details)
       throw SBError(
         timedOut ? .approvalTimeout : .approvalDenied,
         timedOut ? "approval timed out for '\(scope)'" : "approval denied for '\(scope)'")
@@ -1955,10 +2180,10 @@ final class Broker {
       if case .acquisition(let info) = provisioned { response.acquisition = info }
       return response
     }
-    let jar = try createMaterial(for: p.grant, context, client: client, rid: rid) { dir in
+    let jar = try createMaterial(for: p, context, client: client, rid: rid) { dir in
       try MaterialWriter.writeCookieJarNetscape(cookies: p.cookies, dir: dir)
     }
-    commitProvision(p.grant, client: client, rid: rid)
+    commitProvision(p, client: client, rid: rid)
 
     var r = RPCResponse(ok: true, requestID: rid)
     r.grant = p.grant
@@ -1990,7 +2215,7 @@ final class Broker {
     guard let format = p.options.format else {
       throw SBError(.internal, "validated state format is missing")
     }
-    let path = try createMaterial(for: p.grant, context, client: client, rid: rid) { dir in
+    let path = try createMaterial(for: p, context, client: client, rid: rid) { dir in
       switch format {
       case "netscape":
         return try MaterialWriter.writeCookieJarNetscape(cookies: p.cookies, dir: dir)
@@ -1999,7 +2224,7 @@ final class Broker {
       default: throw SBError(.invalidArgs, "unsupported state format '\(format)'")
       }
     }
-    commitProvision(p.grant, client: client, rid: rid)
+    commitProvision(p, client: client, rid: rid)
     var r = RPCResponse(ok: true, requestID: rid)
     r.grant = p.grant
     r.stateFile = StateFileResult(
@@ -2043,7 +2268,7 @@ final class Broker {
       expiresAt: p.grant.expiresAt, usesRemaining: p.grant.maxUses)
     try context.check()
     proxyStore.add(pg)
-    commitProvision(p.grant, client: client, rid: rid)
+    commitProvision(p, client: client, rid: rid)
 
     var r = RPCResponse(ok: true, requestID: rid)
     r.grant = p.grant
@@ -2088,7 +2313,8 @@ final class Broker {
       audit.append(
         client: client, scope: scopeStr, mode: "raw", decision: "approved",
         issuedVia: "each-time", grantID: nil, credentialSetID: record.id,
-        rawExposure: true, result: "OK", requestID: rid)
+        rawExposure: true, result: "OK", requestID: rid,
+        details: AuditDetails(credentialName: selected.name))
       var response = RPCResponse(ok: true, requestID: rid)
       response.rawValue = value
       return response
@@ -2111,13 +2337,14 @@ final class Broker {
       audit.append(
         client: client, scope: scopeStr, mode: "raw", decision: "denied",
         issuedVia: "each-time", grantID: nil, credentialSetID: cred.id,
-        rawExposure: true, result: "APPROVAL_DENIED", requestID: rid)
+        rawExposure: true, result: "APPROVAL_DENIED", requestID: rid,
+        details: AuditDetails(credentialName: selected.name))
       throw SBError(.approvalDenied, "approval denied")
     }
     let value: String
+    var cookies: [Cookie] = []
     switch cred.type {
     case .cookieSet:
-      let cookies: [Cookie]
       if let live = cred.live {
         cookies = try context.prepare {
           try fetchLiveCookies(
@@ -2135,9 +2362,10 @@ final class Broker {
       value = cred.tokenValue ?? ""
     }
     audit.append(
-      client: client, scope: scopeStr, mode: "raw", decision: "approved",
-      issuedVia: "each-time", grantID: nil, credentialSetID: cred.id,
-      rawExposure: true, result: "OK", requestID: rid)
+      client: maskedClient(client, cookies: cookies), scope: scopeStr, mode: "raw",
+      decision: "approved", issuedVia: "each-time", grantID: nil, credentialSetID: cred.id,
+      rawExposure: true, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: selected.name))
     var r = RPCResponse(ok: true, requestID: rid)
     r.rawValue = value
     return r
@@ -2175,7 +2403,8 @@ final class Broker {
       audit.append(
         client: client, scope: external.scopes.first ?? "-", mode: "reveal",
         decision: "approved", issuedVia: "app", grantID: nil,
-        credentialSetID: external.id, rawExposure: true, result: "OK", requestID: rid)
+        credentialSetID: external.id, rawExposure: true, result: "OK", requestID: rid,
+        details: AuditDetails(credentialName: external.name))
       var response = RPCResponse(ok: true, requestID: rid)
       response.rawValue = value
       return response
@@ -2221,7 +2450,8 @@ final class Broker {
     audit.append(
       client: client, scope: cred.scopes.first ?? "-", mode: "reveal", decision: "approved",
       issuedVia: "app", grantID: nil, credentialSetID: cred.id,
-      rawExposure: true, result: "OK", requestID: rid)
+      rawExposure: true, result: "OK", requestID: rid,
+      details: AuditDetails(credentialName: cred.name))
     var r = RPCResponse(ok: true, requestID: rid)
     r.rawValue = value
     return r
@@ -2265,7 +2495,8 @@ final class Broker {
     }
     auditManagement(
       client: client, rid: rid, subject: subject, mode: "rm", credentialID: id,
-      issuedVia: issuedVia, result: removed ? "OK" : "SCOPE_NOT_FOUND")
+      name: stored?.name ?? external?.name, issuedVia: issuedVia,
+      result: removed ? "OK" : "SCOPE_NOT_FOUND")
     var r = RPCResponse(ok: true, requestID: rid)
     r.message = removed ? "removed \(id)" : "no such credential: \(id)"
     return r
@@ -2275,16 +2506,39 @@ final class Broker {
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String
   ) throws -> RPCResponse {
     guard let gid = req.grantID else { throw SBError(.invalidArgs, "grant_id required") }
+    let byUser = client.trusted == true && client.role == .app
+    let reason = byUser ? "ended-by-user" : "released"
+    var r = RPCResponse(ok: true, requestID: rid)
+    r.message = "released \(gid)"
+    if gid.hasPrefix("ap_") {
+      if let ended = approval.forget(id: gid) {
+        auditRemembered(ended, client: client, mode: "release", reason: reason, rid: rid)
+      } else {
+        r.message = "\(sanitizedDisplay(gid)) had already ended"
+      }
+      return r
+    }
     guard MaterialWriter.isValidGrantID(gid) else {
       throw SBError(.invalidArgs, "invalid grant_id")
     }
-    let grant = discardGrant(gid)
+    let remaining = proxyStore.remainingUses[gid]
+    let issued = discardGrant(gid)
+    // A user who ends access expects to be asked next time. A client that
+    // releases its own grant after use does not affect the approval.
+    let ended = byUser ? issued?.approvalID.flatMap(approval.forget(id:)) : nil
     audit.append(
-      client: client, scope: grant?.scope ?? "-", mode: "release", decision: "n/a",
-      issuedVia: nil, grantID: gid, credentialSetID: grant?.credentialSetID,
-      rawExposure: false, result: "OK", requestID: rid)
-    var r = RPCResponse(ok: true, requestID: rid)
-    r.message = "released \(gid)"
+      client: client, scope: issued?.grant.scope ?? "-", mode: "release", decision: "n/a",
+      issuedVia: nil, grantID: gid, credentialSetID: issued?.grant.credentialSetID,
+      rawExposure: false, result: "OK", requestID: rid,
+      details: issued.map {
+        AuditDetails(
+          credentialName: $0.credentialName, operation: $0.operation,
+          expiresAt: $0.grant.expiresAt, limits: $0.limits(remaining: remaining),
+          endReason: reason)
+      })
+    if let ended {
+      auditRemembered(ended, client: client, mode: "release", reason: reason, rid: rid)
+    }
     return r
   }
 
@@ -2293,7 +2547,7 @@ final class Broker {
   }
 
   @discardableResult
-  private func discardGrant(_ id: String) -> Grant? {
+  private func discardGrant(_ id: String) -> IssuedGrant? {
     let grant = grants.revoke(id: id)
     discardGrantMaterials([id])
     return grant
@@ -2427,7 +2681,7 @@ final class Broker {
 
   private func displayLabel(_ client: ClientIdentity) -> String {
     guard let label = client.declaredLabel, !label.isEmpty else { return "unlabeled client" }
-    return String(sanitizedDisplay(label).prefix(128))
+    return shortenedText(sanitizedDisplay(label), bytes: ActivityText.maxNameBytes)
   }
 
   private func verifiedIdentityKey(_ client: ClientIdentity) -> String {

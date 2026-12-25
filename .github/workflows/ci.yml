@@ -40,6 +40,7 @@ jobs:
           ./test-command-provider.sh
           ./test-external-secret.sh
           python3 scripts/test-broker-lifecycle.py
+          python3 scripts/test-activity.py
           python3 scripts/test-edit-credential.py
           ./test-app-lifecycle.sh
           python3 scripts/test-first-launch.py

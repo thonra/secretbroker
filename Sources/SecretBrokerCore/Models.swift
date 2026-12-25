@@ -713,7 +713,7 @@ public enum ClientRole: String, Codable, Sendable {
   case other
 }
 
-public struct ClientIdentity: Codable, Sendable {
+public struct ClientIdentity: Codable, Sendable, Equatable {
   public var declaredLabel: String?
   public var uid: Int
   public var pid: Int
@@ -786,13 +786,19 @@ public struct AuditEvent: Codable, Sendable {
   public var rawExposure: Bool
   public var result: String
   public var prevHash: String
+  /// Covers every field above, exactly as in versions without `detail`.
   public var hash: String
+  /// `AuditDetails` as JSON text. Text, because re-encoding a decoded value
+  /// would drop fields added by a later version and break verification.
+  public var detail: String?
+  /// Links `detail` to this event and to the previous event with details.
+  public var detailHash: String?
 
   public init(
     ts: Date, requestID: String, client: ClientIdentity, scope: String,
     mode: String, decision: String, issuedVia: String?, grantID: String?,
     credentialSetID: String?, rawExposure: Bool, result: String,
-    prevHash: String, hash: String
+    prevHash: String, hash: String, detail: String? = nil, detailHash: String? = nil
   ) {
     self.ts = ts
     self.requestID = requestID
@@ -807,6 +813,8 @@ public struct AuditEvent: Codable, Sendable {
     self.result = result
     self.prevHash = prevHash
     self.hash = hash
+    self.detail = detail
+    self.detailHash = detailHash
   }
 }
 

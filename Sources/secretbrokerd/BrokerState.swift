@@ -13,10 +13,20 @@ final class BrokerState {
     func revoke() { lock.withLock { revoked = true } }
   }
 
+  fileprivate final class Display {
+    var wasShown = false
+  }
+
   struct Request {
     fileprivate let state: BrokerState
     fileprivate let revocation: Revocation
     let disconnected: () -> Bool
+    /// Used only on the request's own thread.
+    fileprivate let display = Display()
+
+    /// Whether the user saw a prompt for this request, rather than it ending
+    /// while another prompt was open.
+    var wasShown: Bool { display.wasShown }
 
     var isCancelled: Bool { revocation.isRevoked || disconnected() }
 
@@ -46,6 +56,8 @@ final class BrokerState {
 
     var expired: Bool { DispatchTime.now() >= expiresAt }
     var cancelled: Bool { request.isCancelled }
+
+    func markShown() { request.display.wasShown = true }
   }
 
   private let lock = NSLock()

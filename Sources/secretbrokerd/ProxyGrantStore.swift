@@ -29,9 +29,13 @@ final class ProxyGrantStore {
   private var grants: [String: ProxyGrant] = [:]
   private var exhausted: [String: Date] = [:]
   private let lock = NSLock()
+  /// Called after a request used the last remaining use.
+  var onUsedUp: (() -> Void)?
 
   func add(_ grant: ProxyGrant) {
     lock.lock()
+    let now = Date()
+    exhausted = exhausted.filter { $0.value >= now }
     grants[grant.grantID] = grant
     exhausted[grant.grantID] = nil
     lock.unlock()
@@ -43,6 +47,9 @@ final class ProxyGrantStore {
     exhausted[id] = nil
     lock.unlock()
   }
+
+  /// Remaining uses of every grant that still accepts requests.
+  var remainingUses: [String: Int] { lock.withLock { grants.mapValues(\.usesRemaining) } }
 
   /// Validate token + liveness and consume one use. See contract §7.4 status map.
   func consume(grantID: String, token: String, requestPath: String) -> ProxyConsume {
@@ -63,6 +70,7 @@ final class ProxyGrantStore {
     if g.usesRemaining == 0 {
       grants[grantID] = nil
       exhausted[grantID] = g.expiresAt
+      if let onUsedUp { DispatchQueue.global().async(execute: onUsedUp) }
     } else {
       grants[grantID] = g
     }

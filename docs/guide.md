@@ -51,6 +51,21 @@ To return to v0.1.2, quit SecretBroker, put the v0.1.2 app back at the same path
 and open it. It reads the credentials and settings saved by v0.1.3. You do not
 need the copies for this. Delete them once you have checked your credentials.
 
+To return to v0.1.3 from a later version, do the same with the v0.1.3 app. It
+reads the credentials, settings, and audit log saved by the later version, but
+shows less of the history:
+
+- It has no **Active Grants** or **History** window. `secretbroker audit` lists
+  only the current `audit.log`, without credential names, approved operations,
+  or other new details. It can also list `audit-retention` entries, which only
+  connect the log files.
+- It does not show the older records in `audit.log.1` and `audit.log.kept`. When
+  its log fills up, it replaces `audit.log.1`, and the records in that file are
+  lost. It leaves `audit.log.kept` as it is.
+
+After you upgrade again, History shows the records in `audit.log.kept` and the
+other files again, and the date since when the records are complete.
+
 ## Build and install from source
 
 Verify the repository origin and commit before building. Source builds require
@@ -789,7 +804,44 @@ secretbroker audit --verify
 secretbroker panic
 ```
 
-If the audit log is damaged when the app starts, SecretBroker keeps it under a
+**Active Grants** in the menu lists the access that needs no further approval,
+with its credential, scope, caller, and remaining time and uses. The menu item
+and the menu-bar icon show the count. Select a grant and choose **End Access**
+(Command-Delete) to end only that one; no Touch ID is needed. Its temporary
+files are removed, and SecretBroker also forgets the approval that issued it. A
+**Remembered approval** lets identical requests proceed without asking until you
+end it or it expires.
+
+**History** in the menu shows what was requested, approved, and changed, newest
+first. Filter it by credential or result. **Verified caller** is the program
+whose signature SecretBroker checked; the name below it is what the caller said.
+The status line shows whether the record chain is intact and since when the
+records are complete. Records from earlier versions have fewer details. Editing
+a credential is recorded without its old or new value. If SecretBroker could not
+start, for example because the key was missing, History shows the reason once it
+runs again.
+
+History includes the approved command or operation. SecretBroker masks known
+values of that credential there and in the caller's name, but cannot recognize
+other secrets in arguments, so avoid passing them on a command line. See
+[event details](interface-contract.md#event-details) for the exact limits.
+
+The log has a size limit. What you approved, what you refused or left
+unanswered, credential changes, other changes, and credential use each have
+their own space and are kept longer than requests that had no effect. Requests
+that ended before you saw them count as having no effect. Long names from
+callers are shortened, and the text says how much is missing.
+
+History and `secretbroker audit` give the date since when the records are
+complete. If older records may be missing, they add a date for each kind that is
+complete for longer. This includes records removed by an earlier version, lost
+with a missing or damaged file, or not written because the disk was full.
+Earlier versions still read and verify the log after a downgrade. They do not
+show the details or the kept older records. When the log fills up, they discard
+the previous full log but leave the kept older records in place.
+
+If the audit log is damaged when the app starts or when a full log is replaced,
+SecretBroker keeps it under a
 new name in `~/Library/Application Support/SecretBroker` and starts a new log.
 The menu-bar icon changes to a warning triangle, and the menu shows **Audit Log
 Needs Attention**. The record chain is interrupted at that point. A power loss
@@ -828,7 +880,7 @@ The hash chain can detect malformed or edited records in the retained file. It c
 | `SECRETBROKER_CAPTURE_TIMEOUT` | Deadline for each Credential → Parse attempt, before and after Sign-in | Defaults to 30; allowed range 1–300 |
 | `SECRETBROKER_CLI` | Absolute signed CLI path used for Terminal provider sessions | Defaults to the installed support-directory binary |
 | `SECRETBROKER_REAP_INTERVAL` | Temporary-material cleanup interval | Defaults to 30 |
-| `SECRETBROKER_AUDIT_MAX_BYTES` | Audit rotation threshold | Defaults to 2,000,000 |
+| `SECRETBROKER_AUDIT_MAX_BYTES` | Audit rotation threshold | Defaults to 2,000,000; all logs together use about four times this |
 | `SECRETBROKER_HOME` | Override the support directory | Keep it owner-only |
 | `SECRETBROKER_SOCK` | Override the Unix socket path | Keep all clients consistent |
 | `SECRETBROKER_ALLOW_RAW` | Enable explicit raw CLI output (still signed + biometric-gated) | Leave unset |

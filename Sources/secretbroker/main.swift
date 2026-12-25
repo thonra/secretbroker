@@ -124,9 +124,9 @@ func printResponse(_ resp: RPCResponse, json: Bool) -> Int32 {
   if let events = resp.audit {
     if events.isEmpty { print("(no audit events)") }
     for e in events {
-      print(
-        "\(iso(e.ts))  \(e.decision)/\(e.result)  \(e.mode)  \(e.scope)  by \(e.client.declaredLabel ?? "?")"
-      )
+      let name = ActivityText.reportedName(e.client) ?? e.client.declaredLabel ?? "?"
+      let line = "\(iso(e.ts))  \(e.decision)/\(e.result)  \(e.mode)  \(e.scope)  by \(name)"
+      print(sanitizedDisplay(line))
     }
   }
   if let pol = resp.policies {
@@ -357,8 +357,18 @@ case "audit":
   let since = popValue("--since", &argv)
   var req = RPCRequest(op: "audit")
   req.since = since
-  if verify { req.verify = true }
-  sendAndPrint(req, json: json, label: nil)
+  if verify {
+    req.verify = true
+    sendAndPrint(req, json: json, label: nil)
+  }
+  do {
+    exit(printResponse(try CLIClient.readAudit(req, json: json), json: json))
+  } catch let e as SBError {
+    printKBError(e, json: json)
+    exit(e.code.exitCode)
+  } catch {
+    die("\(error)")
+  }
 
 case "request-scope":
   let json = popBool("--json", &argv)

@@ -75,6 +75,10 @@ do {
   if let exact = known?.detail?[StartupFailure.detailKey].flatMap(StartupFailure.init) {
     startupFailure = exact
   }
+  switch startupFailure {
+  case nil, .auditLog, .lockFile, .anotherInstance: break  // The log is not ours or not usable.
+  case let failure?: (try? AuditLog())?.recordFailedStart(failure)
+  }
   let step = startupFailure.map { " (\($0.rawValue))" } ?? ""
   log("fatal\(step): " + (known.map { "\($0.code.rawValue): \($0.message)" } ?? "\(error)"))
   exit(known?.code.exitCode ?? 1)

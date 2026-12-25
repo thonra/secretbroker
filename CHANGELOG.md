@@ -4,6 +4,35 @@ This file records user-visible changes to SecretBroker.
 
 ## Unreleased
 
+### Added
+
+- **Active Grants** in the menu bar lists access that needs no further approval,
+  including remembered approvals, and ends a single item without Touch ID. The
+  menu shows how many are active.
+- **History** in the menu bar shows requests, approvals, and changes, with
+  filters by credential and result and the state of the record chain.
+- Audit records include the credential name, the approved operation with known
+  credential values masked, expiry, use limits, and why access ended. Grants that
+  expire or run out of uses are recorded, as are failed starts and their cause.
+
+### Changed
+
+- When audit logs fill up, approvals, refusals, credential changes, other
+  changes, and credential use are kept separately, and longer than requests that
+  had no effect. A full log is verified before it is replaced, and a changed one
+  is kept and reported.
+- History and `secretbroker audit` give the date since when the records are
+  complete. Records that an earlier version removed, that were in a missing or
+  damaged file, or that could not be written are not counted as present.
+- Audit records limit the length of callers' names and other text from requests,
+  and mark where it was shortened. Known credential values are masked in names.
+- `secretbroker audit` escapes control characters and line breaks. In its
+  `--json` output, the event format is unchanged except for the added `detail`
+  and `detailHash` fields. The output now includes older logs, and a `message`
+  once older records may be missing.
+- Ending a grant in the app also forgets the approval that issued it.
+- `secretbroker audit` includes older logs.
+
 ## 0.1.3
 
 This version shows more of what you are approving, connects Claude Code and

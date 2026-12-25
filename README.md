@@ -256,8 +256,9 @@ secretbroker panic
 ```
 
 **Revoke All Grants** in the menu bar runs the same emergency revocation as
-`secretbroker panic` and displays the result. To release a single grant, use
-`secretbroker release --grant <id>`.
+`secretbroker panic` and displays the result. **Active Grants** ends a single
+grant, as does `secretbroker release --grant <id>`. **History** shows recorded
+requests, approvals, and changes.
 
 Run `secretbroker help` for the complete command list. See [docs/guide.md](docs/guide.md) for installation, policy, troubleshooting, and uninstall instructions.
 

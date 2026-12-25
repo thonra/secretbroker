@@ -115,7 +115,8 @@ final class AcquisitionManager {
       client: client, scope: scope, mode: auditMode(job),
       decision: "approved", issuedVia: issuedVia, grantID: nil,
       credentialSetID: recipe.credential.id, rawExposure: false,
-      result: "STARTED", requestID: requestID)
+      result: "STARTED", requestID: requestID,
+      details: AuditDetails(credentialName: recipe.credential.name))
     let info = job.info
     worker.async { [weak self] in self?.runInitialCapture(job) }
     return info
@@ -337,7 +338,8 @@ final class AcquisitionManager {
       client: job.client, scope: job.scope, mode: auditMode(job),
       decision: "approved", issuedVia: job.issuedVia, grantID: nil,
       credentialSetID: job.recipe.credential.id, rawExposure: false,
-      result: "TERMINAL_REQUIRED", requestID: job.requestID)
+      result: "TERMINAL_REQUIRED", requestID: job.requestID,
+      details: AuditDetails(credentialName: job.recipe.credential.name))
   }
 
   private func readHelper(_ job: Job, fd: Int32) {
@@ -443,7 +445,8 @@ final class AcquisitionManager {
       decision: state == .ready ? "approved" : state.rawValue,
       issuedVia: job.issuedVia, grantID: nil,
       credentialSetID: job.recipe.credential.id, rawExposure: false,
-      result: result, requestID: job.requestID)
+      result: result, requestID: job.requestID,
+      details: AuditDetails(credentialName: job.recipe.credential.name))
     MaterialWriter.shred(acquisitionID: job.id)
   }
 

@@ -7,6 +7,9 @@ final class Approval {
   struct Decision {
     let issuedVia: String
     let outcome: String
+    /// The remembered approval this decision created or reused.
+    var approvalID: String?
+    var reused = false
     static func approved(_ via: String) -> Decision { .init(issuedVia: via, outcome: "approved") }
     static let denied = Decision(issuedVia: "each-time", outcome: "denied")
     static let timeout = Decision(issuedVia: "each-time", outcome: "timeout")
@@ -56,9 +59,19 @@ final class Approval {
     }
   }
 
-  private enum WindowState {
-    case session
-    case until(Date)
+  /// An approval that lets an identical request proceed without asking.
+  struct Remembered {
+    let id: String
+    let scope: String
+    let mode: String
+    let client: ClientIdentity
+    let credentialName: String
+    let credentialID: String
+    let operation: String
+    let issuedVia: String
+    let startedAt: Date
+    /// Nil for a session approval.
+    let expiresAt: Date?
   }
 
   private struct WindowKey: Hashable {
@@ -69,7 +82,7 @@ final class Approval {
     let requestFingerprint: String
   }
 
-  private var windows: [WindowKey: WindowState] = [:]
+  private var windows: [WindowKey: Remembered] = [:]
   private let registry: ApproverRegistry
 
   init(registry: ApproverRegistry) { self.registry = registry }
@@ -86,6 +99,7 @@ final class Approval {
     credentialName: String, credentialFingerprint: String, requestFingerprint: String,
     policyWindowSecs: Int, requestSummary: String, reason: String,
     grantTTLSeconds: Int, proxyMaxUses: Int?, app: AppRequirement = .none,
+    client: ClientIdentity, credentialID: String, operation: String,
     validate: () throws -> Void
   ) throws -> Decision {
     try context.check()
@@ -125,18 +139,23 @@ final class Approval {
     guard let response else { return .timeout }
     guard response.approved else { return .denied }
     let option = allowed.contains(response.grantScope) ? response.grantScope : "once"
+    let now = Date()
+    let expiresAt: Date?
     switch option {
-    case "session":
-      windows[key] = .session
-      return .approved("session")
+    case "session": expiresAt = nil
     case "window":
       let seconds = min(response.windowSecs ?? policyWindowSecs, policyWindowSecs)
       guard seconds > 0 else { return .approved("each-time") }
-      windows[key] = .until(Date().addingTimeInterval(TimeInterval(seconds)))
-      return .approved("window")
+      expiresAt = now.addingTimeInterval(TimeInterval(seconds))
     default:
       return .approved("each-time")
     }
+    let remembered = Remembered(
+      id: "ap_" + shortID(), scope: scopeDisplay, mode: requestMode, client: client,
+      credentialName: credentialName, credentialID: credentialID, operation: operation,
+      issuedVia: option, startedAt: now, expiresAt: expiresAt)
+    windows[key] = remembered
+    return Decision(issuedVia: option, outcome: "approved", approvalID: remembered.id)
   }
 
   func decideProvisioning(
@@ -172,15 +191,27 @@ final class Approval {
 
   func reset() { windows.removeAll() }
 
+  var remembered: [Remembered] { Array(windows.values) }
+
+  func forget(id: String) -> Remembered? {
+    guard let entry = windows.first(where: { $0.value.id == id }) else { return nil }
+    windows[entry.key] = nil
+    return entry.value
+  }
+
+  func removeExpired(now: Date) -> [Remembered] {
+    let expired = windows.filter { $0.value.expiresAt.map { $0 <= now } == true }
+    for key in expired.keys { windows[key] = nil }
+    return Array(expired.values)
+  }
+
   private func cachedDecision(key: WindowKey, mode: PolicyMode) -> Decision? {
-    switch windows[key] {
-    case .session? where mode == .session: return .approved("session")
-    case .until(let expires)? where mode == .window:
-      if expires > Date() { return .approved("window") }
-      windows[key] = nil
-      return nil
-    default: return nil
-    }
+    // The sweep removes and records expired entries.
+    guard let entry = windows[key], entry.issuedVia == mode.rawValue,
+      entry.expiresAt.map({ $0 > Date() }) ?? true
+    else { return nil }
+    return Decision(
+      issuedVia: entry.issuedVia, outcome: "approved", approvalID: entry.id, reused: true)
   }
 
   private func prompt(
@@ -211,6 +242,7 @@ final class Approval {
   }
 
   private static func authenticate(_ prompt: BrokerState.Prompt, reason: String) throws -> Bool? {
+    prompt.markShown()
     let approved = try Biometry.authenticate(
       reason: reason, cancelled: { prompt.cancelled || prompt.expired })
     return prompt.expired ? nil : approved

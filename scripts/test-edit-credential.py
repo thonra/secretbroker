@@ -166,6 +166,8 @@ def run(directory):
             succeeds(edit(name="after"))
             assert stored()["name"] == "after"
             assert rpc(op="status")["status"]["activeGrants"] > 0
+            active = succeeds(rpc(op="list_grants"))["activeGrants"]["grants"]
+            assert active and {item["credentialName"] for item in active} == {"after"}, active
             prompted("session", **execute)
             print("PASS: a rename keeps grants and asks again under the new name")
 
@@ -252,6 +254,10 @@ def run(directory):
             assert events[0]["scope"] == f"credential “before” ({scope}) rename to “after”"
             assert events[1]["scope"] == f"credential “after” ({scope}) replace value"
             assert all((e["decision"], e["issuedVia"]) == ("approved", "app") for e in events)
+            history = succeeds(rpc(op="audit", limit=200))["auditPage"]["events"]
+            edits = [e for e in history if e["mode"].startswith("credential-")]
+            assert len(edits) == len(events) and "-value" not in json.dumps(edits)
+            assert json.loads(edits[-1]["detail"]) == {"credentialName": "before"}, edits[-1]
             for name in ("audit.log", "daemon.log"):
                 for file in (home / name, directory / name):
                     if file.exists():
