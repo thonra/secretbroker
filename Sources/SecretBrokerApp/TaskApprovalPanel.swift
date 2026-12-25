@@ -56,6 +56,12 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
       target.append(field("Credential", name, width: inner))
     }
     body.append(surface(target))
+    if task.hasUnusualNames {
+      body.append(
+        warning(
+          "Check the branch name. Some non-English letters look exactly like others.",
+          width: Self.width))
+    }
     body += isNew ? permissions(task) : reason(task)
     body.append(warnings(overwrites: !isNew))
 
@@ -74,7 +80,7 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     }
     add(isNew ? "Directory" : "Pushes from", task.directory.map(sanitizedDisplay))
     if isNew {
-      add("Says it wants to", task.purpose.map { "“\(sanitizedDisplay($0))” (not verified)" })
+      add("Unverified purpose", task.purpose.map { "“\(TaskText.quotable($0))”" })
     }
     body.append(UI.verticalStack(origin, spacing: 5))
     body.append(separator())
@@ -129,9 +135,10 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
     return [
       UI.verticalStack([period] + boxes, spacing: 7),
       text(
-        "Everything else still asks each time, such as pushing to another branch, merging, or "
-          + "deleting. A task never pushes to the default branch. Helpers of the same agent "
-          + "share the task.", size: 12, color: .secondaryLabelColor, width: Self.width),
+        "The task allows nothing else. Other pushes, merging, and deleting follow your usual "
+          + "approval rules. A task never pushes to the default branch. Helpers of the same "
+          + "agent share the task.", size: 12, color: .secondaryLabelColor,
+        width: Self.width),
     ]
   }
 
@@ -153,19 +160,21 @@ final class TaskApprovalPanel: NSObject, NSWindowDelegate {
       + [
         "The agent can push any file it can read. Everyone who can see the repository can see "
           + "what is pushed. In a public repository, that is anyone.",
-        "A push can start CI, which then runs code that the agent wrote.",
+        "A push can start CI, which runs code that the agent wrote and may give it the "
+          + "repository's secrets.",
       ]
-    let rows = texts.map { warning -> NSView in
-      let row = NSStackView(views: [
-        UI.symbol("exclamationmark.triangle.fill", size: 13, color: .systemOrange),
-        text(warning, size: 12, weight: .medium, width: Self.width - 24 - 26),
-      ])
-      row.orientation = .horizontal
-      row.alignment = .top
-      row.spacing = 8
-      return row
-    }
-    return surface(rows, spacing: 7)
+    return surface(texts.map { warning($0, width: Self.width - 24) }, spacing: 7)
+  }
+
+  private func warning(_ value: String, width: CGFloat) -> NSView {
+    let row = NSStackView(views: [
+      UI.symbol("exclamationmark.triangle.fill", size: 13, color: .systemOrange),
+      text(value, size: 12, weight: .medium, width: width - 26),
+    ])
+    row.orientation = .horizontal
+    row.alignment = .top
+    row.spacing = 8
+    return row
   }
 
   private func footer(_ request: ApprovalRequest) -> NSView {

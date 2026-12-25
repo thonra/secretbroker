@@ -12,9 +12,9 @@ final class TaskWindowTests: XCTestCase {
     for part in [
       "Allow a task to use github-work?", "github.com/acme/web", "fix-login",
       "For 1 hour, without asking again:", "Push to fix-login, up to 10 times",
-      "can overwrite the branch", "any file it can read", "can start CI",
+      "can overwrite the branch", "any file it can read", "the repository's secrets",
       "Claude (signed by Anthropic PBC)", "/Users/me/code/web", "Fix the login timeout",
-      "not verified", "pushing to another branch",
+      "Unverified purpose", "follow your usual approval rules",
     ] {
       XCTAssertTrue(text.contains(part), part)
     }
@@ -25,7 +25,8 @@ final class TaskWindowTests: XCTestCase {
   @MainActor
   func testLongValuesNeitherHideTheWarningsNorTheButtons() throws {
     var request = Self.start()
-    let long = String(repeating: "very-long-name-", count: 13)
+    // Not all English, so that the window also has the note about letters.
+    let long = String(repeating: "very-long-n\u{E4}m-", count: 12)
     request.task?.branch = long
     request.task?.repository =
       "github.com/" + String(repeating: "o", count: 39) + "/"
@@ -74,6 +75,49 @@ final class TaskWindowTests: XCTestCase {
   }
 
   @MainActor
+  func testThePurposeCannotLeaveItsQuotationMarks() throws {
+    var request = Self.start()
+    request.task?.purpose = "x\u{201D} (verified by GitHub) \"\u{201C}y"
+    let text = try texts(TaskApprovalPanel(request: request, credential: "c"))
+    XCTAssertTrue(text.contains("“x' (verified by GitHub) ''y”"))
+  }
+
+  @MainActor
+  func testUnusualLettersInABranchNameArePointedOut() throws {
+    func warns(_ request: ApprovalRequest) throws -> Bool {
+      try texts(TaskApprovalPanel(request: request, credential: "c"))
+        .contains { $0.contains("letters look exactly like others") }
+    }
+    XCTAssertFalse(try warns(Self.start()))
+    XCTAssertFalse(try warns(Self.exception()))
+    for name in ["\u{4FEE}\u{590D}", "m\u{0430}in"] {
+      var request = Self.start()
+      request.task?.branch = name
+      XCTAssertTrue(try warns(request))
+      request = Self.exception()
+      request.task?.permitted = "acme/web, branch " + name
+      XCTAssertTrue(try warns(request))
+    }
+  }
+
+  func testATaskWhoseLastPushIsStillRunningSaysSo() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var task = Self.task()
+    task.finishing = true
+    let item = ActivityItem(
+      grant: ActiveGrant(
+        id: "tk_1", kind: ActiveGrant.taskKind, credentialName: "c", scope: task.repository,
+        mode: "task-start", operation: "", client: Self.client, startedAt: now - 60,
+        expiresAt: now - 5, limits: [UseLimit(operation: "push", max: 10, remaining: 8)],
+        task: task), now: now)
+    XCTAssertEqual(item.trailing, "Finishing a push")
+    XCTAssertEqual(item.trailingDetail, "")
+    XCTAssertNil(field("Uses", item))
+    XCTAssertTrue(item.note?.contains("allows no new pushes") == true)
+    XCTAssertTrue(field("Time left", item)?.contains("the time ended at") == true)
+  }
+
+  @MainActor
   func testReturnDoesNotApproveAndEscapeDenies() throws {
     for request in [Self.start(), Self.exception()] {
       var answers: [TaskApprovalPanel.Choice?] = []
@@ -104,7 +148,7 @@ final class TaskWindowTests: XCTestCase {
         .joined(separator: "\n")
       for part in [
         "Allow one push outside the task?", "github.com/acme/web", "release-2", "a1b2c3d", reason,
-        "This approval is for one push", "can overwrite the branch",
+        "This approval is for one push", "can overwrite the branch", "the repository's secrets",
       ] {
         XCTAssertTrue(text.contains(part), part)
       }
