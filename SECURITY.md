@@ -155,8 +155,13 @@ request and read the branch's CI results:
   storage, without following a further redirect. Size, also after decompression, and
   time are limited. Stored secrets are masked before the log is shortened, and it is
   returned with a note that it is untrusted.
-- Every change of the pull request needs an audit record first. The number of views is
-  recorded, but not each view. If the log cannot be written, both are refused.
+- Every attempt to change the pull request counts and needs an audit record first, also
+  if it only looks for one. The number of views is recorded for the first view of each
+  kind, for every 25th view, and at the end. If the log cannot be written, all of these
+  are refused. After a crash, up to 24 views can be missing from the number.
+- The number of views and changes that run at the same time is limited for each task and
+  for all tasks, and so are their time and the memory for logs. A GitHub server that does
+  not answer therefore does not delay **Revoke All Grants**.
 
 A same-user process that takes over the agent or its MCP connection can use the
 task within its limits. A task does not depend on GitHub's branch protection, but

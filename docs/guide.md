@@ -773,7 +773,7 @@ task lasts, and what it allows. The agent can ask for up to three operations:
 | Operation | Limit |
 |---|---|
 | Push to the branch | 10 times |
-| Open 1 pull request into the target branch that the window names, and edit its title and description | 20 times in total |
+| Open 1 pull request into the target branch that the window names, and edit its title and description | 20 attempts in total |
 | View the branch's pull requests, GitHub Actions results, and CI logs | 200 times |
 
 The agent asks for 30 minutes, 1 hour, or 2 hours. You can clear an operation or
@@ -793,6 +793,7 @@ programs Git starts never receive the token. When it pushes, the task
 For the pull request, the task
 
 - opens at most one, and only into the target branch, which must exist;
+- counts every attempt, even one that only finds another pull request on the branch;
 - can edit only the title and description of the one it opened. If the branch
   already has an open pull request into the target branch, the agent can view it but
   not change it. That includes one from an earlier task;
@@ -801,7 +802,9 @@ For the pull request, the task
 
 For CI, the task shows only GitHub Actions runs of the latest commit of its branch,
 and logs of jobs of that branch. Other CI services, comments, and runs from forks
-are not included. It cannot run CI again.
+are not included. It cannot run CI again. A task views one thing at a time, and all
+tasks together at most four, two of them logs. SecretBroker refuses further views
+at once and does not count them, so that it stays responsive.
 
 A push to another branch or repository, or after the allowed number is used,
 opens a window that says why it asks. That approval is for one push and does not
@@ -855,13 +858,14 @@ A locked screen does not end a task or extend its time. After it ends, one line 
 the menu says why and how many pushes it made. **History** lists the start, each
 push with the commits before and after, each change of the pull request with its
 number, title, and fingerprints of the texts, and the end. The first view of the
-status and of a log has a record of its own. After that, views are only counted,
-and the record of the end has the total. If SecretBroker cannot write the history,
+status, the first view of a log, and then every 25th view have a record with the
+number of views so far, and the record of the end has the total. If SecretBroker cannot write the history,
 it asks for each push and refuses the other operations.
 
 If GitHub gives no clear answer after a change, the agent is told that the result is
 unknown. When it tries again, SecretBroker first looks for the pull request on
-GitHub, so that no second one is opened.
+GitHub, so that no second one is opened. If an earlier attempt arrived late with other
+text, the history shows that text, and the new text follows as an edit.
 
 After you decline a task, the same agent connection cannot ask for another one for 10
 minutes. Single requests still work. The SecretBroker app, its service, and the

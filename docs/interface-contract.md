@@ -714,7 +714,7 @@ time.
 `task_pull_request` opens the pull request, or edits the one that the task opened. A
 `title` has one line of at most 256 characters, and a `description` at most 65,536.
 A missing value is not changed. Text that contains the credential is refused. If the
-branch has an open pull request into `base` that the task did not open, nothing is
+branch has an open pull request into `base` that the task did not open, no change is
 sent, and `taskReport.pulls` names it. `task.pullRequest` holds `change` (`open` or
 `edit`), `number`, `title` ready for display, `titleHash` and `descriptionHash`
 (`sha256:` and the hash of the UTF-8 text), `message`, `at`, and `result`:
@@ -724,10 +724,15 @@ sent, and `taskReport.pulls` names it. `task.pullRequest` holds `change` (`open`
 | `OK` | GitHub confirmed the change, or the result was found there afterwards |
 | `PR_REJECTED` | GitHub refused; `message` holds its reason |
 | `PR_UNKNOWN` | The change may have been made, but no clear answer arrived |
-| `PR_NOT_SENT` | It is certain that nothing was sent |
+| `PR_NOT_SENT` | It is certain that no change was sent |
+| `PR_EXISTS` | The branch has a pull request that the task did not open; `message` names it |
 
-Each request to change something reduces the count. After `PR_UNKNOWN` for a new pull
-request, the next call first looks for it on GitHub. One change runs at a time.
+Each attempt reduces the count and is recorded before GitHub is contacted, also when it
+only looks for a pull request. After `PR_UNKNOWN` for a new pull request, the next call
+first looks for it on GitHub. If it finds an earlier attempt with other text, it records
+that text with `OK` and sends the new text as an edit, which is another attempt. If that
+is no longer possible, `taskReport.hasEarlierText` is `true`, and `task.pullRequest`
+describes the earlier text. One change runs at a time.
 
 `task_checks` returns `taskReport` with `commit`, `pulls`, `runs`, `notes`, and `ci`:
 
@@ -743,7 +748,14 @@ request, the next call first looks for it on GitHub. One change runs at a time.
 With `jobID`, it returns `log` with `job`, `name`, `text`, and `shortened` instead. The
 job must belong to the branch and be completed. The log is at most 32 MB after
 decompression, and the last 48,000 bytes that end shortly after the last error are
-returned. Each call reduces the count of views.
+returned. At most 50 unsuccessful jobs and 100 failed steps are listed, and `notes` says
+if there are more. Each call reduces the count of views.
+
+One view of a task runs at a time. All tasks together run at most 8 of these operations,
+including 4 views, of which 2 read logs. Further calls fail at once with
+`POLICY_FORBIDDEN` and are not counted. An operation takes at most 60 seconds, or the
+approval timeout if that is shorter, so that the client still receives the outcome. A
+view stops when its client disconnects.
 
 `release` with the ID of the task ends it. `list_grants` lists a task with
 `kind: "task"` and the additional `task` object. After the time is over, a task
@@ -1321,7 +1333,7 @@ Asks the user to approve a [task](#task). Returns `status: "started"`,
 30, 60, or 120, and 60 by default. `operations` is `["push"]` by default, and
 `target_branch` is required only with `pull-request`. With more than `push`, the
 result also has `allowed`, `not_allowed` if the user removed something,
-`target_branch`, and, for the allowed operations, `pull_request_changes_left` and
+`target_branch`, and, for the allowed operations, `pull_request_attempts_left` and
 `views_left`.
 
 `sb_task_push`
@@ -1351,8 +1363,10 @@ Opens the pull request of the task, or edits the texts of the one it opened. The
 call needs a `title`. Any other argument is refused. Returns `status`, `number`, `url`,
 `target_branch`, the remaining uses, `expires_at`, and, when useful, `message` and
 `next_step`. `status` is `opened`, `updated`, `exists` (the branch has a pull request
-that the task did not open), `rejected`, `unknown`, or `not_sent`. All but the first two
-also set `isError: true`.
+that the task did not open), `opened_with_earlier_text`, `rejected`, `unknown`, or
+`not_sent`. All but the first two also set `isError: true`. After
+`opened_with_earlier_text`, the text of this call is not published. `title` then has the
+published title.
 
 `sb_task_checks`
 
@@ -1624,8 +1638,9 @@ receives the ticket, and its outcome. A `STARTED` event without an outcome means
 that SecretBroker stopped in between. A covered push does not begin until its
 first event is written. The same applies to a change of a pull request.
 
-The first view of the status and the first view of a log have a `task-view` event each,
-written before GitHub is contacted. Later views are only counted. The `task-end` event
+The first view of the status, the first view of a log, and every 25th view have a
+`task-view` event with the number of views so far, written before GitHub is contacted.
+Other views only check that the log is writable. The `task-end` event
 has the totals in `task.views` as `status` and `logs`. If the audit log cannot be
 written, changes of a pull request and views are refused.
 
