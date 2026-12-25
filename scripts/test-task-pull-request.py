@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import signal
 import socket
@@ -1029,6 +1030,10 @@ class TaskPullRequestTest(push.TaskPushTest):
         self.launch()
         agent = self.pushed()
         agent.call("sb_task_checks")
+        # Never fill the disk of the machine itself.
+        volume = os.statvfs(self.home)
+        self.assertTrue(os.path.ismount(self.home))
+        self.assertLess(volume.f_blocks * volume.f_frsize, 16 << 20)
         filler = self.home / "filler"
         with self.assertRaises(OSError), filler.open("wb", buffering=0) as file:
             while True:
