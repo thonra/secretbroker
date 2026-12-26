@@ -240,7 +240,7 @@ For either host, the server provides these tools:
 | `sb_get_state_file` | Create a short-lived browser or cookie state file |
 | `sb_grant` | Create a short-lived, scope-locked reverse-proxy grant |
 | `sb_request_scope` | Ask the user to import a browser session |
-| `sb_task_start`, `sb_task_push`, `sb_task_end` | Push to one GitHub branch several times after [one approval](docs/guide.md#approve-a-task) |
+| `sb_task_start`, `sb_task_push`, `sb_task_pull_request`, `sb_task_checks`, `sb_task_end` | Push to one GitHub branch several times, open a pull request, and read its CI results after [one approval](docs/guide.md#approve-a-task) |
 
 See the [MCP tool reference](docs/interface-contract.md#mcp) for arguments and
 results. For an External Secret or Command Provider, keep the original tool

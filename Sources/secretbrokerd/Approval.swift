@@ -25,6 +25,8 @@ final class Approval {
     case multipleCredentials(commandProvider: Bool, externalSecret: Bool)
     /// A connected App that shows what a task may do. Nothing stands in for it.
     case task
+    /// The same for a task that does more than push.
+    case taskOperations
 
     var capabilities: Set<String> {
       switch self {
@@ -35,6 +37,8 @@ final class Approval {
         return [Contract.externalSecretCapability, Contract.externalLoaderLibraryCapability]
       case .externalLoader: return [Contract.externalLoaderLibraryCapability]
       case .task: return [Contract.taskApprovalCapability]
+      case .taskOperations:
+        return [Contract.taskApprovalCapability, Contract.taskPullRequestCapability]
       case .multipleCredentials(let commandProvider, let externalSecret):
         return Set([Contract.multipleCredentialsCapability])
           .union(commandProvider ? AppRequirement.commandProvider.capabilities : [])
@@ -47,7 +51,7 @@ final class Approval {
       switch self {
       case .none: return true
       case .app, .management: return Contract.devApprove
-      case .commandProvider, .externalSecret, .externalLoader, .task: return false
+      case .commandProvider, .externalSecret, .externalLoader, .task, .taskOperations: return false
       case .multipleCredentials(let commandProvider, let externalSecret):
         return Contract.devApprove && !commandProvider && !externalSecret
       }
@@ -66,7 +70,7 @@ final class Approval {
           .policyForbidden,
           "a command with several credentials needs approval in the current SecretBroker app; "
             + "open or update the app and retry. The command was not run.")
-      case .task:
+      case .task, .taskOperations:
         return SBError(
           .policyForbidden,
           "a task needs approval in the current SecretBroker app; ask the user to open or "
@@ -193,9 +197,10 @@ final class Approval {
 
   /// Shows a task window. Policies and earlier approvals never answer it.
   func askForTask(
-    _ context: BrokerState.Request, request: ApprovalRequest, validate: () throws -> Void
+    _ context: BrokerState.Request, request: ApprovalRequest, app: AppRequirement = .task,
+    validate: () throws -> Void
   ) throws -> ApprovalDecision? {
-    try prompt(context, request: request, reason: "", app: .task, validate: validate)
+    try prompt(context, request: request, reason: "", app: app, validate: validate)
   }
 
   func authenticate(

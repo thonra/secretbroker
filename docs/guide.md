@@ -762,19 +762,26 @@ must use HTTPS; LFS over SSH is not available.
 
 ### Approve a task
 
-An agent that works on a branch often pushes many times. Instead of approving
-each push, you can approve a task: for a limited time, the agent may push to one
-branch of one GitHub repository. Ask your agent to use a SecretBroker task, or let it
+An agent that works on a branch often pushes many times, opens a pull request, and
+waits for CI. Instead of approving each step, you can approve a task: for a limited
+time, the agent may work on one branch of one GitHub repository. Ask your agent to use a SecretBroker task, or let it
 propose one. Only agents connected through MCP can start a task.
 
 The window shows the repository, the branch, the program that asks, how long the
-task lasts, and how many pushes it allows. The agent asks for 30 minutes, 1 hour,
-or 2 hours, and for at most 10 pushes. You can choose a shorter time, but not more
-than the agent asked for. The purpose is the agent's own statement, which
+task lasts, and what it allows. The agent can ask for up to three operations:
+
+| Operation | Limit |
+|---|---|
+| Push to the branch | 10 times |
+| Open 1 pull request into the target branch that the window names, and edit its title and description | 20 attempts in total |
+| View the branch's pull requests, GitHub Actions results, and CI logs | 200 times |
+
+The agent asks for 30 minutes, 1 hour, or 2 hours. You can clear an operation or
+choose a shorter time, but not allow more than the agent asked for. The purpose is the agent's own statement, which
 SecretBroker does not verify.
 
-During the task, SecretBroker pushes by itself. The agent, Git, and the programs
-Git starts never receive the token. The task
+During the task, SecretBroker contacts GitHub by itself. The agent, Git, and the
+programs Git starts never receive the token. When it pushes, the task
 
 - can overwrite its branch, but cannot delete it, push tags, or push to another
   branch without asking;
@@ -782,6 +789,22 @@ Git starts never receive the token. The task
   [single approval](#run-git-over-https);
 - does not run Git hooks and does not upload Git LFS files;
 - accepts at most 100 MB for each push.
+
+For the pull request, the task
+
+- opens at most one, and only into the target branch, which must exist;
+- counts every attempt, even one that only finds another pull request on the branch;
+- can edit only the title and description of the one it opened. If the branch
+  already has an open pull request into the target branch, the agent can view it but
+  not change it. That includes one from an earlier task;
+- cannot merge, close, or reopen it, change its target branch, mark a draft as ready,
+  add labels or reviewers, or comment.
+
+For CI, the task shows only GitHub Actions runs of the latest commit of its branch,
+and logs of jobs of that branch. Other CI services, comments, and runs from forks
+are not included. It cannot run CI again. A task views one thing at a time, and all
+tasks together at most four, two of them logs. SecretBroker refuses further views
+at once and does not count them, so that it stays responsive.
 
 A push to another branch or repository, or after the allowed number is used,
 opens a window that says why it asks. That approval is for one push and does not
@@ -793,25 +816,39 @@ Different letters can look exactly the same, such as the Latin and the Cyrillic
 so. Check then that it is the branch you mean. Names with invisible characters or
 several marks on one letter are refused.
 
-Before you approve, consider two risks:
+Before you approve, consider these risks:
 
 - **What is pushed can become public.** The agent can push any file it can read,
   and SecretBroker does not inspect the content. Everyone with access to the
   repository can see it. In a public repository, that is anyone. Ending the task
   does not remove what was pushed.
 - **A push can start CI.** CI then runs code that the agent wrote and may give it
-  the repository's secrets and permissions. Limit those on GitHub.
+  the repository's secrets and permissions. Limit those on GitHub. Opening a pull
+  request can also start CI.
+- **You do not see the text of the pull request first.** The agent writes it, and
+  it is published at once.
+- **CI logs can mislead the agent.** They contain whatever the code in CI printed.
+  SecretBroker marks them as untrusted and masks your stored secrets in them, but
+  the agent still reads them.
 
 The credential must be a stored Secret, such as a GitHub token, whose scopes
 include both `github.com` and `api.github.com`. Browser logins, on-demand
 commands, and External Secrets cannot be used. A fine-grained token that is
-limited to the repository also limits what any mistake can affect.
+limited to the repository also limits what any mistake can affect. It needs these
+repository permissions:
 
-**Active Grants** shows the task with its time and pushes left and the latest
-push. **End Access** ends it without Touch ID. A task also ends when
+| Operation | Fine-grained token | Classic token |
+|---|---|---|
+| Push | Contents: read and write. Also Workflows: read and write, to push changes of workflow files | `repo`, and `workflow` for workflow files |
+| Pull request | Contents: read. Pull requests: read and write | `repo` |
+| View | Contents, Pull requests, and Actions: read | `repo` |
 
-- its time is over. A push that is already being sent may finish. Until then, the
-  task shows **Finishing a push**, and you can still end it;
+**Active Grants** shows the task with its time and uses left, the latest push,
+and the pull request. **End Access** ends it without Touch ID. A task also ends when
+
+- its time is over. A push or a change of the pull request that is already being sent
+  may finish. Until then, the task shows **Finishing a push** or **Finishing a pull
+  request**, and you can still end it;
 - the agent finishes it, disconnects, or starts another task;
 - its credential is edited or deleted;
 - any approval policy is changed. Saving a policy without changes does not count;
@@ -819,12 +856,21 @@ push. **End Access** ends it without Touch ID. A task also ends when
 
 A locked screen does not end a task or extend its time. After it ends, one line in
 the menu says why and how many pushes it made. **History** lists the start, each
-push with the commits before and after, and the end. If SecretBroker cannot
-write the history, it asks for each push.
+push with the commits before and after, each change of the pull request with its
+number, title, and fingerprints of the texts, and the end. The first view of the
+status, the first view of a log, and then every 25th view have a record with the
+number of views so far, and the record of the end has the total. If SecretBroker cannot write the history,
+it asks for each push and refuses the other operations.
+
+If GitHub gives no clear answer after a change, the agent is told that the result is
+unknown. When it tries again, SecretBroker first looks for the pull request on
+GitHub, so that no second one is opened. If an earlier attempt arrived late with other
+text, the history shows that text, and the new text follows as an edit.
 
 After you decline a task, the same agent connection cannot ask for another one for 10
 minutes. Single requests still work. The SecretBroker app, its service, and the
-MCP server must all support tasks, so restart your agents after an update.
+MCP server must all support tasks and the requested operations, so restart your
+agents after an update.
 
 ### Select an account
 

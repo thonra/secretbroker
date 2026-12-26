@@ -46,6 +46,7 @@ jobs:
           python3 scripts/test-approval-reuse.py
           python3 scripts/test-proxy-connections.py
           python3 scripts/test-task-push.py
+          python3 scripts/test-task-pull-request.py
           ./test-app-lifecycle.sh
           python3 scripts/test-first-launch.py
       - name: Rehearse universal macOS packaging

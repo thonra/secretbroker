@@ -71,7 +71,7 @@ final class SocketServer {
       close(fd)
       throw SBError(.internal, "bind() failed errno \(errno)")
     }
-    guard listen(fd, 16) == 0 else {
+    guard listen(fd, 128) == 0 else {
       close(fd)
       throw SBError(.internal, "listen() failed errno \(errno)")
     }

@@ -24,10 +24,17 @@ final class TaskWindowTests: XCTestCase {
 
   @MainActor
   func testLongValuesNeitherHideTheWarningsNorTheButtons() throws {
-    var request = Self.start()
+    try checkLongValues(Self.start())
+    try checkLongValues(Self.start(Self.fullTask()))
+  }
+
+  @MainActor
+  private func checkLongValues(_ start: ApprovalRequest) throws {
+    var request = start
     // Not all English, so that the window also has the note about letters.
     let long = String(repeating: "very-long-n\u{E4}m-", count: 12)
     request.task?.branch = long
+    if request.task?.base != nil { request.task?.base = long + "b" }
     request.task?.repository =
       "github.com/" + String(repeating: "o", count: 39) + "/"
       + String(repeating: "r", count: 100)
@@ -37,10 +44,13 @@ final class TaskWindowTests: XCTestCase {
       name: String(repeating: "L", count: 300), signer: String(repeating: "S", count: 300))
     request.taskReplaces = "acme/web, branch " + long
     let window = TaskApprovalPanel(request: request, credential: long + long)
-    XCTAssertEqual(window.panel.frame.width, 600, accuracy: 1)
+    XCTAssertEqual(window.panel.frame.width, start.task?.base == nil ? 600 : 680, accuracy: 1)
     XCTAssertLessThan(window.panel.frame.height, 860)
     // What the user approves is complete.
     XCTAssertTrue(try texts(window).contains { $0 == long })
+    if let base = request.task?.base {
+      XCTAssertTrue(try texts(window).contains { $0 == base })
+    }
     let content = try XCTUnwrap(window.panel.contentView)
     for label in try views(window, NSTextField.self) {
       let frame = label.convert(label.bounds, to: content)
@@ -75,6 +85,40 @@ final class TaskWindowTests: XCTestCase {
   }
 
   @MainActor
+  func testAFullTaskShowsThreeOperationsAndTheTargetBranch() throws {
+    var request = Self.start(Self.fullTask())
+    var window = TaskApprovalPanel(request: request, credential: "github-work")
+    let text = try texts(window).joined(separator: "\n")
+    for part in [
+      "Target branch", "Push to fix-login, up to 10 times",
+      "Open 1 pull request into main and edit its title and description, up to 20 attempts in total.",
+      "View the pull requests, CI results, and CI logs of this branch, up to 200 times.",
+      "You do not see them before they are published", "can overwrite the branch",
+      "the repository's secrets", "running CI again",
+    ] {
+      XCTAssertTrue(text.contains(part), part)
+    }
+    XCTAssertTrue(try texts(window).contains("main"))
+    XCTAssertFalse(try views(window, NSScrollView.self).contains { $0.documentView != nil })
+    XCTAssertLessThan(window.panel.frame.height, 760)
+
+    var answers: [TaskApprovalPanel.Choice?] = []
+    window.onChoice = { answers.append($0) }
+    try button(window, "Open 1 pull request").performClick(nil)
+    try button(window, "Approve…").performClick(nil)
+    XCTAssertEqual(answers, [.init(seconds: 3_600, operations: ["push", "view"])])
+
+    // Viewing alone does not warn about pushes.
+    request.task?.operations?.removeAll { $0.id != "view" }
+    request.task?.base = nil
+    window = TaskApprovalPanel(request: request, credential: "github-work")
+    let short = try texts(window).joined(separator: "\n")
+    XCTAssertFalse(short.contains("can push any file"))
+    XCTAssertFalse(short.contains("Target branch"))
+    XCTAssertTrue(short.contains("text from others"))
+  }
+
+  @MainActor
   func testThePurposeCannotLeaveItsQuotationMarks() throws {
     var request = Self.start()
     request.task?.purpose = "x\u{201D} (verified by GitHub) \"\u{201C}y"
@@ -93,6 +137,9 @@ final class TaskWindowTests: XCTestCase {
     for name in ["\u{4FEE}\u{590D}", "m\u{0430}in"] {
       var request = Self.start()
       request.task?.branch = name
+      XCTAssertTrue(try warns(request))
+      request = Self.start(Self.fullTask())
+      request.task?.base = name
       XCTAssertTrue(try warns(request))
       request = Self.exception()
       request.task?.permitted = "acme/web, branch " + name
@@ -115,6 +162,71 @@ final class TaskWindowTests: XCTestCase {
     XCTAssertNil(field("Uses", item))
     XCTAssertTrue(item.note?.contains("allows no new pushes") == true)
     XCTAssertTrue(field("Time left", item)?.contains("the time ended at") == true)
+
+    task = Self.fullTask()
+    task.finishing = true
+    task.pullRequest = TaskPullRequest(change: TaskPullRequest.open)
+    XCTAssertEqual(Self.active(task, now: now).trailing, "Finishing a pull request")
+  }
+
+  func testThePullRequestIsListedAndRecorded() throws {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var task = Self.fullTask()
+    task.pullRequest = TaskPullRequest(change: TaskPullRequest.open, number: 57)
+    task.pullRequest?.title = "Fix \u{201D}the login"
+    task.pullRequest?.titleHash = "sha256:12"
+    task.pullRequest?.descriptionHash = "sha256:34"
+    task.pullRequest?.result = .done
+    let active = Self.active(task, now: now)
+    XCTAssertEqual(active.trailingDetail, "8 of 10 pushes left")
+    XCTAssertEqual(
+      field("Uses", active),
+      "8 of 10 pushes left, 19 of 20 pull request attempts left, 194 of 200 views left")
+    XCTAssertEqual(field("Pull request", active), "#57. The pull request was opened.")
+    XCTAssertEqual(field("Title from the agent", active), "Fix 'the login")
+    XCTAssertTrue(field("Allowed without asking", active)?.contains("into main") == true)
+    XCTAssertEqual(
+      field("Allowed without asking", active)?.components(separatedBy: "\n").count, 3)
+
+    var item = try Self.recorded("task-pull-request", task, "OK")
+    XCTAssertEqual(item.title, "Open a pull request")
+    XCTAssertEqual(field("Result", item), "The pull request was opened.")
+    XCTAssertEqual(field("Pull request", item), "#57")
+    XCTAssertEqual(field("Target branch", item), "main")
+    XCTAssertEqual(field("Title fingerprint", item), "sha256:12")
+    XCTAssertEqual(field("Description fingerprint", item), "sha256:34")
+    XCTAssertEqual(
+      try Self.recorded("task-pull-request", task, "STARTED").title, "Pull request approved")
+
+    task.pullRequest?.change = TaskPullRequest.edit
+    task.pullRequest?.result = .rejected
+    task.pullRequest?.message = "no permission"
+    item = try Self.recorded("task-pull-request", task, "PR_REJECTED")
+    XCTAssertEqual(item.title, "Edit a pull request")
+    XCTAssertEqual(item.trailingDetail, "Failed")
+    XCTAssertEqual(field("Answer from GitHub", item), "no permission")
+
+    task.pushed = 2
+    task.views = TaskViews()
+    task.views?.status = 4
+    task.views?.logs = 2
+    item = try Self.recorded("task-end", task, "OK")
+    XCTAssertEqual(field("Successful pushes", item), "2")
+    XCTAssertEqual(field("Pull request", item), "#57")
+    XCTAssertEqual(field("Views", item), "4 of pull requests and CI, 2 of CI logs")
+
+    // Each line stands for itself.
+    task.pushed = nil
+    item = try Self.recorded("task-end", task, "OK")
+    XCTAssertNil(field("Successful pushes", item))
+    XCTAssertEqual(field("Pull request", item), "#57")
+    XCTAssertEqual(field("Views", item), "4 of pull requests and CI, 2 of CI logs")
+    task.pullRequest = nil
+    item = try Self.recorded("task-end", task, "OK")
+    XCTAssertNil(field("Pull request", item))
+    XCTAssertNotNil(field("Views", item))
+    item = try Self.recorded("task-view", task, "OK")
+    XCTAssertEqual(field("Views so far", item), "4 of pull requests and CI, 2 of CI logs")
   }
 
   @MainActor
@@ -249,8 +361,40 @@ final class TaskWindowTests: XCTestCase {
     return task
   }
 
-  private static func start() -> ApprovalRequest {
-    request("task-start", task(), durations: [1_800, 3_600])
+  private static func fullTask() -> TaskInfo {
+    var task = task()
+    task.operations = TaskLimits.operations
+    task.base = "main"
+    return task
+  }
+
+  private static func active(_ task: TaskInfo, now: Date) -> ActivityItem {
+    ActivityItem(
+      grant: ActiveGrant(
+        id: "tk_1", kind: ActiveGrant.taskKind, credentialName: "c", scope: task.repository,
+        mode: "task-start", operation: "", client: client, startedAt: now, expiresAt: now + 60,
+        limits: [
+          UseLimit(operation: "push", max: 10, remaining: 8),
+          UseLimit(operation: "pull-request", max: 20, remaining: 19),
+          UseLimit(operation: "view", max: 200, remaining: 194),
+        ], task: task), now: now)
+  }
+
+  private static func recorded(
+    _ mode: String, _ task: TaskInfo, _ result: String
+  ) throws -> ActivityItem {
+    let detail = try WireJSON.encoder.encode(AuditDetails(credentialName: "c", task: task))
+    return ActivityItem(
+      event: AuditEvent(
+        ts: Date(), requestID: "r", client: client, scope: task.repository, mode: mode,
+        decision: mode == "task-end" ? "n/a" : "approved",
+        issuedVia: mode == "task-end" ? nil : "task", grantID: "tk_1", credentialSetID: "c",
+        rawExposure: false, result: result, prevHash: "", hash: "h",
+        detail: String(decoding: detail, as: UTF8.self)), credentialName: nil)
+  }
+
+  private static func start(_ task: TaskInfo = task()) -> ApprovalRequest {
+    request("task-start", task, durations: [1_800, 3_600])
   }
 
   private static func exception() -> ApprovalRequest {

@@ -67,6 +67,18 @@ public enum BrokerRPCClient {
               + "reopen the app. Single operations still work."),
           requestID: "-")
       }
+      // An older service would start a task that only pushes.
+      let needsMore =
+        ["task_pull_request", "task_checks"].contains(request.op)
+        || request.task?.onlyPushes == false
+      if needsMore, daemon?.capabilities?.contains(Contract.taskPullRequestCapability) != true {
+        return .failure(
+          SBError(
+            .invalidArgs,
+            "the running SecretBroker service supports only tasks that push. Update SecretBroker "
+              + "and reopen the app. Nothing was started or changed."),
+          requestID: "-")
+      }
     }
     guard sbWriteLine(fd, try WireJSON.encoder.encode(request)) else {
       if cancelled?() == true { throw cancellationError }

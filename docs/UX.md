@@ -205,9 +205,10 @@ command does not make it flicker.
   When the selected grant ends by itself, nothing is selected, so that a click
   cannot end another one.
 - A [task](guide.md#approve-a-task) is one item in Active Grants. Its details add
-  who started it, the unverified purpose, and the latest push. When the time is over
-  but a push is still being sent, it shows **Finishing a push** and can still be
-  ended. After it ends, the
+  who started it, the unverified purpose, the latest push, and the pull request. The
+  list shows one limit, and the details show all. When the time is over but a change
+  is still being sent, it shows **Finishing a push** or **Finishing a pull request**
+  and can still be ended. After it ends, the
   menu keeps one line with the reason and the number of pushes until another task
   starts. There is no notification.
 - History shows events in plain language, loads older pages while scrolling, and
@@ -367,8 +368,9 @@ the approval succeeds.
 
 ### Tasks
 
-**Allow a task to use …?** shows the repository, branch, allowed operations, duration, and
-warnings without scrolling. The user can choose a shorter duration, or
+**Allow a task to use …?** shows the repository, branch, target branch of a pull
+request, allowed operations, duration, and warnings without scrolling. A task that
+does more than push has a wider window. The user can choose a shorter duration, or
 clear an operation, but cannot allow more than was asked. The longest offered
 duration is preselected, and **Approve…** is disabled while no operation is
 selected. The label of the purpose says that it is not verified, and the text
@@ -378,8 +380,9 @@ cannot close its own quotation marks.
 says why the task does not cover the push. It has no duration, because the approval is
 for one push.
 
-Both windows warn that CI may give the agent's code the repository's secrets. A
-branch name with characters outside the English alphabet adds a warning that some
+Both windows warn that CI may give the agent's code the repository's secrets. If a
+pull request is requested, the window says that its text is not shown before it is
+published. A branch name with characters outside the English alphabet adds a warning that some
 letters look alike.
 
 Both windows have the same buttons and keys as other approvals. Neither is replaced
@@ -442,7 +445,7 @@ The tools appear in new sessions after MCP registration:
 - `sb_get_state_file`
 - `sb_grant`
 - `sb_request_scope`
-- `sb_task_start`, `sb_task_push`, `sb_task_end`
+- `sb_task_start`, `sb_task_push`, `sb_task_pull_request`, `sb_task_checks`, `sb_task_end`
 
 Tool errors return `isError: true` with a SecretBroker error code and message.
 
@@ -468,10 +471,12 @@ Tool errors return `isError: true` with a SecretBroker error code and message.
 - Playwright state excludes localStorage.
 - Ad-hoc signing is for local development and does not establish publisher trust.
 - The fallback biometric path may not work in a headless context.
-- A task cannot open pull requests or read CI results yet.
-- A task window appears before GitHub is asked for the default branch, so that the
-  credential is not used without approval. A task for the default branch is
-  therefore refused only after the approval.
+- A task shows GitHub Actions only. It includes neither other CI services nor reviews.
+- A pull request belongs to the task that opened it. A later task can only view it.
+- A task window appears before GitHub is asked for the default branch and the target
+  branch, so that the credential is not used without approval. A task for the default
+  branch, or with a target branch that does not exist, is therefore refused only
+  after the approval.
 - History does not update while open; choose Reload or press Command-R.
 - History does not record the end of grants that stop because the app quits.
 - The verified caller is a SecretBroker program, not the agent that started it.

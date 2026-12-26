@@ -209,6 +209,9 @@ final class Broker {
     return client
   }
 
+  /// Masks every stored secret, but not cookies, whose values can be ordinary words.
+  var secretMask: ValueMask { ValueMask(vault.all.compactMap(\.tokenValue)) }
+
   private func valueMask(tokens: [String?], cookies: [Cookie]) -> ValueMask {
     let stored = vault.all
     let secrets =
@@ -382,6 +385,8 @@ final class Broker {
     case "task_status": return try taskStatus(client, rid)
     case "task_push": return try startPush(req, client, rid, context)
     case "task_push_result": return try pushResult(req, client, rid, context)
+    case "task_pull_request": return try changePullRequest(req, client, rid, context)
+    case "task_checks": return try viewBranch(req, client, rid, context)
     case "task_end": return try endOwnTask(client, rid)
     case "acquisition_cancel": return try acquisitionCancel(req, client, rid)
     default: throw SBError(.invalidArgs, "unknown op '\(req.op)'")

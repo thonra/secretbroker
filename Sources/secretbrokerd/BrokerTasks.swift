@@ -3,7 +3,7 @@ import Foundation
 import SecretBrokerCore
 
 /// One approved task: one running MCP server, one credential, one branch of one
-/// repository, for a limited time and number of pushes. It exists only in
+/// repository, for a limited time and number of operations. It exists only in
 /// memory. The broker's state lock protects every property.
 final class BrokerTask {
   var info: TaskInfo
@@ -23,13 +23,22 @@ final class BrokerTask {
   var pushing = false
   var ended = false
   var exitWatch: DispatchSourceProcess?
+  /// Operations that were requested, but that the user did not allow.
+  let declined: [String]
+  /// Requests to the API that are running.
+  var actions: [TaskAction] = []
+  /// The pull request that this task opened.
+  var pullRequest: Int?
+  /// Attempts to open one whose outcome is not known.
+  var openings: [PullRequestOpening] = []
 
   init(
     info: TaskInfo, repository: GitHubRepository, client: ClientIdentity, sessionID: String,
     process: RunningProcess, credential: CredentialSet, credentialRevision: UUID?,
-    lifetime: Lifetime, defaultBranch: String
+    lifetime: Lifetime, defaultBranch: String, declined: [String]
   ) {
     self.info = info
+    self.declined = declined
     self.repository = repository
     self.client = client
     self.sessionID = sessionID
@@ -43,7 +52,8 @@ final class BrokerTask {
       uniqueKeysWithValues: (info.operations ?? []).map { ($0.id, $0.maxUses) })
   }
 
-  var isSending: Bool { permit?.state == .sending }
+  /// A change is on its way to GitHub.
+  var isSending: Bool { permit?.state == .sending || actions.contains(where: \.isSending) }
 
   var limits: [UseLimit] {
     (info.operations ?? []).map {
@@ -104,6 +114,8 @@ final class TaskStore {
   var permits: [String: PushPermit] = [:]
   var refusals: [String: Lifetime] = [:]
   var lastEnded: String?
+  /// Requests to the API that are running, also for tasks that have ended.
+  var actions: [TaskAction] = []
 }
 
 extension Broker {
@@ -112,6 +124,7 @@ extension Broker {
   func startTask(
     _ req: RPCRequest, _ client: ClientIdentity, _ rid: String, _ context: BrokerState.Request
   ) throws -> RPCResponse {
+    let began = Date()
     let (sessionID, process) = try taskCaller(client)
     guard let start = req.task else { throw SBError(.invalidArgs, "task required") }
     let repository = try GitHubRepository(start.repository)
@@ -121,6 +134,8 @@ extension Broker {
         TaskLimits.durations.first { $0 / 60 == minutes }
       } ?? TaskLimits.defaultDuration
     guard let longest else { throw SBError(.invalidArgs, "a task lasts 30, 60, or 120 minutes") }
+    let (requested, base) = try requestedOperations(start, branch)
+    let app: Approval.AppRequirement = start.onlyPushes ? .task : .taskOperations
     sweepTasks()
     if let pause = tasks.refusals[sessionID] {
       throw SBError(
@@ -129,7 +144,7 @@ extension Broker {
           + ActivityText.duration(seconds: max(1, pause.remainingSeconds()))
           + ". Single operations can still be requested.")
     }
-    try approval.needsApp(.task)
+    try approval.needsApp(app)
     let credential = try taskCredential(for: repository, account: req.account)
     let revision = storedRevisions[credential.id]
     let current = tasks.bySession[sessionID]
@@ -137,9 +152,8 @@ extension Broker {
 
     var info = TaskInfo(
       id: "tk_" + shortID(), repository: repository.description, branch: branch)
-    info.operations = [
-      TaskOperation(id: TaskLimits.pushOperation, maxUses: TaskLimits.maxPushes)
-    ]
+    info.operations = requested
+    info.base = base
     info.launcher = process.launcher
     info.directory = process.directory.map {
       shortenedText(maskedOperation($0, tokens: []), bytes: 1_024)
@@ -179,7 +193,7 @@ extension Broker {
 
     let decision: ApprovalDecision?
     do {
-      decision = try approval.askForTask(context, request: request, validate: validate)
+      decision = try approval.askForTask(context, request: request, app: app, validate: validate)
     } catch {
       _ = record("denied", (error as? SBError)?.code.rawValue ?? SBErrorCode.internal.rawValue)
       throw error
@@ -206,13 +220,20 @@ extension Broker {
     }
     info.seconds = chosen
     info.operations = offered.filter { operations.contains($0.id) }
+    if !operations.contains(TaskLimits.pullRequestOperation) { info.base = nil }
 
     // The credential is used for the first time only now, after the approval.
     let token = try taskToken(credential)
     let defaultBranch: String
     do {
       defaultBranch = try context.prepare {
-        try GitHubClient().defaultBranch(of: repository, token: token)
+        let name = try GitHubClient().defaultBranch(of: repository, token: token)
+        if let base = info.base {
+          // The agent has been waiting since before the approval.
+          let left = TimeInterval(Contract.requestTimeoutSecs - 5) - Date().timeIntervalSince(began)
+          try requireBranch(base, repository, token, timeout: min(30, max(left, 3)))
+        }
+        return name
       }
       try validate()
       try requireNotDefault(branch, defaultBranch, repository)
@@ -235,12 +256,15 @@ extension Broker {
       info: info, repository: repository, client: client, sessionID: sessionID, process: process,
       credential: credential, credentialRevision: revision,
       lifetime: Lifetime(seconds: Contract.devTaskSeconds ?? chosen),
-      defaultBranch: defaultBranch)
+      defaultBranch: defaultBranch,
+      declined: offered.map(\.id).filter { !operations.contains($0) })
     tasks.bySession[sessionID] = task
     tasks.lastEnded = nil
     touchUsed(credential.id)
     watchExit(task)
-    return taskResponse(task, rid)
+    var response = taskResponse(task, rid)
+    response.taskDeclined = task.declined.isEmpty ? nil : task.declined
+    return response
   }
 
   /// Ends the task as soon as its MCP server exits.
@@ -290,9 +314,9 @@ extension Broker {
     for task in Array(tasks.bySession.values) { endTask(task, reason: reason) }
   }
 
-  /// Ends tasks whose time is over. A push that is already on its way to GitHub
+  /// Ends tasks whose time is over. A change that is already on its way to GitHub
   /// was in time and may finish. Until then the task stays in the list, so that
-  /// everything that ends a task also interrupts the push.
+  /// everything that ends a task also interrupts the change.
   func sweepTasks() {
     for task in Array(tasks.bySession.values) {
       if !task.process.isRunning {
@@ -311,13 +335,14 @@ extension Broker {
     tasks.refusals = tasks.refusals.filter { !$0.value.isOver() }
   }
 
-  private func endTask(
+  func endTask(
     _ task: BrokerTask, reason: String, client: ClientIdentity? = nil, rid: String = shortID()
   ) {
     guard !task.ended else { return }
     task.ended = true
     tasks.bySession[task.sessionID] = nil
     task.exitWatch?.cancel()
+    for action in task.actions { action.interruption.interrupt() }
     if let permit = task.permit {
       permit.interruption.interrupt()
       if permit.state == .ready {
@@ -335,6 +360,7 @@ extension Broker {
     tasks.lastEnded =
       "\(task.info.target) ended: \(TaskText.end(reason)), "
       + TaskText.pushes(task.info.pushed ?? 0)
+      + (task.pullRequest == nil ? "" : ", 1 pull request")
   }
 
   // MARK: - push
@@ -344,7 +370,7 @@ extension Broker {
     taskResponse(try currentTask(taskCaller(client).sessionID), rid)
   }
 
-  private func currentTask(_ sessionID: String) throws -> BrokerTask {
+  func currentTask(_ sessionID: String) throws -> BrokerTask {
     sweepTasks()
     guard let task = tasks.bySession[sessionID], !task.lifetime.isOver() else {
       throw Self.noTask
@@ -359,6 +385,7 @@ extension Broker {
     guard let start = req.push, PushRef.isCommit(start.commit), start.commit != PushUpdate.noCommit
     else { throw SBError(.invalidArgs, "a full commit ID is required") }
     let task = try currentTask(sessionID)
+    try requireOperation(TaskLimits.pushOperation, task)
     guard !task.pushing else {
       throw SBError(.policyForbidden, "another push of this task is running; wait for it to end")
     }
@@ -600,7 +627,7 @@ extension Broker {
     }
     if permit.exception == nil, result != .notSent { task.info.push = permit.push }
     recordPush(permit, decision: "approved", result: result.rawValue)
-    if task.lifetime.isOver() { endTask(task, reason: "expired") }
+    if task.lifetime.isOver(), !task.isSending { endTask(task, reason: "expired") }
   }
 
   // MARK: - shared
@@ -611,7 +638,7 @@ extension Broker {
       + "single approval, for example: secretbroker git --scope github.com -- push <url> <branch>")
 
   /// Tasks belong to one running MCP server, which only its agent can talk to.
-  private func taskCaller(
+  func taskCaller(
     _ client: ClientIdentity
   ) throws -> (sessionID: String, process: RunningProcess) {
     guard client.role == .mcp, let sessionID = client.sessionID,
@@ -623,7 +650,7 @@ extension Broker {
   }
 
   /// Exactly one stored Secret that is allowed for this repository on both hosts.
-  private func taskCredential(
+  func taskCredential(
     for repository: GitHubRepository, account: String? = nil, id: String? = nil
   ) throws -> CredentialSet {
     let web = try [repository.name, repository.name + ".git"].map { try Scope("github.com/\($0)") }
@@ -660,7 +687,7 @@ extension Broker {
     return credential
   }
 
-  private func taskToken(_ credential: CredentialSet) throws -> String {
+  func taskToken(_ credential: CredentialSet) throws -> String {
     guard let token = credential.tokenValue, !token.isEmpty,
       !token.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F })
     else {
@@ -702,7 +729,7 @@ extension Broker {
         notShown: notShown ? true : nil, task: permit.info))
   }
 
-  private func taskResponse(_ task: BrokerTask, _ rid: String) -> RPCResponse {
+  func taskResponse(_ task: BrokerTask, _ rid: String) -> RPCResponse {
     var response = RPCResponse(ok: true, requestID: rid)
     response.task = task.info
     response.taskExpiresAt = task.lifetime.expiresAt

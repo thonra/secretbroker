@@ -33,8 +33,8 @@ final class Interruption {
 struct GitHubClient {
   struct Response {
     let status: Int
-    let contentType: String?
     let data: Data
+    let header: (String) -> String?
   }
 
   struct Failure: Error {
@@ -90,6 +90,36 @@ struct GitHubClient {
     return found.defaultBranch
   }
 
+  /// One request to the API about a repository. `path` follows the name of the
+  /// repository, and its variable parts are already escaped.
+  func api(
+    _ method: String = "GET", _ path: String, body: [String: String]? = nil,
+    of repository: GitHubRepository, token: String, timeout: TimeInterval,
+    interruption: Interruption, abandoned: @escaping () -> Bool = { false }
+  ) throws -> Response {
+    var request = try request("\(Contract.gitHub.api)/repos/\(repository.name)/\(path)")
+    request.httpMethod = method
+    request.httpBody = try body.map { try JSONEncoder().encode($0) }
+    if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+    return try send(
+      request, timeout: timeout, limit: 8 * 1_024 * 1_024, interruption: interruption,
+      abandoned: abandoned)
+  }
+
+  /// Downloads a log without the credential. The limit applies to the data
+  /// after decompression.
+  func download(
+    _ url: URL, timeout: TimeInterval, interruption: Interruption,
+    abandoned: @escaping () -> Bool
+  ) throws -> Response {
+    try send(
+      URLRequest(url: url), timeout: timeout, limit: TaskLimits.maxLogBytes,
+      interruption: interruption, abandoned: abandoned)
+  }
+
   /// Lists the branches as Git needs them before a push.
   func branches(
     of repository: GitHubRepository, token: String, interruption: Interruption
@@ -129,8 +159,10 @@ struct GitHubClient {
     return URLRequest(url: url)
   }
 
+  /// `abandoned` says that nobody waits for the answer any longer.
   private func send(
-    _ request: URLRequest, timeout: TimeInterval, limit: Int, interruption: Interruption?
+    _ request: URLRequest, timeout: TimeInterval, limit: Int, interruption: Interruption?,
+    abandoned: @escaping () -> Bool = { false }
   ) throws -> Response {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -144,15 +176,25 @@ struct GitHubClient {
     let session = URLSession(configuration: configuration, delegate: exchange, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     let task = session.dataTask(with: request)
+    var isComplete = false
     let wait = {
+      let end = DispatchTime.now() + timeout + 1
       task.resume()
-      _ = exchange.done.wait(timeout: .now() + timeout + 5)
+      while !isComplete, .now() < end, !abandoned() {
+        isComplete = exchange.done.wait(timeout: min(.now() + 0.25, end)) == .success
+      }
+      if !isComplete {
+        task.cancel()
+        isComplete = exchange.done.wait(timeout: .now() + 1) == .success
+      }
     }
     if let interruption {
       interruption.during(stop: { task.cancel() }, wait)
     } else {
       wait()
     }
+    // Until then, the other thread may still change the result.
+    guard isComplete else { throw Failure(message: "no response", certainlyNotSent: false) }
     if let error = exchange.error {
       throw Failure(
         message: exchange.tooLarge ? "the answer was too large" : error.localizedDescription,
@@ -163,27 +205,42 @@ struct GitHubClient {
       throw Failure(message: "no response", certainlyNotSent: false)
     }
     return Response(
-      status: http.statusCode, contentType: http.value(forHTTPHeaderField: "Content-Type"),
-      data: exchange.data)
+      status: http.statusCode, data: exchange.data,
+      header: { http.value(forHTTPHeaderField: $0) })
   }
 
   /// Collects one response. Read only after `done`.
   private final class Exchange: NSObject, URLSessionDataDelegate {
     let done = DispatchSemaphore(value: 0)
-    private(set) var data = Data()
     private(set) var error: Error?
     private(set) var tooLarge = false
     private let limit: Int
+    private var count = 0
+    /// Memory of its own that goes back to the system at once. The usual
+    /// allocator keeps large blocks, which adds up with several logs. Only the
+    /// pages that are written take space.
+    private let buffer: UnsafeMutableRawPointer?
+    private let storage: Data
 
-    init(limit: Int) { self.limit = limit }
+    var data: Data { storage.prefix(count) }
+
+    init(limit: Int) {
+      self.limit = limit
+      let memory = mmap(nil, limit, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0)
+      buffer = memory == MAP_FAILED ? nil : memory
+      storage =
+        buffer.map { Data(bytesNoCopy: $0, count: limit, deallocator: .unmap) } ?? Data()
+    }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-      guard self.data.count + data.count <= limit else {
+      guard let buffer, count + data.count <= limit else {
         tooLarge = true
         dataTask.cancel()
         return
       }
-      self.data.append(data)
+      data.copyBytes(
+        to: (buffer + count).assumingMemoryBound(to: UInt8.self), count: data.count)
+      count += data.count
     }
 
     func urlSession(
