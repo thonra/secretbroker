@@ -14,7 +14,7 @@ SecretBroker uses only system frameworks, SQLite, and CommonCrypto.
 
 1. Download the macOS ZIP and its `.sha256` file from
    [GitHub Releases](https://github.com/thonra/secretbroker/releases).
-2. Verify the ZIP with `shasum -a 256 -c SecretBroker-0.1.3-macOS.zip.sha256`.
+2. Verify the ZIP with `shasum -a 256 -c SecretBroker-0.1.4-macOS.zip.sha256`.
    Unzip it and drag `SecretBroker.app` to **Applications** or `~/Applications`.
 3. Open `SecretBroker.app`. It verifies its bundled tools, installs the CLI,
    daemon and MCP server in `~/Library/Application Support/SecretBroker/bin`,
@@ -47,14 +47,19 @@ and MCP registrations keep their paths. The vault and settings stay in place. Fo
 a pre-rename KeyBroker vault, follow
 [the migration instructions](#migrating-from-keybroker) separately.
 
-To return to v0.1.2, quit SecretBroker, put the v0.1.2 app back at the same path,
-and open it. It reads the credentials and settings saved by v0.1.3. You do not
-need the copies for this. Delete them once you have checked your credentials.
+Policies that an earlier version saved as **Once per session** or **Without
+asking** ask every time. See [Configure policies](#configure-policies).
 
-To return to v0.1.3 from a later version, do the same with the v0.1.3 app. It
-reads the credentials, settings, and audit log saved by the later version, but
-shows less of the history:
+Delete the copies once you have checked your credentials.
 
+### Return to an earlier version
+
+Quit SecretBroker, put the v0.1.3 app back at the same path, and open it. Start new
+agent sessions afterward. You do not need the copies for this. v0.1.3 reads the
+credentials, settings, and audit log saved by v0.1.4, with these differences:
+
+- Tasks and commands with several credentials are not available. Running tasks and
+  remembered approvals end when you quit, as they always do.
 - It has no **Active Grants** or **History** window. `secretbroker audit` lists
   only the current `audit.log`, without credential names, approved operations,
   or other new details. It can also list `audit-retention` entries, which only
@@ -62,18 +67,18 @@ shows less of the history:
 - It does not show the older records in `audit.log.1` and `audit.log.kept`. When
   its log fills up, it replaces `audit.log.1`, and the records in that file are
   lost. It leaves `audit.log.kept` as it is.
-
-- It asks every time for policies that the later version saved in place of
-  **Once per session** or **Without asking**, and lists them as **Every time** or
-  `each-time`. It no longer tells which policies changed. The same applies to
-  v0.1.2. If you changed no policy in the later version, the file still holds
-  your earlier settings, and the earlier version applies them as before.
-- It shares a limited approval between MCP servers. Policies set to **Once per
+- If you changed no policy in v0.1.4, the file still holds your earlier settings,
+  and v0.1.3 applies **Once per session** again. After any policy change in v0.1.4,
+  every policy that was set to **Once per session** or **Without asking** is saved
+  as **Every time** (`each-time`), and v0.1.3 does not tell which ones changed.
+- MCP servers share a limited approval again. Policies set to **Once per
   period** stay in effect, but two agents that send the same request no longer
   ask separately.
 
 After you upgrade again, History shows the records in `audit.log.kept` and the
 other files again, and the date since when the records are complete.
+
+The same applies to v0.1.2, which also reads the credentials and settings.
 
 ## Build and install from source
 
@@ -113,7 +118,7 @@ Maintainers can create signed, notarized distribution artifacts with:
 xcrun notarytool store-credentials secretbroker-notary
 SECRETBROKER_SIGNING_IDENTITY="Developer ID Application: Example (TEAMID)" \
 SECRETBROKER_NOTARY_PROFILE=secretbroker-notary \
-./release.sh 0.1.3
+./release.sh 0.1.4
 ```
 
 The release script verifies signatures and emits a ZIP archive with a SHA-256 checksum under `dist/`.
