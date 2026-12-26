@@ -4,71 +4,86 @@ This file records user-visible changes to SecretBroker.
 
 ## Unreleased
 
-### Added
+## 0.1.4
 
-- **Active Grants** in the menu bar lists access that needs no further approval,
-  including remembered approvals, and ends a single item without Touch ID. The
-  menu shows how many are active.
-- **History** in the menu bar shows requests, approvals, and changes, with
-  filters by credential and result and the state of the record chain.
-- Audit records include the credential name, the approved operation with known
-  credential values masked, expiry, use limits, and why access ended. Grants that
-  expire or run out of uses are recorded, as are failed starts and their cause.
-- One command can use up to eight Secrets after a single approval. Write
-  `--credential` for each in `secretbroker exec`, or pass `credentials` to `sb_exec`. The
-  approval lists each credential, and the command runs only if all of them are
-  available. Browser logins cannot be combined. The app, its service, and the
-  command-line tool must all be updated. Restart your agents after the update, so
-  that they use the new MCP server. See
-  [several credentials for one command](docs/guide.md#several-credentials-for-one-command).
-- **Approve a task instead of each push.** An agent can ask once to push to one
-  branch of one GitHub repository, up to 10 times within 30 minutes, 1 hour, or 2
-  hours. The task can also open one pull request into a branch that the window names,
-  edit its title and description, and read the branch's GitHub Actions results and
-  logs. You can clear each of these operations.
-  SecretBroker contacts GitHub itself, so the agent and Git never get the token. Tasks
-  cannot push to the default branch, merge, comment, or run CI again. Everything outside the task follows your usual
-  approval rules, and a changed policy ends the task.
-  **Active Grants** shows and ends the task, and **History** lists each push and
-  each change of the pull request.
-  What an agent pushes can become public and can start CI, which may give the
-  agent's code the repository's secrets. Tasks work only through
-  MCP; restart your agents after the update. See
-  [approve a task](docs/guide.md#approve-a-task).
+This version lets you approve a task on a GitHub branch instead of each push,
+gives one command several credentials after a single approval, and shows which
+access is active and what happened earlier. Your credentials and settings are kept
+when you upgrade. See
+[Upgrade from an earlier version](docs/guide.md#upgrade-from-an-earlier-version).
 
-### Changed
+### Before you upgrade
+
+Some policies, scripts, and agents behave differently than in 0.1.3:
 
 - **Two approval modes are gone.** Policies set to **Once per session**
   (`session`) now ask every time. Those set to **Without asking** (`auto`)
-  already did. To be asked less often, use **Once per period** (`window`), which reuses an approval for a
-  time you choose:
+  already did. To be asked less often, use **Once per period** (`window`), which
+  reuses an approval for a time you choose:
   `secretbroker policy set api.github.com --mode window --window 5m`. The app
-  tells you once if this affects you. The Policies window and
-  `secretbroker policy list` mark the policies that changed. Other policies and
-  settings stay as they are. `policy set` refuses the two old modes and names
-  the replacements, so update scripts that use them.
+  tells you once if this affects you, and the Policies window and
+  `secretbroker policy list` mark the affected policies. Other policies stay as
+  they are.
+- **Scripts cannot set the old modes.** `secretbroker policy set` refuses
+  `session` and `auto` and names the replacements.
 - **Each running MCP server asks for itself.** Two agents that send the same
   request no longer share one approval, and an agent that restarts its MCP server
   is asked again. Command-line calls still share a limited approval.
-- When audit logs fill up, approvals, refusals, credential changes, other
-  changes, and credential use are kept separately, and longer than requests that
-  had no effect. A full log is verified before it is replaced, and a changed one
-  is kept and reported.
+- **`secretbroker exec` refuses a second `--scope`.** Earlier versions ignored
+  it. Use `--credential` for several credentials.
+- **`secretbroker audit` prints more.** It includes older logs, and escapes
+  control characters and line breaks. With `--json`, events can have the new
+  fields `detail` and `detailHash`, and the output has a `message` when older
+  records may be missing.
+- **Restart your agents.** Open agent sessions keep running the previous MCP
+  server, which has neither tasks nor commands with several credentials.
+
+You can return to 0.1.3 with your credentials and settings. It shows less of the
+history and does not know the new features. See
+[Return to an earlier version](docs/guide.md#return-to-an-earlier-version).
+
+### Added
+
+- **Approve a task instead of each push.** An agent can ask once to push to one
+  branch of one GitHub repository, up to 10 times within 30 minutes, 1 hour, or 2
+  hours. The task can also open one pull request into a branch that the window
+  names, edit its title and description, and read the branch's GitHub Actions
+  results and logs. You can clear each of these operations.
+  SecretBroker contacts GitHub itself, so the agent and Git never get the token.
+  A task cannot push to the default branch, merge, comment, or run CI again.
+  Everything outside it follows your usual approval rules.
+  What an agent pushes can become public and can start CI, which may give the
+  agent's code the repository's secrets. Tasks work only through MCP. See
+  [approve a task](docs/guide.md#approve-a-task).
+- **Several credentials for one command.** One command can use up to eight
+  Secrets after a single approval. Write `--credential` for each in
+  `secretbroker exec`, or pass `credentials` to `sb_exec`. The approval lists each
+  credential, and the command runs only if all of them are available. Browser
+  logins cannot be combined. See
+  [several credentials for one command](docs/guide.md#several-credentials-for-one-command).
+- **Active Grants** in the menu bar lists tasks and other access that needs no
+  further approval, including remembered approvals. You can end a single item
+  without Touch ID, which also forgets the approval that issued it. The menu bar
+  shows how many are active.
+- **History** in the menu bar shows requests, approvals, and changes, with
+  filters by credential and result, and whether the record chain is intact.
+
+### Changed
+
+- Audit records include the credential name, the approved operation with known
+  credential values masked, expiry, use limits, and why access ended. Grants that
+  expire or run out of uses are recorded, as are failed starts and their cause.
+- When the audit log fills up, approvals, refusals, credential changes, other
+  changes, and credential use are kept longer than requests that had no effect,
+  each within its own limit. A full log is verified before it is replaced, and a
+  changed one is kept and reported.
 - History and `secretbroker audit` give the date since when the records are
-  complete. Records that an earlier version removed, that were in a missing or
-  damaged file, or that could not be written are not counted as present.
+  complete.
 - Audit records limit the length of callers' names and other text from requests,
   and mark where it was shortened. Known credential values are masked in names.
-- `secretbroker audit` escapes control characters and line breaks. In its
-  `--json` output, the event format is unchanged except for the added `detail`
-  and `detailHash` fields. The output now includes older logs, and a `message`
-  once older records may be missing.
-- Ending a grant in the app also forgets the approval that issued it.
-- `secretbroker audit` includes older logs.
 
 ### Fixed
 
-- `secretbroker exec` refuses a second `--scope` instead of ignoring it.
 - Credential commands and Loaders that run at the same time no longer wait for
   each other to finish.
 - The service keeps running when a client closes its proxy connection early.
